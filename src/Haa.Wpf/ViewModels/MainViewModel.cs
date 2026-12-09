@@ -326,9 +326,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var cap = _configStore.Current.Ui.MaxDebugImages;
         _ = Task.Run(() => DebugCleanupService.Clean(debugDir, days, cap));
 
-        if (_configStore.Current.Update.AutoCheck && !string.IsNullOrWhiteSpace(_configStore.Current.Update.FeedUrl))
+        if (_configStore.Current.Update.AutoCheck)
         {
-            _ = Settings.CheckUpdateAsync();
+            _ = Settings.CheckUpdateAsync(silentIfLatest: true);
         }
 
         _scheduler.Start();

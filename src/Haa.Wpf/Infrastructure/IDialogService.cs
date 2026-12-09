@@ -30,7 +30,11 @@ public interface IDialogService
 
     TeamPresetDocument? ShowTeamImportDialog() => null;
 
-    void ShowToast(string title, string message, bool isError = false, bool systemNotify = true) { }
+    /// <summary>
+    /// Shows a toast notification.
+    /// durationSeconds: 0 = persistent until manually dismissed; null = default (3.0s normal / 4.5s error).
+    /// </summary>
+    void ShowToast(string title, string message, bool isError = false, bool systemNotify = true, double? durationSeconds = null) { }
 
     /// <summary>Returns true if user checked "下次更新前不再显示".</summary>
     bool ShowAnnouncement(AnnouncementDocument document, bool requireScrollToBottom = true, bool initialChecked = false) => false;
@@ -126,10 +130,10 @@ public sealed class WpfDialogService : IDialogService
     public TeamPresetDocument? ShowTeamImportDialog()
         => Views.Controls.TeamShareImportDialog.ShowImport(Application.Current?.MainWindow);
 
-    public void ShowToast(string title, string message, bool isError = false, bool systemNotify = true)
+    public void ShowToast(string title, string message, bool isError = false, bool systemNotify = true, double? durationSeconds = null)
     {
         if (Application.Current?.MainWindow is MainWindow mw)
-            mw.ShowInAppToast(title, message, isError);
+            mw.ShowInAppToast(title, message, isError, durationSeconds);
         if (systemNotify)
             WindowsToastHelper.ShowSystemToast(title, message, isError);
     }

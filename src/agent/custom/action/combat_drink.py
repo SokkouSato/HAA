@@ -178,7 +178,11 @@ class CombatDrink(CustomAction):
                 if session.drink_times[item] > used_before:
                     return False
 
-            logger.info("未找到可用的补给道具")
+            is_pre_drink = argv.node_name == "Global.AutoCombat.PreDrink"
+            if is_pre_drink:
+                logger.error("体力/DP 不足且未配置或已用完补给道具，停止本次作战")
+            else:
+                logger.warning("体力/DP 已耗尽（补给次数已达上限），结束连刷并返回主页")
             context.run_task(
                 "UtilsOCR",
                 pipeline_override={
@@ -195,6 +199,11 @@ class CombatDrink(CustomAction):
                     }
                 }
             )
+            if is_pre_drink and not getattr(getattr(context, "tasker", None), "stopping", False):
+                try:
+                    context.run_task("Global.GoBackToHomePage")
+                except Exception:
+                    pass
             return False
         finally:
             self._active_context = prev_ctx

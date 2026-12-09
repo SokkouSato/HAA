@@ -66,8 +66,11 @@ public sealed class UiPreferences
 
 public sealed class UpdatePreferences
 {
+    public const string DefaultGitHubFeedUrl = "https://api.github.com/repos/SokkouSato/HAA/releases";
+
     public string Channel { get; set; } = "stable";
-    public string FeedUrl { get; set; } = "";
+    public string FeedUrl { get; set; } = DefaultGitHubFeedUrl;
+    public string ResourceFeedUrl { get; set; } = "";
     public string HttpProxy { get; set; } = "";
     public bool AutoCheck { get; set; } = true;
     public bool AutoDownload { get; set; } = false;

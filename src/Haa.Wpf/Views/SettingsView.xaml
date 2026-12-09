@@ -788,13 +788,21 @@
                         <StackPanel Grid.Column="0">
                             <CheckBox IsChecked="{Binding AutoCheckUpdates}" Content="启动时检查更新" HorizontalAlignment="Left" Margin="0,0,0,8" />
                             <CheckBox IsChecked="{Binding AutoDownloadUpdates}" Content="自动下载更新包" HorizontalAlignment="Left" Margin="0,0,0,8" />
-                            <CheckBox IsChecked="{Binding AutoInstallUpdates}" Content="自动安装已就绪更新" HorizontalAlignment="Left" Margin="0,0,0,12" />
+                            <CheckBox IsChecked="{Binding AutoInstallUpdates}" Content="自动安装已就绪软件更新" HorizontalAlignment="Left" Margin="0,0,0,12" />
 
                             <TextBlock Text="更新通道" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
                             <ComboBox ItemsSource="{Binding ChannelOptions}" SelectedItem="{Binding UpdateChannel}" Margin="0,0,0,10" />
 
-                            <TextBlock Text="更新源" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
-                            <TextBox Text="{Binding UpdateFeedUrl, UpdateSourceTrigger=PropertyChanged}" Padding="6,4" />
+                            <TextBlock Text="软件更新源" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding UpdateFeedUrl, UpdateSourceTrigger=PropertyChanged}"
+                                     hc:InfoElement.Placeholder="默认 GitHub Releases，支持自定义 JSON 源"
+                                     Padding="6,4"
+                                     Margin="0,0,0,10" />
+
+                            <TextBlock Text="资源更新源" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
+                            <TextBox Text="{Binding ResourceUpdateFeedUrl, UpdateSourceTrigger=PropertyChanged}"
+                                     hc:InfoElement.Placeholder="留空复用软件更新源（GitHub Releases）"
+                                     Padding="6,4" />
                         </StackPanel>
 
                         <StackPanel Grid.Column="2">
@@ -836,9 +844,10 @@
                             </Border>
 
                             <WrapPanel Margin="0,0,0,8">
-                                <Button Content="检查更新" Command="{Binding CheckUpdateCommand}" Style="{StaticResource HaaSubtleButtonStyle}" Margin="0,0,6,6" />
-                                <Button Content="下载更新" Command="{Binding DownloadUpdateCommand}" Style="{StaticResource HaaSubtleButtonStyle}" Margin="0,0,6,6" />
-                                <Button Content="立即安装" Command="{Binding InstallPendingUpdateCommand}" Style="{StaticResource HaaPrimaryButtonStyle}" FontSize="{StaticResource HaaFontBody}" Padding="12,5" Margin="0,0,0,6" />
+                                <Button Content="检查更新" Command="{Binding CheckUpdateCommand}" Focusable="False" Style="{StaticResource HaaSubtleButtonStyle}" Margin="0,0,6,6" />
+                                <Button Content="更新软件" Command="{Binding DownloadUpdateCommand}" Focusable="False" Style="{StaticResource HaaSubtleButtonStyle}" Margin="0,0,6,6" />
+                                <Button Content="更新资源" Command="{Binding DownloadResourceUpdateCommand}" Focusable="False" Style="{StaticResource HaaSubtleButtonStyle}" Margin="0,0,6,6" />
+                                <Button Content="立即安装" Command="{Binding InstallPendingUpdateCommand}" Focusable="False" Style="{StaticResource HaaPrimaryButtonStyle}" FontSize="{StaticResource HaaFontBody}" Padding="12,5" Margin="0,0,0,6" />
                             </WrapPanel>
 
                             <ProgressBar Value="{Binding DownloadProgress, Mode=OneWay}" Maximum="100" Height="6" Margin="0,0,0,6"

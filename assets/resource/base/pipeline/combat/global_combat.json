@@ -590,9 +590,6 @@
         "next": [
             "Global.AutoCombat.Filter",
             "Global.AutoCombat.SelectSupportInfo"
-        ],
-        "on_error": [
-            "Global.GoBackToHomePage"
         ]
     },
     "Global.AutoCombat.Back1": {

@@ -93,3 +93,21 @@
   - 参照 MAA 编写精简版 `README.md`，通过 `.gitignore` 清理冗余旧目录与未使用的 165 MB 服务端 OCR 模型，使用 `gh` CLI 新建 `SokkouSato/HAA` 仓库并推送干净的 `Initial commit`。
 - **验证门禁**：
   - `Haa.Core.Tests`：**34/34 passed**；`Haa.Wpf.Tests`：**18/18 passed**；`tests/agent` 相关回归（43/43 passed）；便携版打包校验 `UNHANDLED_EXCEPTIONS=0`，目视验收 `01_task_queue_startup.png`、`05_copilot.png`、`05b_copilot_advanced.png`、`11_announcement.png`。
+
+---
+
+## Stage 16：体力不足报错退出、移除日志横幅、分级 Toast、软件/资源分离 GitHub 更新、GPL-3.0 协议与 Release v2.0.0 发布（已完成）
+
+- **体力不足不再假成功**（`global_combat.json`、`combat_drink.py`）：
+  - 移除 `Global.AutoCombat.PreDrink` 掩盖错误的 `"on_error": ["Global.GoBackToHomePage"]`；进本前体力/DP 不足且无可用药水时记录明确 `[ERR]` 日志、自行安全退回主页并返回 `False`，由框架正确标记任务失败。
+- **删除日志顶部横幅 & 分级 Toast 显示时长**（`TaskQueueView.xaml`、`TaskQueueViewModel.cs`、`IDialogService.cs`、`MainWindow.xaml.cs`）：
+  - 移除日志区顶部报错/成功横幅，全面交由右上角 MAA 细长 Toast 呈现。
+  - Toast 支持按等级控制时长：任务完成 / 任务失败通知持久显示直到手动关闭（`durationSeconds = 0`），校验错误 4.5s，常规保存/复制等操作 3.0s。
+- **软件更新与资源更新分离（默认 GitHub Releases，支持自定义源与代理）**（`UpdateService.cs`、`HaaConfig.cs`、`SettingsViewModel.cs`、`SettingsView.xaml`、`tools/haa_build.py`）：
+  - `UpdateService` 原生解析 GitHub Releases API（默认 `https://api.github.com/repos/SokkouSato/HAA/releases`）与自定义 JSON 清单，并接入 `HTTP 代理` 与 `SHA256SUMS.txt` 自动校验。
+  - 拆分「软件更新」（下载完整/OTA 包经 `HAA.Updater.exe` 安装）与「资源更新」（下载 `HAA-resource-*.zip` 安全原地更新 `assets/`，无需重启且保留用户 `config/` 与 `data/`）；`tools/haa_build.py build` 同步产出软件 ZIP、资源 ZIP 与 `SHA256SUMS.txt`。
+- **GPL-3.0 开源协议与 GitHub Release `v2.0.0` 发布**：
+  - 仓库根目录新增标准 `LICENSE`（GNU GPL-3.0），在 `README.md` 与 `assets/announcement.md` 标注 GPL-3.0 协议及基于 MAA / MaaFramework / MAH 二次开发说明。
+  - 推送代码至 `SokkouSato/HAA` 并通过 `gh release create v2.0.0` 发布首个正式 Release（附 `HAA-2.0.0-win-x64.zip`、`HAA-resource-v1.0.1.zip`、`SHA256SUMS.txt`）。
+- **验证门禁**：
+  - `Haa.Core.Tests`：**35/35 passed**；`Haa.Wpf.Tests`：**18/18 passed**；`tests/agent` 回归（46/46 passed）；`tools/haa_build.py build` + `tools/verify_portable.py`：**PASS**（`UNHANDLED_EXCEPTIONS=0`）。

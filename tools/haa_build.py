@@ -282,14 +282,15 @@ def stage_agent(repo_agent: Path, dist_agent: Path) -> None:
 
 
 def write_docs_and_filelist(dist_root: Path, version: str) -> list[str]:
-    lic_src = REPO_ROOT / "MAH" / "LICENSE"
+    lic_src = REPO_ROOT / "LICENSE"
     if lic_src.is_file():
-        shutil.copy2(lic_src, dist_root / "MAA-LICENSE.txt")
+        shutil.copy2(lic_src, dist_root / "LICENSE.txt")
     else:
-        (dist_root / "MAA-LICENSE.txt").write_text("MIT License\n", encoding="utf-8")
+        (dist_root / "LICENSE.txt").write_text("GNU General Public License v3.0\n", encoding="utf-8")
 
     (dist_root / "THIRD_PARTY_NOTICES.md").write_text(
         "# Third-Party Notices\n\n"
+        "- MAH / MaaAssistantHousamo (MIT)\n"
         "- MaaFramework (LGPL-3.0)\n"
         "- HandyControls (MIT)\n"
         "- gong-wpf-dragdrop (BSD-3-Clause)\n"
@@ -324,6 +325,19 @@ def create_zip_archive(dist_root: Path, zip_path: Path) -> Path:
             if f.is_file():
                 rel = f.relative_to(dist_root).as_posix()
                 zf.write(f, f"HAA/{rel}")
+    return zip_path
+
+
+def create_resource_zip_archive(dist_root: Path, zip_path: Path) -> Path:
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    if zip_path.exists():
+        zip_path.unlink()
+    assets_dir = dist_root / "assets"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for f in sorted(assets_dir.rglob("*")):
+            if f.is_file():
+                rel = f.relative_to(dist_root).as_posix()
+                zf.write(f, rel)
     return zip_path
 
 
@@ -436,6 +450,26 @@ def cmd_build(args: argparse.Namespace) -> int:
         zip_mb = zip_path.stat().st_size / (1024 * 1024)
         sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
         print(f"[DONE] ZIP archive: {zip_mb:.2f} MB -> {zip_path} (sha256={sha256[:16]}...)")
+
+        res_ver = "v1.0.0"
+        iface_path = dist_root / "assets" / "interface.json"
+        if iface_path.is_file():
+            try:
+                res_ver = str(json.loads(iface_path.read_text(encoding="utf-8")).get("version") or res_ver).strip()
+            except Exception:
+                pass
+        res_zip_path = dist_root.parent / f"HAA-resource-{res_ver}.zip"
+        create_resource_zip_archive(dist_root, res_zip_path)
+        res_mb = res_zip_path.stat().st_size / (1024 * 1024)
+        res_sha = hashlib.sha256(res_zip_path.read_bytes()).hexdigest()
+        print(f"[DONE] Resource ZIP: {res_mb:.2f} MB -> {res_zip_path} (sha256={res_sha[:16]}...)")
+
+        sums_path = dist_root.parent / "SHA256SUMS.txt"
+        sums_path.write_text(
+            f"{sha256}  {zip_path.name}\n{res_sha}  {res_zip_path.name}\n",
+            encoding="utf-8",
+        )
+        print(f"[DONE] Checksums -> {sums_path}")
 
     return 0
 

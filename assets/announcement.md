@@ -8,7 +8,7 @@
 请使用「设置 - 调试反馈 - 生成日志压缩包」导出日志，并前往 [GitHub Issues](https://github.com/SokkouSato/HAA/issues) 提交反馈。
 
 #### 参与开源
-欢迎依据开源协议在 [GitHub](https://github.com/SokkouSato/HAA) 参与开发与提交 Pull Request。
+欢迎依据 [GPL-3.0](https://github.com/SokkouSato/HAA/blob/main/LICENSE) 许可证在 [GitHub](https://github.com/SokkouSato/HAA) 参与开发与提交 Pull Request。
 
 ### 现行更新方式
 
@@ -28,6 +28,6 @@
 
 ### 长期公告
 
-- 本项目基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 构建，界面交互致敬 [MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights)。
+- 本项目基于 [MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights)、[MaaFramework](https://github.com/MaaXYZ/MaaFramework) 与 [MAH](https://github.com/Quartewe/MAH) 进行二次开发。
 - 请务必在「战斗配队」中仅选择账号**已拥有**的角色，否则自动编队将报错并终止任务。
 - 切勿从非官方渠道下载来历不明的整合包，谨防恶意捆绑。

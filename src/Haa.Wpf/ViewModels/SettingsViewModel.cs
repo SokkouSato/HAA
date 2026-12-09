@@ -150,7 +150,9 @@ public sealed class SettingsViewModel : ObservableObject
     private double _downloadProgress;
     private string _updateStatus = "";
     private string _feedbackStatus = "";
+    private string _resourceVersionOverride = "";
     private UpdateCheckResult? _lastCheckResult;
+    private UpdateCheckResult? _lastResourceCheckResult;
 
     public ConnectionViewModel Connection { get; }
     public ObservableCollection<SettingsCategoryItem> Categories { get; } = [];
@@ -209,7 +211,7 @@ public sealed class SettingsViewModel : ObservableObject
     public IReadOnlyList<string> ChannelOptions { get; } = ["stable", "beta"];
 
     public string HostVersion => HaaCoreInfo.ArchitectureVersion;
-    public string ResourceVersion => _interfaceDoc.Version;
+    public string ResourceVersion => string.IsNullOrWhiteSpace(_resourceVersionOverride) ? _interfaceDoc.Version : _resourceVersionOverride;
     public string ProductDescription => string.IsNullOrWhiteSpace(_interfaceDoc.Description)
         ? "HAA 原生 WPF + MaaFramework 同进程轻量化客户端"
         : _interfaceDoc.Description;
@@ -266,8 +268,9 @@ public sealed class SettingsViewModel : ObservableObject
 
         _selectedCategory = Categories[0];
 
-        CheckUpdateCommand = new AsyncRelayCommand(CheckUpdateAsync, () => !IsCheckingUpdate && !IsDownloadingUpdate);
+        CheckUpdateCommand = new AsyncRelayCommand(() => CheckUpdateAsync(silentIfLatest: false), () => !IsCheckingUpdate && !IsDownloadingUpdate);
         DownloadUpdateCommand = new AsyncRelayCommand(DownloadUpdateAsync, () => _lastCheckResult?.HasUpdate == true && !IsDownloadingUpdate);
+        DownloadResourceUpdateCommand = new AsyncRelayCommand(DownloadResourceUpdateAsync, () => _lastResourceCheckResult?.HasUpdate == true && !IsDownloadingUpdate);
         InstallPendingUpdateCommand = new RelayCommand(InstallPendingUpdate, () => _updateService.Pending is not null);
         CreateProfileCommand = new RelayCommand(CreateProfile);
         RenameProfileCommand = new RelayCommand(RenameProfile);
@@ -291,6 +294,7 @@ public sealed class SettingsViewModel : ObservableObject
 
     public AsyncRelayCommand CheckUpdateCommand { get; }
     public AsyncRelayCommand DownloadUpdateCommand { get; }
+    public AsyncRelayCommand DownloadResourceUpdateCommand { get; }
     public RelayCommand InstallPendingUpdateCommand { get; }
     public RelayCommand CreateProfileCommand { get; }
     public RelayCommand RenameProfileCommand { get; }
@@ -1058,13 +1062,28 @@ public sealed class SettingsViewModel : ObservableObject
 
     public string UpdateFeedUrl
     {
-        get => _configStore.Current.Update.FeedUrl;
+        get => string.IsNullOrWhiteSpace(_configStore.Current.Update.FeedUrl)
+            ? UpdatePreferences.DefaultGitHubFeedUrl
+            : _configStore.Current.Update.FeedUrl;
         set
         {
-            var v = value ?? "";
+            var v = string.IsNullOrWhiteSpace(value) ? UpdatePreferences.DefaultGitHubFeedUrl : value.Trim();
             if (_configStore.Current.Update.FeedUrl == v) return;
             _configStore.Current.Update.FeedUrl = v;
             OnPropertyChanged(nameof(UpdateFeedUrl));
+            _configStore.ScheduleSave();
+        }
+    }
+
+    public string ResourceUpdateFeedUrl
+    {
+        get => _configStore.Current.Update.ResourceFeedUrl ?? "";
+        set
+        {
+            var v = (value ?? "").Trim();
+            if (_configStore.Current.Update.ResourceFeedUrl == v) return;
+            _configStore.Current.Update.ResourceFeedUrl = v;
+            OnPropertyChanged(nameof(ResourceUpdateFeedUrl));
             _configStore.ScheduleSave();
         }
     }
@@ -1159,6 +1178,7 @@ public sealed class SettingsViewModel : ObservableObject
             if (!SetProperty(ref _isDownloadingUpdate, value)) return;
             CheckUpdateCommand.RaiseCanExecuteChanged();
             DownloadUpdateCommand.RaiseCanExecuteChanged();
+            DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
         }
     }
 
@@ -1182,31 +1202,72 @@ public sealed class SettingsViewModel : ObservableObject
 
     public bool HasPendingUpdate => _updateService.Pending is not null;
 
-    public async Task CheckUpdateAsync()
+    public async Task CheckUpdateAsync(bool silentIfLatest = false)
     {
-        if (string.IsNullOrWhiteSpace(UpdateFeedUrl))
-        {
-            UpdateStatus = "未配置更新源地址。";
-            return;
-        }
+        var softFeed = UpdateFeedUrl;
+        var resFeed = string.IsNullOrWhiteSpace(ResourceUpdateFeedUrl) ? softFeed : ResourceUpdateFeedUrl;
 
         IsCheckingUpdate = true;
-        UpdateStatus = "正在检查更新...";
+        UpdateStatus = "正在检查软件与资源更新...";
         try
         {
-            var res = await _updateService.CheckForUpdateAsync(UpdateFeedUrl, UpdateChannel);
+            var softTask = _updateService.CheckForUpdateAsync(softFeed, UpdateChannel, httpProxy: HttpProxy);
+            var resTask = _updateService.CheckForResourceUpdateAsync(resFeed, ResourceVersion, UpdateChannel, httpProxy: HttpProxy);
+            await Task.WhenAll(softTask, resTask);
+
+            var soft = softTask.Result;
+            var res = resTask.Result;
+
             _dispatcher.Invoke(() =>
             {
-                _lastCheckResult = res;
-                UpdateStatus = res.Message;
+                _lastCheckResult = soft;
+                _lastResourceCheckResult = res;
                 DownloadUpdateCommand.RaiseCanExecuteChanged();
-                if (res.HasUpdate)
-                    _onUpdateBannerChanged($"检测到更新：v{res.LatestVersion}");
+                DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
+
+                if (soft.HasUpdate && res.HasUpdate)
+                {
+                    UpdateStatus = $"软件有更新 v{soft.LatestVersion.TrimStart('v', 'V')} / 资源有更新 {res.LatestVersion}";
+                    _onUpdateBannerChanged($"检测到更新：软件 v{soft.LatestVersion.TrimStart('v', 'V')} / 资源 {res.LatestVersion}");
+                    _dialogs.ShowToast("HAA", UpdateStatus, systemNotify: false, durationSeconds: 4.5);
+                }
+                else if (soft.HasUpdate)
+                {
+                    UpdateStatus = soft.Message;
+                    _onUpdateBannerChanged($"检测到软件更新：v{soft.LatestVersion.TrimStart('v', 'V')}");
+                    _dialogs.ShowToast("HAA", soft.Message, systemNotify: false, durationSeconds: 4.5);
+                }
+                else if (res.HasUpdate)
+                {
+                    UpdateStatus = res.Message;
+                    _onUpdateBannerChanged($"检测到资源更新：{res.LatestVersion}");
+                    _dialogs.ShowToast("HAA", res.Message, systemNotify: false, durationSeconds: 4.5);
+                }
+                else
+                {
+                    UpdateStatus = $"软件（v{HostVersion}）与资源（{ResourceVersion}）均为最新版本。";
+                    _onUpdateBannerChanged("");
+                    if (!silentIfLatest)
+                        _dialogs.ShowToast("HAA", UpdateStatus, systemNotify: false);
+                }
             });
+
+            if (AutoDownloadUpdates)
+            {
+                if (res.HasUpdate && res.SelectedAsset is not null)
+                    await DownloadResourceUpdateAsync();
+                if (soft.HasUpdate && soft.SelectedAsset is not null)
+                    await DownloadUpdateAsync();
+            }
         }
         catch (Exception ex)
         {
-            _dispatcher.Invoke(() => UpdateStatus = $"检查更新失败：{ex.Message}");
+            _dispatcher.Invoke(() =>
+            {
+                UpdateStatus = $"检查更新失败：{ex.Message}";
+                if (!silentIfLatest)
+                    _dialogs.ShowToast("检查更新失败", ex.Message, isError: true, systemNotify: false);
+            });
         }
         finally
         {
@@ -1220,7 +1281,7 @@ public sealed class SettingsViewModel : ObservableObject
 
         IsDownloadingUpdate = true;
         DownloadProgress = 0;
-        UpdateStatus = $"正在下载 {_lastCheckResult.SelectedAsset.Name}...";
+        UpdateStatus = $"正在下载软件更新 {_lastCheckResult.SelectedAsset.Name}...";
         try
         {
             var progress = new Progress<double>(p => _dispatcher.BeginInvoke(() => DownloadProgress = p * 100.0));
@@ -1228,18 +1289,69 @@ public sealed class SettingsViewModel : ObservableObject
                 UpdateFeedUrl,
                 _lastCheckResult.SelectedAsset,
                 _lastCheckResult.LatestVersion,
-                progress);
+                progress,
+                httpProxy: HttpProxy);
 
             _dispatcher.Invoke(() =>
             {
-                UpdateStatus = $"已下载并校验 {record.TargetVersion}（{record.PackageType.ToUpperInvariant()}），点击「立即安装」即可应用。";
+                UpdateStatus = $"软件更新 {record.TargetVersion}（{record.PackageType.ToUpperInvariant()}）已就绪，点击「立即安装」即可应用。";
                 OnPropertyChanged(nameof(HasPendingUpdate));
                 InstallPendingUpdateCommand.RaiseCanExecuteChanged();
+                _dialogs.ShowToast("HAA", $"软件更新 v{record.TargetVersion.TrimStart('v', 'V')} 已下载就绪", systemNotify: false, durationSeconds: 4.5);
             });
         }
         catch (Exception ex)
         {
-            _dispatcher.Invoke(() => UpdateStatus = $"下载或校验失败：{ex.Message}");
+            _dispatcher.Invoke(() =>
+            {
+                UpdateStatus = $"软件下载或校验失败：{ex.Message}";
+                _dialogs.ShowToast("更新失败", ex.Message, isError: true, systemNotify: false);
+            });
+        }
+        finally
+        {
+            _dispatcher.Invoke(() => IsDownloadingUpdate = false);
+        }
+    }
+
+    public async Task DownloadResourceUpdateAsync()
+    {
+        if (_lastResourceCheckResult?.SelectedAsset is null) return;
+
+        IsDownloadingUpdate = true;
+        DownloadProgress = 0;
+        UpdateStatus = $"正在下载资源更新 {_lastResourceCheckResult.SelectedAsset.Name}...";
+        try
+        {
+            var resFeed = string.IsNullOrWhiteSpace(ResourceUpdateFeedUrl) ? UpdateFeedUrl : ResourceUpdateFeedUrl;
+            var progress = new Progress<double>(p => _dispatcher.BeginInvoke(() => DownloadProgress = p * 100.0));
+            var newVer = await _updateService.DownloadAndApplyResourceAsync(
+                resFeed,
+                _lastResourceCheckResult.SelectedAsset,
+                _lastResourceCheckResult.LatestVersion,
+                progress,
+                httpProxy: HttpProxy);
+
+            _dispatcher.Invoke(() =>
+            {
+                _resourceVersionOverride = newVer;
+                _lastResourceCheckResult = _lastResourceCheckResult with { HasUpdate = false };
+                OnPropertyChanged(nameof(ResourceVersion));
+                DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
+                UpdateStatus = $"资源已更新至 {newVer}（无需重启）。";
+                _onUpdateBannerChanged(_lastCheckResult?.HasUpdate == true
+                    ? $"检测到软件更新：v{_lastCheckResult.LatestVersion.TrimStart('v', 'V')}"
+                    : "");
+                _dialogs.ShowToast("HAA", $"资源已更新至 {newVer}", systemNotify: false, durationSeconds: 4.5);
+            });
+        }
+        catch (Exception ex)
+        {
+            _dispatcher.Invoke(() =>
+            {
+                UpdateStatus = $"资源更新失败：{ex.Message}";
+                _dialogs.ShowToast("资源更新失败", ex.Message, isError: true, systemNotify: false);
+            });
         }
         finally
         {

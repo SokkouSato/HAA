@@ -1,13 +1,16 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Haa.Core.Config;
 
 namespace Haa.Core.Update;
 
 /// <summary>
-/// Manifest checking, secure package download + SHA-256 verification, ZIP structural validation,
-/// and reparse-point-safe runner staging for HAA.Updater.exe (supports both NativeAOT single-file and .NET runtime).
+/// Supports both GitHub Releases API (default: SokkouSato/HAA) and custom JSON manifests,
+/// separating Software updates (HAA.Updater.exe staging) from in-place Resource updates (assets/).
 /// </summary>
 public sealed class UpdateService
 {
@@ -16,9 +19,13 @@ public sealed class UpdateService
         PropertyNameCaseInsensitive = true
     };
 
+    private static readonly Regex ResourceAssetVersionRegex = new(
+        @"resource[-_]?v?(\d+(?:\.\d+){1,3}(?:[-+][A-Za-z0-9.\-]+)?)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly string _rootDirectory;
     private readonly string _currentVersion;
-    private readonly HttpClient _http;
+    private readonly HttpClient? _injectedHttp;
     private readonly PendingUpdateStore _pendingStore;
 
     public PendingUpdateStore PendingStore => _pendingStore;
@@ -28,7 +35,7 @@ public sealed class UpdateService
     {
         _rootDirectory = Path.GetFullPath(rootDirectory);
         _currentVersion = currentVersion;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _injectedHttp = httpClient;
         _pendingStore = new PendingUpdateStore(_rootDirectory);
     }
 
@@ -44,8 +51,9 @@ public sealed class UpdateService
         if (string.IsNullOrWhiteSpace(value))
             return new Version(0, 0, 0, 0);
 
-        var clean = value.Trim().TrimStart('v', 'V').Split(['-', '+'], 2)[0];
-        if (Version.TryParse(clean, out var parsed))
+        var clean = value.Trim();
+        var m = Regex.Match(clean, @"(\d+(?:\.\d+){1,3})");
+        if (m.Success && Version.TryParse(m.Groups[1].Value, out var parsed))
             return new Version(
                 Math.Max(0, parsed.Major),
                 Math.Max(0, parsed.Minor),
@@ -55,19 +63,56 @@ public sealed class UpdateService
         return new Version(0, 0, 0, 0);
     }
 
+    private HttpClient CreateHttpClient(string? httpProxy, out bool shouldDispose)
+    {
+        if (_injectedHttp is not null)
+        {
+            shouldDispose = false;
+            return _injectedHttp;
+        }
+
+        shouldDispose = true;
+        var handler = new HttpClientHandler();
+        var proxyText = (httpProxy ?? "").Trim();
+        if (!string.IsNullOrEmpty(proxyText))
+        {
+            var proxyUri = proxyText.Contains("://", StringComparison.Ordinal)
+                ? proxyText
+                : $"http://{proxyText}";
+            if (Uri.TryCreate(proxyUri, UriKind.Absolute, out var uri))
+            {
+                handler.Proxy = new WebProxy(uri);
+                handler.UseProxy = true;
+            }
+        }
+
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"HAA/{_currentVersion}");
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return client;
+    }
+
     public async Task<UpdateCheckResult> CheckForUpdateAsync(
         string feedUrl,
         string channel = "stable",
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? httpProxy = null)
     {
-        if (string.IsNullOrWhiteSpace(feedUrl))
-            return new UpdateCheckResult(false, _currentVersion, _currentVersion, channel, null, "", "未配置更新源地址。");
+        var effectiveFeed = string.IsNullOrWhiteSpace(feedUrl)
+            ? UpdatePreferences.DefaultGitHubFeedUrl
+            : feedUrl.Trim();
 
-        var manifestJson = await FetchStringAsync(feedUrl, ct);
-        var manifest = JsonSerializer.Deserialize<UpdateManifest>(manifestJson, JsonOptions)
-            ?? throw new InvalidDataException("更新清单格式无效。");
+        var rawJson = await FetchStringAsync(effectiveFeed, httpProxy, ct);
+        var manifest = await ParseSoftwareManifestAsync(rawJson, channel, httpProxy, ct);
 
-        if (!string.Equals(manifest.Channel, channel, StringComparison.OrdinalIgnoreCase))
+        if (manifest is null)
+            return new UpdateCheckResult(false, _currentVersion, _currentVersion, channel, null, "", "未找到匹配当前通道的软件发布版本。");
+
+        if (!string.Equals(manifest.Channel, channel, StringComparison.OrdinalIgnoreCase) &&
+            !(string.Equals(channel, "beta", StringComparison.OrdinalIgnoreCase) && string.Equals(manifest.Channel, "stable", StringComparison.OrdinalIgnoreCase)))
         {
             return new UpdateCheckResult(false, _currentVersion, manifest.Version, manifest.Channel, null, manifest.Notes,
                 $"更新源通道（{manifest.Channel}）与当前所选通道（{channel}）不一致。");
@@ -76,7 +121,7 @@ public sealed class UpdateService
         if (CompareVersions(manifest.Version, _currentVersion) <= 0)
         {
             return new UpdateCheckResult(false, _currentVersion, manifest.Version, manifest.Channel, null, manifest.Notes,
-                $"当前已是最新版本（{_currentVersion}）。");
+                $"软件已是最新版本（v{_currentVersion.TrimStart('v', 'V')}）。");
         }
 
         // Prefer matching OTA delta from currentVersion; fall back to full package.
@@ -89,7 +134,7 @@ public sealed class UpdateService
             string.Equals(a.Type, "full", StringComparison.OrdinalIgnoreCase));
 
         if (selected is null)
-            return new UpdateCheckResult(false, _currentVersion, manifest.Version, manifest.Channel, null, manifest.Notes, "清单中缺少可用更新包。");
+            return new UpdateCheckResult(false, _currentVersion, manifest.Version, manifest.Channel, null, manifest.Notes, "发布清单中缺少可用软件更新包。");
 
         return new UpdateCheckResult(
             HasUpdate: true,
@@ -98,7 +143,215 @@ public sealed class UpdateService
             Channel: manifest.Channel,
             SelectedAsset: selected,
             Notes: manifest.Notes,
-            Message: $"发现新版本 {manifest.Version}（{(selected.Type.Equals("ota", StringComparison.OrdinalIgnoreCase) ? "增量 OTA" : "完整包")}）。");
+            Message: $"发现软件新版本 v{manifest.Version.TrimStart('v', 'V')}（{(selected.Type.Equals("ota", StringComparison.OrdinalIgnoreCase) ? "增量 OTA" : "完整包")}）。");
+    }
+
+    public async Task<UpdateCheckResult> CheckForResourceUpdateAsync(
+        string resourceFeedUrl,
+        string currentResourceVersion,
+        string channel = "stable",
+        CancellationToken ct = default,
+        string? httpProxy = null)
+    {
+        var effectiveFeed = string.IsNullOrWhiteSpace(resourceFeedUrl)
+            ? UpdatePreferences.DefaultGitHubFeedUrl
+            : resourceFeedUrl.Trim();
+
+        var rawJson = await FetchStringAsync(effectiveFeed, httpProxy, ct);
+        var manifest = await ParseResourceManifestAsync(rawJson, channel, httpProxy, ct);
+
+        if (manifest is null)
+            return new UpdateCheckResult(false, currentResourceVersion, currentResourceVersion, channel, null, "", "当前发布源暂无独立资源更新包。");
+
+        if (CompareVersions(manifest.Version, currentResourceVersion) <= 0)
+        {
+            return new UpdateCheckResult(false, currentResourceVersion, manifest.Version, manifest.Channel, null, manifest.Notes,
+                $"资源已是最新版本（{currentResourceVersion}）。");
+        }
+
+        var selected = manifest.Assets.FirstOrDefault(a =>
+            string.Equals(a.Type, "resource", StringComparison.OrdinalIgnoreCase))
+            ?? manifest.Assets.FirstOrDefault();
+
+        if (selected is null)
+            return new UpdateCheckResult(false, currentResourceVersion, manifest.Version, manifest.Channel, null, manifest.Notes, "资源清单缺少可用资源包。");
+
+        return new UpdateCheckResult(
+            HasUpdate: true,
+            CurrentVersion: currentResourceVersion,
+            LatestVersion: manifest.Version,
+            Channel: manifest.Channel,
+            SelectedAsset: selected,
+            Notes: manifest.Notes,
+            Message: $"发现资源新版本 {manifest.Version}。");
+    }
+
+    private async Task<UpdateManifest?> ParseSoftwareManifestAsync(string rawJson, string channel, string? httpProxy, CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(rawJson);
+        if (doc.RootElement.ValueKind == JsonValueKind.Array ||
+            (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("tag_name", out _)))
+        {
+            var releases = ExtractGitHubReleases(doc.RootElement, channel);
+            foreach (var rel in releases)
+            {
+                var checksums = await TryFetchChecksumsAsync(rel.ChecksumUrl, httpProxy, ct);
+                var assets = new List<UpdateAsset>();
+                foreach (var a in rel.Assets)
+                {
+                    if (!a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (a.Name.Contains("resource", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    var isOta = a.Name.Contains("ota", StringComparison.OrdinalIgnoreCase);
+                    checksums.TryGetValue(a.Name, out var sha);
+                    assets.Add(new UpdateAsset
+                    {
+                        Name = a.Name,
+                        Url = a.Url,
+                        Size = a.Size,
+                        Sha256 = sha ?? "",
+                        Type = isOta ? "ota" : "full",
+                    });
+                }
+
+                if (assets.Count == 0) continue;
+                var ver = rel.TagName.Trim().TrimStart('v', 'V');
+                return new UpdateManifest
+                {
+                    Version = ver,
+                    Channel = rel.Prerelease ? "beta" : "stable",
+                    Notes = rel.Body,
+                    Assets = assets,
+                };
+            }
+            return null;
+        }
+
+        return JsonSerializer.Deserialize<UpdateManifest>(rawJson, JsonOptions);
+    }
+
+    private async Task<UpdateManifest?> ParseResourceManifestAsync(string rawJson, string channel, string? httpProxy, CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(rawJson);
+        if (doc.RootElement.ValueKind == JsonValueKind.Array ||
+            (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("tag_name", out _)))
+        {
+            var releases = ExtractGitHubReleases(doc.RootElement, channel);
+            foreach (var rel in releases)
+            {
+                var resAssets = rel.Assets
+                    .Where(a => a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                                a.Name.Contains("resource", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (resAssets.Count == 0) continue;
+
+                var checksums = await TryFetchChecksumsAsync(rel.ChecksumUrl, httpProxy, ct);
+                var chosen = resAssets[0];
+                checksums.TryGetValue(chosen.Name, out var sha);
+
+                var m = ResourceAssetVersionRegex.Match(chosen.Name);
+                var resVer = m.Success
+                    ? "v" + m.Groups[1].Value.TrimStart('v', 'V')
+                    : rel.TagName.Trim();
+
+                return new UpdateManifest
+                {
+                    Version = resVer,
+                    Channel = rel.Prerelease ? "beta" : "stable",
+                    Notes = rel.Body,
+                    Assets =
+                    [
+                        new UpdateAsset
+                        {
+                            Name = chosen.Name,
+                            Url = chosen.Url,
+                            Size = chosen.Size,
+                            Sha256 = sha ?? "",
+                            Type = "resource",
+                        }
+                    ]
+                };
+            }
+            return null;
+        }
+
+        return JsonSerializer.Deserialize<UpdateManifest>(rawJson, JsonOptions);
+    }
+
+    private sealed record GitHubAssetItem(string Name, string Url, long Size);
+    private sealed record GitHubReleaseItem(string TagName, bool Prerelease, string Body, List<GitHubAssetItem> Assets, string? ChecksumUrl);
+
+    private static List<GitHubReleaseItem> ExtractGitHubReleases(JsonElement root, string channel)
+    {
+        var allowPre = string.Equals(channel, "beta", StringComparison.OrdinalIgnoreCase);
+        var list = new List<GitHubReleaseItem>();
+
+        IEnumerable<JsonElement> items = root.ValueKind == JsonValueKind.Array
+            ? root.EnumerateArray()
+            : [root];
+
+        foreach (var el in items)
+        {
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            if (el.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True) continue;
+            var prerelease = el.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True;
+            if (prerelease && !allowPre) continue;
+
+            var tag = el.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
+            var body = el.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
+            var assets = new List<GitHubAssetItem>();
+            string? checksumUrl = null;
+
+            if (el.TryGetProperty("assets", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var a in arr.EnumerateArray())
+                {
+                    var name = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                    var url = a.TryGetProperty("browser_download_url", out var u) ? u.GetString() ?? "" : "";
+                    var size = a.TryGetProperty("size", out var s) && s.TryGetInt64(out var sz) ? sz : 0L;
+                    if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(url)) continue;
+
+                    if (name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) ||
+                        name.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase))
+                    {
+                        checksumUrl = url;
+                    }
+                    else
+                    {
+                        assets.Add(new GitHubAssetItem(name, url, size));
+                    }
+                }
+            }
+
+            list.Add(new GitHubReleaseItem(tag, prerelease, body, assets, checksumUrl));
+        }
+
+        return list;
+    }
+
+    private async Task<Dictionary<string, string>> TryFetchChecksumsAsync(string? url, string? httpProxy, CancellationToken ct)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(url)) return map;
+        try
+        {
+            var text = await FetchStringAsync(url, httpProxy, ct);
+            foreach (var rawLine in text.Split('\n'))
+            {
+                var parts = rawLine.Trim().Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && parts[0].Length == 64 && parts[0].All(Uri.IsHexDigit))
+                {
+                    var fileName = Path.GetFileName(parts[1].TrimStart('*'));
+                    if (!string.IsNullOrEmpty(fileName))
+                        map[fileName] = parts[0].ToLowerInvariant();
+                }
+            }
+        }
+        catch
+        {
+            // Optional checksum manifest; never fail check if unreachable.
+        }
+        return map;
     }
 
     public async Task<PendingUpdateRecord> DownloadAndStageAsync(
@@ -106,7 +359,68 @@ public sealed class UpdateService
         UpdateAsset asset,
         string targetVersion,
         IProgress<double>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? httpProxy = null)
+    {
+        var effectiveFeed = string.IsNullOrWhiteSpace(feedUrl) ? UpdatePreferences.DefaultGitHubFeedUrl : feedUrl.Trim();
+        var (finalPath, _) = await DownloadAndVerifyZipAsync(effectiveFeed, asset, targetVersion, progress, httpProxy, ct);
+        return _pendingStore.Register(targetVersion, finalPath, asset.Type);
+    }
+
+    /// <summary>
+    /// Downloads, verifies, and applies a resource update ZIP directly into assets/ in-place
+    /// without touching config/, data/, or requiring a software restart.
+    /// </summary>
+    public async Task<string> DownloadAndApplyResourceAsync(
+        string resourceFeedUrl,
+        UpdateAsset asset,
+        string targetVersion,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default,
+        string? httpProxy = null)
+    {
+        var effectiveFeed = string.IsNullOrWhiteSpace(resourceFeedUrl) ? UpdatePreferences.DefaultGitHubFeedUrl : resourceFeedUrl.Trim();
+        var (zipPath, _) = await DownloadAndVerifyZipAsync(effectiveFeed, asset, targetVersion, progress, httpProxy, ct);
+
+        var assetsRoot = Path.GetFullPath(Path.Combine(_rootDirectory, "assets"));
+        Directory.CreateDirectory(assetsRoot);
+
+        using var zip = ZipFile.OpenRead(zipPath);
+        foreach (var entry in zip.Entries)
+        {
+            var norm = entry.FullName.Replace('\\', '/').TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(norm) || entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+                continue;
+
+            var rel = norm;
+            if (rel.StartsWith("HAA/assets/", StringComparison.OrdinalIgnoreCase))
+                rel = rel["HAA/assets/".Length..];
+            else if (rel.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
+                rel = rel["assets/".Length..];
+
+            var destPath = Path.GetFullPath(Path.Combine(assetsRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+            if (!destPath.StartsWith(assetsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(destPath, assetsRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException($"资源包路径越界：{entry.FullName}");
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+            var tmpDest = destPath + ".tmp";
+            entry.ExtractToFile(tmpDest, overwrite: true);
+            File.Move(tmpDest, destPath, overwrite: true);
+        }
+
+        return targetVersion;
+    }
+
+    private async Task<(string FinalPath, long Bytes)> DownloadAndVerifyZipAsync(
+        string feedUrl,
+        UpdateAsset asset,
+        string targetVersion,
+        IProgress<double>? progress,
+        string? httpProxy,
+        CancellationToken ct)
     {
         var resolvedUri = ResolveAssetUri(feedUrl, asset.Url);
         if (resolvedUri.Scheme is not ("https" or "file"))
@@ -128,20 +442,28 @@ public sealed class UpdateService
         }
         else
         {
-            using var resp = await _http.GetAsync(resolvedUri, HttpCompletionOption.ResponseHeadersRead, ct);
-            resp.EnsureSuccessStatusCode();
-            var total = resp.Content.Headers.ContentLength ?? asset.Size;
-            await using var src = await resp.Content.ReadAsStreamAsync(ct);
-            await using var dst = File.Create(downloadPath);
-            var buffer = new byte[81920];
-            long copied = 0;
-            int read;
-            while ((read = await src.ReadAsync(buffer, ct)) > 0)
+            var http = CreateHttpClient(httpProxy, out var disposeClient);
+            try
             {
-                await dst.WriteAsync(buffer.AsMemory(0, read), ct);
-                copied += read;
-                if (total > 0)
-                    progress?.Report(Math.Clamp((double)copied / total, 0, 1));
+                using var resp = await http.GetAsync(resolvedUri, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp.EnsureSuccessStatusCode();
+                var total = resp.Content.Headers.ContentLength ?? asset.Size;
+                await using var src = await resp.Content.ReadAsStreamAsync(ct);
+                await using var dst = File.Create(downloadPath);
+                var buffer = new byte[81920];
+                long copied = 0;
+                int read;
+                while ((read = await src.ReadAsync(buffer, ct)) > 0)
+                {
+                    await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+                    copied += read;
+                    if (total > 0)
+                        progress?.Report(Math.Clamp((double)copied / total, 0, 1));
+                }
+            }
+            finally
+            {
+                if (disposeClient) http.Dispose();
             }
         }
 
@@ -166,8 +488,7 @@ public sealed class UpdateService
         ValidatePackage(downloadPath, asset.Type);
         File.Move(downloadPath, finalPath, overwrite: true);
         progress?.Report(1.0);
-
-        return _pendingStore.Register(targetVersion, finalPath, asset.Type);
+        return (finalPath, fileInfo.Length);
     }
 
     public static void ValidatePackage(string zipPath, string packageType)
@@ -227,6 +548,11 @@ public sealed class UpdateService
         {
             if (!files.Contains("removelist.txt") && !files.Contains("changes.json"))
                 throw new InvalidDataException("OTA 更新包缺少 removelist.txt 或 changes.json。");
+        }
+        else if (type == "resource")
+        {
+            if (files.Count == 0)
+                throw new InvalidDataException("资源更新包为空。");
         }
     }
 
@@ -291,7 +617,7 @@ public sealed class UpdateService
             throw new InvalidOperationException($"拒绝使用符号链接或目录联接：{path}");
     }
 
-    private async Task<string> FetchStringAsync(string feedUrl, CancellationToken ct)
+    private async Task<string> FetchStringAsync(string feedUrl, string? httpProxy, CancellationToken ct)
     {
         if (File.Exists(feedUrl))
             return await File.ReadAllTextAsync(feedUrl, ct);
@@ -302,7 +628,15 @@ public sealed class UpdateService
         if (!uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"更新源仅支持 https 或本地文件：{uri.Scheme}");
 
-        return await _http.GetStringAsync(uri, ct);
+        var http = CreateHttpClient(httpProxy, out var disposeClient);
+        try
+        {
+            return await http.GetStringAsync(uri, ct);
+        }
+        finally
+        {
+            if (disposeClient) http.Dispose();
+        }
     }
 
     private static Uri ResolveAssetUri(string feedUrl, string assetUrl)

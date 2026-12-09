@@ -131,5 +131,61 @@ public static class UpdateTests
             Assert.False(doc1.Sections[2].IsNew);
             Assert.True(doc1.AnnouncementKey != doc2.AnnouncementKey, "Version bump must change announcement key");
         });
+
+        runner.AddAsync("Update.GitHubReleases_SeparatesSoftwareAndResourceAndAppliesResourceInPlace", async () =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), $"haa-gh-upd-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var resZipPath = Path.Combine(dir, "HAA-resource-v1.0.2.zip");
+                using (var z = ZipFile.Open(resZipPath, ZipArchiveMode.Create))
+                {
+                    var e = z.CreateEntry("assets/interface.json");
+                    using var sw = new StreamWriter(e.Open());
+                    sw.Write("{\"version\":\"v1.0.2\"}");
+                }
+                var resSha = UpdateService.ComputeSha256Hex(resZipPath);
+                var sumsPath = Path.Combine(dir, "SHA256SUMS.txt");
+                File.WriteAllText(sumsPath, $"{resSha}  HAA-resource-v1.0.2.zip\n");
+
+                var ghReleasesJson = Path.Combine(dir, "releases.json");
+                var payload = $$"""
+                [
+                  {
+                    "tag_name": "v2.1.0",
+                    "draft": false,
+                    "prerelease": false,
+                    "body": "Release notes",
+                    "assets": [
+                      { "name": "HAA-2.1.0-win-x64.zip", "browser_download_url": "https://example.invalid/HAA-2.1.0-win-x64.zip", "size": 100 },
+                      { "name": "HAA-resource-v1.0.2.zip", "browser_download_url": "{{new Uri(resZipPath).AbsoluteUri}}", "size": {{new FileInfo(resZipPath).Length}} },
+                      { "name": "SHA256SUMS.txt", "browser_download_url": "{{new Uri(sumsPath).AbsoluteUri}}", "size": {{new FileInfo(sumsPath).Length}} }
+                    ]
+                  }
+                ]
+                """;
+                File.WriteAllText(ghReleasesJson, payload);
+
+                var svc = new UpdateService(dir, "2.0.0");
+                var soft = await svc.CheckForUpdateAsync(ghReleasesJson, "stable");
+                Assert.True(soft.HasUpdate);
+                Assert.Equal("2.1.0", soft.LatestVersion);
+                Assert.Equal("HAA-2.1.0-win-x64.zip", soft.SelectedAsset?.Name);
+
+                var res = await svc.CheckForResourceUpdateAsync(ghReleasesJson, "v1.0.1", "stable");
+                Assert.True(res.HasUpdate);
+                Assert.Equal("v1.0.2", res.LatestVersion);
+                Assert.Equal(resSha, res.SelectedAsset?.Sha256);
+
+                var applied = await svc.DownloadAndApplyResourceAsync(ghReleasesJson, res.SelectedAsset!, res.LatestVersion);
+                Assert.Equal("v1.0.2", applied);
+                Assert.Contains("v1.0.2", File.ReadAllText(Path.Combine(dir, "assets", "interface.json")));
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        });
     }
 }
