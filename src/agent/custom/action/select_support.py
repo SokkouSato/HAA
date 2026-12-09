@@ -435,6 +435,7 @@ class SelectSupport(CustomAction):
             if (pref_tpl or preferred_element in _ELEMENT_TAB_X) and self._click_support_tab(context, pref_tpl, element=preferred_element):
                 logger.debug(f"未限定具体角色，优先切至属性页 [{preferred_element}] 扫描最高 ATK 助战")
                 self._active_element = preferred_element
+                self._scroll_support_to_top(context, swipes_hint=5)
                 scanned_ok = self._scan_and_select_support(
                     context,
                     support_data or None,
@@ -449,6 +450,7 @@ class SelectSupport(CustomAction):
             self.all_res = {}
             self.last_fingerprint = []
             self._active_element = None
+            self._scroll_support_to_top(context, swipes_hint=5)
             scanned_ok = self._scan_and_select_support(
                 context,
                 support_data or None,
@@ -532,8 +534,10 @@ class SelectSupport(CustomAction):
                     },
                 )
             relocated = self._relocate_selected_box(context)
-            if relocated:
-                raw_box = relocated
+            if not relocated:
+                logger.error("未能重新定位目标助战卡片（列表滚动位置已变化），已取消点击以避免选错助战")
+                return False
+            raw_box = relocated
         elif delta > 0:
             logger.debug(f"向下滑动 {delta} 页到达目标位置 (第 {swipe_time} 页)")
             for step in range(delta):
@@ -553,8 +557,10 @@ class SelectSupport(CustomAction):
                     },
                 )
             relocated = self._relocate_selected_box(context)
-            if relocated:
-                raw_box = relocated
+            if not relocated:
+                logger.error("未能重新定位目标助战卡片（列表滚动位置已变化），已取消点击以避免选错助战")
+                return False
+            raw_box = relocated
 
         if not raw_box or len(raw_box) != 4:
             logger.info("没有可点击区域，终止")
@@ -1154,18 +1160,22 @@ class SelectSupport(CustomAction):
                 self._swipe_support_list(context, down=True)
                 scroll_depth += 1
 
-            # 重新定位目标卡片；若当前页未命中，尝试相邻页微调
+            # 重新定位目标卡片；未命中则在目标页附近逐页搜索，绝不沿用扫描时的过期坐标
             relocated = self._relocate_selected_box(context)
             if not relocated and winner_page > 0:
                 self._swipe_support_list(context, down=False)
                 relocated = self._relocate_selected_box(context)
                 if not relocated:
                     self._swipe_support_list(context, down=True)
-            if not relocated:
+            for _ in range(2):
+                if relocated:
+                    break
                 self._swipe_support_list(context, down=True)
                 relocated = self._relocate_selected_box(context)
-            if relocated:
-                raw_box = relocated
+            if not relocated:
+                logger.error("未能重新定位目标助战卡片（列表滚动位置已变化），已取消点击以避免选错助战")
+                return False
+            raw_box = relocated
 
         if not raw_box or len(raw_box) != 4:
             logger.error("未找到目标助战卡片点击区域")

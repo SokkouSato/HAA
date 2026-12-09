@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Haa.Core</RootNamespace>
     <AssemblyName>Haa.Core</AssemblyName>
-    <Version>2.1.0</Version>
+    <Version>2.1.1</Version>
     <Description>HAA pure C# core library (zero WPF dependency)</Description>
   </PropertyGroup>
   <Target Name="EmbedGitShortCommit" BeforeTargets="GetAssemblyVersion;GenerateAssemblyInfo" Condition="'$(SourceRevisionId)' == ''">

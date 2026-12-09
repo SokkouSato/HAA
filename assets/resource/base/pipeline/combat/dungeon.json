@@ -449,7 +449,7 @@
             "type": "Click"
         },
         "on_error": [
-            "Dungeon.Swipe"
+            "Dungeon.Gold.Swipe"
         ],
         "next": [
             "Dungeon.Gold.Explore"
@@ -499,6 +499,62 @@
         },
         "next": [
             "Global.AutoCombat.Entry"
+        ],
+        "on_error": [
+            "Dungeon.Gold.EpisodeSwipe"
         ]
+    },
+    "Dungeon.Gold.Swipe": {
+        "max_hit": 5,
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    281,
+                    577,
+                    110,
+                    76
+                ],
+                "end": [
+                    [
+                        283,
+                        212,
+                        143,
+                        86
+                    ]
+                ],
+                "end_hold": [
+                    200
+                ]
+            }
+        },
+        "next": [
+            "Dungeon.Gold.Choice"
+        ]
+    },
+    "Dungeon.Gold.EpisodeSwipe": {
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    850,
+                    590,
+                    50,
+                    10
+                ],
+                "end": [
+                    [
+                        850,
+                        400,
+                        50,
+                        10
+                    ]
+                ]
+            }
+        },
+        "next": [
+            "Dungeon.Gold.Episode"
+        ],
+        "max_hit": 4
     }
 }
