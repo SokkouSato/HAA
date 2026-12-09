@@ -60,6 +60,10 @@ testRunner.Add("Defect1.OptionBranchSwitch_ReconcilesInPlaceAndPreservesParentIn
         var combatTask = vm.TaskQueue.Tasks.First(t => t.Model.Entry == "Combat.Entry");
         vm.TaskQueue.SelectTask(combatTask);
         Assert.True(vm.TaskQueue.IsTaskOptionsPanelVisible);
+        Assert.True(vm.TaskQueue.IsCombatTaskSelected);
+        Assert.NotNull(vm.TaskQueue.CombatTeamField);
+        Assert.Equal("select_team", vm.TaskQueue.CombatTeamField!.OptionName);
+        Assert.False(vm.TaskQueue.ActiveOptionFields.Any(f => f.OptionName == "select_team"));
 
         var stageField = vm.TaskQueue.ActiveOptionFields.First(f => f.OptionName == "choose_stage_AP");
         var sw = Stopwatch.StartNew();

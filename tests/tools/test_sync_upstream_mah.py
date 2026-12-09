@@ -150,6 +150,7 @@ class CompatibilizeGlobalCombatPipelineTests(unittest.TestCase):
         upstream = {
             "Global.AutoCombat.Entry": {"next": ["Global.AutoCombat.PreDrink"], "on_error": ["Global.AutoCombat.Back0"]},
             "Global.AutoCombat.SelectSupport": {"action": {"type": "Custom"}, "on_error": ["Global.AutoCombat.Back0"]},
+            "Global.AutoCombat.TeamSelect": {"action": {"type": "Custom"}, "on_error": ["Global.GoBackToHomePage"]},
             "Global.AutoCombat.Formation": {"action": {"type": "Custom"}, "on_error": ["Global.AutoCombat.Back0"]},
             "Global.AutoCombat.PreDrink": {"action": {"type": "Custom"}, "on_error": ["Global.AutoCombat.Back0"]},
             "Global.AutoCombat.Count": {"next": ["Global.AutoCombat.Replay"], "on_error": ["Global.AutoCombat.Back0"]},

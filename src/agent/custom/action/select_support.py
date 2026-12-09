@@ -392,25 +392,27 @@ class SelectSupport(CustomAction):
         self.last_fingerprint = []
 
         idroi = [45, 190, 400, 530]
-        param = json.loads(argv.custom_action_param)
+        raw_arg = argv.custom_action_param
+        param = {} if raw_arg in (None, "") else json.loads(raw_arg)
         raw_support_data = None
         if isinstance(param, dict):
             raw_support_data = param
         elif isinstance(param, str):
             param = param.strip('"')
-            logger.info(f"目标文件: {param}")
             if not param:
-                logger.info("未指定要搜索的目标文件")
-                return False
-            try:
-                raw_data = data_io.find_target_files(self.DATA_PATH, param)
-                if raw_data:
-                    team_data = raw_data.get("team", {})
-                    raw_support_data = team_data.get("SUPPORT", {})
-                    logger.info(f"助战数据: {raw_support_data}")
-            except Exception as e:
-                logger.error(f"查找目标文件失败: {e}")
-                return False
+                logger.info("未指定战斗配队方案，按默认策略选择最优助战并沿用所选队伍")
+                raw_support_data = {}
+            else:
+                logger.info(f"目标文件: {param}")
+                try:
+                    raw_data = data_io.find_target_files(self.DATA_PATH, param)
+                    if raw_data:
+                        team_data = raw_data.get("team", {})
+                        raw_support_data = team_data.get("SUPPORT", {})
+                        logger.info(f"助战数据: {raw_support_data}")
+                except Exception as e:
+                    logger.error(f"查找目标文件失败: {e}")
+                    return False
 
         v2_rule = support_rules.normalize_support_rule(raw_support_data) if support_rules is not None else None
         if v2_rule is not None:

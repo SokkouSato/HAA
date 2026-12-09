@@ -27,7 +27,7 @@ public static class HaaCoreInfo
         catch
         {
         }
-        return "2.1.0-canary.1";
+        return "2.1.0";
     }
 
     private static string ReadBuildCommit()
