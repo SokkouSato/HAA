@@ -14,7 +14,7 @@
 
 **HAA (HAA Housamo Assistant)** —— 面向《东京放课后召唤师》的原生轻量化桌面小助手。
 
-基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 图像识别与自动化框架，(https://github.com/MaaAssistantArknights/MaaAssistantArknights)，由 [MAH](https://github.com/Quartewe/MAH) 二次开发，一键完成日常长草。现仅支持Windows x64平台。
+基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 和 [MAH](https://github.com/Quartewe/MAH) 二次开发，一键完成日常长草。现仅支持Windows x64平台。
 
 </div>
 
