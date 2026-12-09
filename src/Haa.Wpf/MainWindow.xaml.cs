@@ -115,11 +115,11 @@ public partial class MainWindow : HandyControl.Controls.Window
         UpdateTrayIconState();
     }
 
-    public void ShowInAppToast(string title, string message, bool isError = false)
+    public void ShowInAppToast(string title, string message, bool isError = false, double? durationSeconds = null)
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.BeginInvoke(() => ShowInAppToast(title, message, isError));
+            Dispatcher.BeginInvoke(() => ShowInAppToast(title, message, isError, durationSeconds));
             return;
         }
 
@@ -137,9 +137,14 @@ public partial class MainWindow : HandyControl.Controls.Window
                                      ?? (isError ? Brushes.Crimson : Brushes.DarkOrange);
         ToastHost.Visibility = Visibility.Visible;
         TransitionHelper.AnimateEntrance(ToastHost, offsetY: 0, offsetX: 16);
-        _toastTimer.Interval = TimeSpan.FromSeconds(isError ? 4.5 : 3.2);
+
         _toastTimer.Stop();
-        _toastTimer.Start();
+        var effectiveSeconds = durationSeconds ?? (isError ? 4.5 : 3.0);
+        if (effectiveSeconds > 0)
+        {
+            _toastTimer.Interval = TimeSpan.FromSeconds(effectiveSeconds);
+            _toastTimer.Start();
+        }
     }
 
     private void OnDismissToastClick(object sender, RoutedEventArgs e)

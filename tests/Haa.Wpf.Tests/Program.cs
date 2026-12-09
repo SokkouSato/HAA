@@ -611,6 +611,7 @@ testRunner.AddAsync("CompletionNotification.SendsToastInsteadOfSuccessBanner", a
         Assert.False(vm.TaskQueue.HasBanner);
         Assert.True(dialogs.Toasts.Count >= 1);
         Assert.False(dialogs.Toasts[^1].IsError);
+        Assert.Equal(0.0, dialogs.Toasts[^1].DurationSeconds ?? -1.0);
         Assert.Contains("完成", dialogs.Toasts[^1].Message);
     }
     finally { Cleanup(dir); }

@@ -960,19 +960,24 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         var outcome = await _runner.RunAsync(_profile, _interfaceDoc);
         _dispatcher.Invoke(() =>
         {
-            if (outcome.PreflightFailed || !outcome.Succeeded)
+            if (outcome.PreflightFailed)
             {
                 BannerIsError = true;
                 BannerMessage = outcome.Summary;
-                if (!outcome.PreflightFailed)
-                    _dialogs.ShowToast("HAA 任务中断", outcome.Summary, isError: true);
+                _dialogs.ShowToast("HAA 任务未启动", outcome.Summary, isError: true, systemNotify: false, durationSeconds: 4.5);
+            }
+            else if (!outcome.Succeeded)
+            {
+                BannerIsError = true;
+                BannerMessage = outcome.Summary;
+                _dialogs.ShowToast("HAA 任务失败", outcome.Summary, isError: true, systemNotify: true, durationSeconds: 0);
             }
             else
             {
                 BannerIsError = false;
                 BannerMessage = "";
                 var summary = string.IsNullOrWhiteSpace(outcome.Summary) ? "全部任务执行完成。" : outcome.Summary;
-                _dialogs.ShowToast("HAA 任务完成", summary, isError: false);
+                _dialogs.ShowToast("HAA 任务完成", summary, isError: false, systemNotify: true, durationSeconds: 0);
             }
         });
     }
@@ -1011,19 +1016,24 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         var outcome = await _runner.RunAsync(subsetProfile, _interfaceDoc);
         _dispatcher.Invoke(() =>
         {
-            if (outcome.PreflightFailed || !outcome.Succeeded)
+            if (outcome.PreflightFailed)
             {
                 BannerIsError = true;
                 BannerMessage = outcome.Summary;
-                if (!outcome.PreflightFailed)
-                    _dialogs.ShowToast("HAA 任务中断", outcome.Summary, isError: true);
+                _dialogs.ShowToast("HAA 任务未启动", outcome.Summary, isError: true, systemNotify: false, durationSeconds: 4.5);
+            }
+            else if (!outcome.Succeeded)
+            {
+                BannerIsError = true;
+                BannerMessage = outcome.Summary;
+                _dialogs.ShowToast("HAA 任务失败", outcome.Summary, isError: true, systemNotify: true, durationSeconds: 0);
             }
             else
             {
                 BannerIsError = false;
                 BannerMessage = "";
                 var summary = string.IsNullOrWhiteSpace(outcome.Summary) ? "全部任务执行完成。" : outcome.Summary;
-                _dialogs.ShowToast("HAA 任务完成", summary, isError: false);
+                _dialogs.ShowToast("HAA 任务完成", summary, isError: false, systemNotify: true, durationSeconds: 0);
             }
         });
     }

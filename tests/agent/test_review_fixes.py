@@ -174,6 +174,7 @@ class CommunityResultTests(unittest.TestCase):
         data = json.loads(pipeline_path.read_text(encoding="utf-8"))
         self.assertNotIn("on_error", data["Global.AutoCombat.Formation"])
         self.assertNotIn("on_error", data["Global.AutoCombat.SelectSupport"])
+        self.assertNotIn("on_error", data["Global.AutoCombat.PreDrink"])
 
 
 class WeeklyStateTests(unittest.TestCase):

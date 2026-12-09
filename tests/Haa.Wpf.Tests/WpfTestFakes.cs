@@ -13,7 +13,7 @@ public sealed class FakeDialogService : IDialogService
     public string? NextPromptText { get; set; }
     public int ConfirmCallCount { get; private set; }
     public string LastClipboardText { get; private set; } = "";
-    public List<(string Title, string Message, bool IsError)> Toasts { get; } = [];
+    public List<(string Title, string Message, bool IsError, double? DurationSeconds)> Toasts { get; } = [];
     public int AnnouncementShowCount { get; private set; }
     public bool NextAnnouncementDoNotShowAgain { get; set; } = true;
 
@@ -31,7 +31,8 @@ public sealed class FakeDialogService : IDialogService
     public void CopyToClipboard(string text) => LastClipboardText = text;
     public void ShowImagePreview(System.Windows.Media.ImageSource image, string title) { }
     public void OpenFolder(string path) { }
-    public void ShowToast(string title, string message, bool isError = false, bool systemNotify = true) => Toasts.Add((title, message, isError));
+    public void ShowToast(string title, string message, bool isError = false, bool systemNotify = true, double? durationSeconds = null)
+        => Toasts.Add((title, message, isError, durationSeconds));
     public bool ShowAnnouncement(Haa.Core.Update.AnnouncementDocument document, bool requireScrollToBottom = true, bool initialChecked = false)
     {
         AnnouncementShowCount++;

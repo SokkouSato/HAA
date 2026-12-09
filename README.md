@@ -8,6 +8,7 @@
     <img alt="C# .NET 10" src="https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet">
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20x64-0078D6">
     <img alt="MaaFramework" src="https://img.shields.io/badge/core-MaaFramework%20v6-F0A020">
+    <img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue">
 </div>
 
 <br>
@@ -54,3 +55,7 @@
 - [MAA (MaaAssistantArknights)](https://github.com/MaaAssistantArknights/MaaAssistantArknights) — UI/UX 设计参考
 - [HandyControls](https://github.com/ghost1372/HandyControls) & [gong-wpf-dragdrop](https://github.com/punker76/gong-wpf-dragdrop) — WPF 控件支持
 - [MAH](https://github.com/Quartewe/MAH) - 基于上游仓库二次开发
+
+## 开源协议
+
+本项目采用 [GNU General Public License v3.0](./LICENSE) 开源。
