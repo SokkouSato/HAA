@@ -1,0 +1,193 @@
+{
+    "CheckWeeklyMissions.Entry": {
+        "next": [
+            "CheckWeeklyMissions.WeeklySelected",
+            "CheckWeeklyMissions.SelectWeekly",
+            "CheckWeeklyMissions.OpenMissionInterface",
+            "[JumpBack]Global.Entry"
+        ],
+        "on_error": [
+            "Global.Entry"
+        ]
+    },
+    "CheckWeeklyMissions.OpenMissionInterface": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    30,
+                    525,
+                    175,
+                    90
+                ],
+                "expected": [
+                    "^任务$"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                8,
+                520,
+                611,
+                189
+            ],
+            "threshold": 0.95
+        },
+        "on_error": [
+            "CheckWeeklyMissions.Entry"
+        ],
+        "next": [
+            "CheckWeeklyMissions.WeeklySelected",
+            "CheckWeeklyMissions.SelectWeekly"
+        ]
+    },
+    "CheckWeeklyMissions.SelectWeekly": {
+        "max_hit": 3,
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [480, 32, 334, 64],
+                "template": "mission_weekly_unselected.png",
+                "method": 10001,
+                "threshold": 0.93
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "CheckWeeklyMissions.WeeklySelected",
+            "CheckWeeklyMissions.SelectWeekly"
+        ]
+    },
+    "CheckWeeklyMissions.WeeklySelected": {
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [480, 32, 334, 64],
+                "template": "mission_weekly_selected.png",
+                "method": 10001,
+                "threshold": 0.93
+            }
+        },
+        "next": [
+            "CheckWeeklyMissions.Select"
+        ]
+    },
+    "CheckWeeklyMissions.Stop": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "MissionLogic"
+            }
+        },
+        "on_error": [
+            "ShowSupporterScreen.Entry"
+        ]
+    },
+    "CheckWeeklyMissions.AllCompleted": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "WeeklyMission"
+            }
+        },
+        "next": [
+            "CheckWeeklyMissions.toHomePage"
+        ]
+    },
+    "CheckWeeklyMissions.Record": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "WeeklyMission"
+            }
+        },
+        "next": [
+            "CheckWeeklyMissions.toHomePage"
+        ]
+    },
+    "CheckWeeklyMissions.Select": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    500,
+                    100,
+                    200,
+                    100
+                ],
+                "expected": [
+                    "显示全部"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "CheckWeeklyMissions.Select_1"
+        ]
+    },
+    "CheckWeeklyMissions.Select_1": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    500,
+                    100,
+                    300,
+                    400
+                ],
+                "expected": "正在进行中的任务"
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": 500,
+        "next": [
+            "CheckWeeklyMissions.Search",
+            "CheckWeeklyMissions.Record"
+        ]
+    },
+    "CheckWeeklyMissions.Search": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    700,
+                    300,
+                    300,
+                    200
+                ],
+                "expected": [
+                    "无可显示内容"
+                ]
+            }
+        },
+        "next": [
+            "CheckWeeklyMissions.AllCompleted"
+        ],
+        "on_error": [
+            "CheckWeeklyMissions.Record"
+        ]
+    },
+    "CheckWeeklyMissions.toHomePage": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "GoBack",
+                "custom_action_param": "返回"
+            }
+        },
+        "next": [
+            "CheckWeeklyMissions.Stop"
+        ]
+    }
+}

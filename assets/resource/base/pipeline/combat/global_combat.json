@@ -1,0 +1,761 @@
+{
+    "Global.AutoCombat.Wait": {
+        "timeout": 120000,
+        "next": [
+            "Global.AutoCombat.Replay1",
+            "Global.AutoCombat.Drink1",
+            "Global.AutoCombat"
+        ]
+    },
+    "Global.AutoCombat.FirstClear": {
+        "recognition": {
+            "type": "ColorMatch",
+            "param": {
+                "roi": [
+                    1004,
+                    584,
+                    272,
+                    133
+                ],
+                "count": 500,
+                "lower": [
+                    [
+                        100,
+                        200,
+                        130
+                    ]
+                ],
+                "upper": [
+                    [
+                        175,
+                        255,
+                        195
+                    ]
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "threshold": 0.99
+        },
+        "next": [
+            "Global.AutoCombat.BacktoEntry"
+        ]
+    },
+    "Global.AutoCombat.FirstClearExit": {
+        "recognition": {
+            "type": "ColorMatch",
+            "param": {
+                "roi": [
+                    1004,
+                    584,
+                    272,
+                    133
+                ],
+                "count": 500,
+                "lower": [
+                    [
+                        100,
+                        200,
+                        130
+                    ]
+                ],
+                "upper": [
+                    [
+                        175,
+                        255,
+                        195
+                    ]
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "threshold": 0.99
+        }
+    },
+    "Global.AutoCombat.FirstClearBonus": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    300,
+                    110,
+                    500,
+                    100
+                ],
+                "expected": [
+                    "1st CLEAR",
+                    "CLEAR BONUS",
+                    "首通"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    520,
+                    620,
+                    240,
+                    60
+                ]
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "threshold": 0.99
+        }
+    },
+    "Global.AutoCombat.BacktoEntry": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    447,
+                    2,
+                    375,
+                    95
+                ],
+                "expected": [
+                    "RESULTS"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                9,
+                572,
+                522,
+                149
+            ]
+        }
+    },
+    "Global.AutoCombat.Back0.1": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    0,
+                    0,
+                    400,
+                    150
+                ],
+                "expected": [
+                    "返回"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.99
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Back1",
+            "Global.GoBackToHomePage"
+        ]
+    },
+    "Global.AutoCombat.Count": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "Counter",
+                "custom_action_param": "999"
+            }
+        },
+        "next": [
+            "Global.AutoCombat.Replay",
+            "Global.AutoCombat.FirstClear"
+        ],
+        "on_error": [
+            "Global.AutoCombat.Back0"
+        ]
+    },
+    "Global.AutoCombat": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    0,
+                    0,
+                    640,
+                    66
+                ],
+                "expected": [
+                    "MENU"
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "AutoCombat",
+                "custom_action_param": ""
+            }
+        },
+        "next": [
+            "Global.AutoCombat.Count"
+        ]
+    },
+    "Global.AutoCombat.Enable": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "post_delay": 0,
+        "timeout": 30000,
+        "rate_limit": 150,
+        "next": [
+            "Global.AutoCombat.Enable.On",
+            "Global.AutoCombat.Enable.Off"
+        ]
+    },
+    "Global.AutoCombat.Enable.On": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    0,
+                    0,
+                    640,
+                    66
+                ],
+                "expected": [
+                    "^ON$"
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "post_delay": 0
+    },
+    "Global.AutoCombat.Enable.Off": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    0,
+                    0,
+                    640,
+                    66
+                ],
+                "expected": [
+                    "^OFF$"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": true
+            }
+        },
+        "post_delay": 150,
+        "timeout": 15000,
+        "rate_limit": 150,
+        "next": [
+            "Global.AutoCombat.Enable.On"
+        ]
+    },
+    "Global.AutoCombat.Replay": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "再次挑战"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Wait"
+        ]
+    },
+    "Global.AutoCombat.Replay1": {
+        "max_hit": 1,
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [
+                    192,
+                    116,
+                    894,
+                    535
+                ],
+                "template": [
+                    "fight/ensure.png"
+                ],
+                "threshold": 0.99,
+                "order_by": "Score"
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Replay"
+        ]
+    },
+    "Global.AutoCombat.Back0": {
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Back1",
+            "Global.AutoCombat.Back0.1",
+            "[JumpBack]Global.AutoCombat.FirstClearExit",
+            "[JumpBack]Global.AutoCombat.FirstClearBonus",
+            "Global.AutoCombat.BackSupport"
+        ]
+    },
+    "Global.AutoCombat.Drink1": {
+        "recognition": {
+            "type": "Or",
+            "param": {
+                "any_of": [
+                    {
+                        "recognition": "TemplateMatch",
+                        "template": "fight/recovery/apRecoveryAll.png"
+                    },
+                    {
+                        "recognition": "OCR",
+                        "expected": "DP"
+                    }
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "CombatDrink",
+                "custom_action_param": {}
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Wait"
+        ],
+        "on_error": [
+            "Global.AutoCombat.Back0"
+        ]
+    },
+    "Global.AutoCombat.SelectSupportInfo": {
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "InfoShareAction",
+                "custom_action_param": ""
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.SelectSupport"
+        ]
+    },
+    "Global.AutoCombat.TeamSelect": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "TeamSelect",
+                "custom_action_param": ""
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Formation"
+        ],
+        "on_error": [
+            "Global.GoBackToHomePage"
+        ]
+    },
+    "Global.AutoCombat.Formation": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "Formation",
+                "custom_action_param": ""
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Start"
+        ]
+    },
+    "Global.AutoCombat.Start": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    1085,
+                    85,
+                    194,
+                    618
+                ],
+                "expected": [
+                    "确定"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.CountClear"
+        ]
+    },
+    "Global.AutoCombat.Entry": {
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.PreDrink",
+            "Global.AutoCombat.Filter",
+            "Global.AutoCombat.SelectSupportInfo"
+        ]
+    },
+    "Global.AutoCombat.PreDrink": {
+        "recognition": {
+            "type": "Or",
+            "param": {
+                "any_of": [
+                    {
+                        "recognition": "TemplateMatch",
+                        "template": "fight/recovery/apRecoveryAll.png"
+                    },
+                    {
+                        "recognition": "OCR",
+                        "expected": "DP"
+                    }
+                ]
+            }
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "CombatDrink",
+                "custom_action_param": {}
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.Filter",
+            "Global.AutoCombat.SelectSupportInfo"
+        ],
+        "on_error": [
+            "Global.GoBackToHomePage"
+        ]
+    },
+    "Global.AutoCombat.Back1": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "回任务画面"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.99
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.GoBackToHomePage",
+            "Global.AutoCombat.BackSupport"
+        ]
+    },
+    "Global.AutoCombat.Filter": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    913,
+                    94,
+                    362,
+                    65
+                ],
+                "expected": [
+                    "1"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.99
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.SelectSupportInfo"
+        ]
+    },
+    "Global.AutoCombat.CountClear": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "Counter",
+                "custom_action_param": "0"
+            }
+        },
+        "next": [
+            "Global.AutoCombat"
+        ]
+    },
+    "Global.AutoCombat.BackSupport": {
+        "recognition": {
+            "type": "ColorMatch",
+            "param": {
+                "roi": [
+                    680,
+                    476,
+                    355,
+                    125
+                ],
+                "count": 500,
+                "lower": [
+                    [
+                        163,
+                        68,
+                        69
+                    ]
+                ],
+                "upper": [
+                    [
+                        250,
+                        191,
+                        191
+                    ]
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Global.GoBackToHomePage"
+        ]
+    },
+    "Global.AutoCombat.SelectSupport": {
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "SelectSupport",
+                "custom_action_param": ""
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150,
+            "target": [
+                1162,
+                610,
+                115,
+                107
+            ],
+            "threshold": 0.999
+        },
+        "next": [
+            "Global.AutoCombat.TeamSelect"
+        ]
+    }
+}

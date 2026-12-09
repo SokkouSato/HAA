@@ -1,0 +1,273 @@
+{
+  "Global.GoBackToHomePage": {
+    "max_hit": 6,
+    "timeout": 3000,
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          4,
+          12,
+          301,
+          102
+        ],
+        "expected": [
+          "返回"
+        ]
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "GoBack",
+        "custom_action_param": "返回"
+      }
+    },
+    "next": [
+      "Global.HomePage",
+      "Global.GoHomePage",
+      "Global.GoBackToHomePage",
+      "Global.LoginReward",
+      "Global.AnnouncementListCollapse",
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose"
+    ],
+    "on_error": [
+      "Startup.Entry"
+    ]
+  },
+  "Global.LoginReward": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          306,
+          209,
+          938,
+          213
+        ],
+        "expected": "GET!"
+      }
+    },
+    "pre_wait_freezes": {
+      "time": 500,
+      "rate_limit": 150,
+      "target": [
+        306,
+        209,
+        938,
+        213
+      ],
+      "threshold": 0.999
+    },
+    "action": {
+      "type": "Click"
+    },
+    "on_error": [
+      "[JumpBack]Global.NetworkError"
+    ],
+    "next": [
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose"
+    ]
+  },
+  "Global.NetworkError": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "expected": "Unable to complete SSL connection"
+      }
+    },
+    "next": [
+      "Global.GetRidOfNetworkError"
+    ]
+  },
+  "Global.GetRidOfNetworkError": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "expected": "CLOSE"
+      }
+    },
+    "action": {
+      "type": "Click"
+    }
+  },
+  "Global.GoHomePage": {
+    "recognition": {
+      "type": "ColorMatch",
+      "param": {
+        "roi": [
+          757,
+          604,
+          92,
+          83
+        ],
+        "count": 150,
+        "lower": [
+          [
+            32,
+            43,
+            119
+          ]
+        ],
+        "upper": [
+          [
+            52,
+            63,
+            139
+          ]
+        ]
+      }
+    },
+    "timeout": 5000,
+    "action": {
+      "type": "Click"
+    },
+    "post_wait_freezes": {
+      "time": 250,
+      "rate_limit": 150
+    },
+    "next": [
+      "Global.HomePage"
+    ],
+    "on_error": [
+      "Global.GoBackToHomePage"
+    ]
+  },
+  "Global.HomePage": {
+    "recognition": {
+      "type": "ColorMatch",
+      "param": {
+        "roi": [
+          757,
+          604,
+          92,
+          83
+        ],
+        "lower": [
+          [
+            244,
+            237,
+            0
+          ]
+        ],
+        "upper": [
+          [
+            255,
+            255,
+            11
+          ]
+        ]
+      }
+    },
+    "post_wait_freezes": {
+      "time": 1000,
+      "rate_limit": 200
+    },
+    "timeout": 3000,
+    "on_error": [
+      "Global.GoHomePage",
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose"
+    ]
+  },
+  "Global.Entry": {
+    "next": [
+      "Global.HomePage",
+      "Global.GoHomePage",
+      "Global.GoBackToHomePage",
+      "Startup.OpenGame.Title",
+      "[JumpBack]Global.NetworkError",
+      "Global.LoginReward",
+      "Global.AnnouncementListCollapse",
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose",
+      "Startup.OpenGame"
+    ]
+  },
+  "Global.AnnouncementShutdown": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          160,
+          500,
+          960,
+          150
+        ],
+        "expected": [
+          "关闭"
+        ]
+      }
+    },
+    "action": {
+      "type": "Click"
+    },
+    "post_wait_freezes": {
+      "time": 250,
+      "rate_limit": 150
+    },
+    "next": [
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose",
+      "Global.AnnouncementListCollapse",
+      "Global.HomePage"
+    ]
+  },
+  "Global.AnnouncementWebClose": {
+    "max_hit": 5,
+    "recognition": {
+      "type": "TemplateMatch",
+      "param": {
+        "roi": [
+          1160,
+          15,
+          105,
+          105
+        ],
+        "template": "announcement_web_close.png",
+        "threshold": 0.85
+      }
+    },
+    "action": {
+      "type": "Click"
+    },
+    "post_wait_freezes": {
+      "time": 250,
+      "rate_limit": 150
+    },
+    "next": [
+      "Global.AnnouncementListCollapse",
+      "Global.HomePage",
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose"
+    ]
+  },
+  "Global.AnnouncementListCollapse": {
+    "max_hit": 5,
+    "recognition": {
+      "type": "TemplateMatch",
+      "param": {
+        "roi": [
+          12,
+          505,
+          88,
+          70
+        ],
+        "template": "announcement_list_collapse.png",
+        "threshold": 0.85
+      }
+    },
+    "action": {
+      "type": "Click"
+    },
+    "post_wait_freezes": {
+      "time": 250,
+      "rate_limit": 150
+    },
+    "next": [
+      "Global.HomePage"
+    ]
+  }
+}

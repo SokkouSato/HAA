@@ -1,0 +1,136 @@
+{
+    "UtilsOCR": {
+        "pre_wait_freezes": {
+            "time": 150,
+            "rate_limit": 100
+        },
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "threshold": 0.7,
+                "expected": [
+                    ""
+                ]
+            }
+        }
+    },
+    "UtilsTemplateMatch": {
+        "pre_wait_freezes": {
+            "time": 150,
+            "rate_limit": 100
+        },
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "threshold": 0.7,
+                "template": ""
+            }
+        }
+    },
+    "UtilsFeatureMatch": {
+        "pre_wait_freezes": 0,
+        "recognition": {
+            "type": "FeatureMatch",
+            "param": {
+                "order_by": "Score",
+                "ratio": 0.6,
+                "template": ""
+            }
+        }
+    },
+    "UtilsColorMatch": {
+        "pre_wait_freezes": {
+            "time": 150,
+            "rate_limit": 100
+        },
+        "recognition": {
+            "type": "ColorMatch",
+            "param": {
+                "lower": [
+                    0,
+                    0,
+                    0
+                ],
+                "upper": [
+                    255,
+                    255,
+                    255
+                ]
+            }
+        }
+    },
+    "UtilsSwipe": {
+        "pre_wait_freezes": {
+            "time": 150,
+            "rate_limit": 100
+        },
+        "rate_limit": 150,
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    330,
+                    530,
+                    5,
+                    5
+                ],
+                "end": [
+                    330,
+                    15,
+                    5,
+                    5
+                ],
+                "duration": 350,
+                "end_hold": 250
+            }
+        }
+    },
+    "UtilsClick": {
+        "pre_wait_freezes": {
+            "time": 150,
+            "rate_limit": 100
+        },
+        "rate_limit": 150,
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    0,
+                    0,
+                    0,
+                    0
+                ]
+            }
+        }
+    },
+    "UtilsScreenCap": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "Screencap"
+        }
+    },
+    "TraverseMatch": {
+        "recognition": {
+            "type": "Custom",
+            "param": {
+                "custom_recognition": "TraverseMatch"
+            }
+        }
+    },
+    "GroupAvatarInfo": {
+        "recognition": {
+            "type": "Custom",
+            "param": {
+                "custom_recognition": "GroupAvatarInfo"
+            }
+        }
+    }
+}

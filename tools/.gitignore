@@ -1,0 +1,3 @@
+# Isolated package benchmarks and extracted runtime copies
+.packaging-fast/
+.packaging-test/

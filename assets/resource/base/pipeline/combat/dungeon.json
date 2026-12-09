@@ -1,0 +1,504 @@
+{
+    "Dungeon.Aoyama.Choice": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "青山"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Dungeon.Explore"
+        ],
+        "on_error": [
+            "Dungeon.Swipe",
+            "[JumpBack]Global.Entry"
+        ]
+    },
+    "Dungeon.Aoyama.Entry": {
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "next": [
+            "Dungeon.Aoyama.Choice"
+        ]
+    },
+    "Dungeon.Change1": {
+        "recognition": {
+            "type": "FeatureMatch",
+            "param": {
+                "roi": [
+                    680,
+                    520,
+                    600,
+                    200
+                ],
+                "template": [
+                    "homepage/quest_off.png",
+                    "homepage/quest_on.png"
+                ],
+                "order_by": "Score"
+            }
+        },
+        "timeout": 2500,
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    1190,
+                    635,
+                    24,
+                    20
+                ]
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "next": [
+            "Dungeon.Change2",
+            "Dungeon.Change1.1",
+            "Dungeon.OpenMap"
+        ],
+        "on_error": [
+            "Dungeon.Recover"
+        ]
+    },
+    "Dungeon.Change2": {
+        "timeout": 2500,
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    980,
+                    0,
+                    300,
+                    100
+                ],
+                "expected": [
+                    "切换地图"
+                ]
+            }
+        },
+        "action": {
+            "type": "DoNothing"
+        }
+    },
+    "Dungeon.OpenMap": {
+        "recognition": {
+            "type": "FeatureMatch",
+            "param": {
+                "roi": [
+                    1100,
+                    300,
+                    180,
+                    400
+                ],
+                "template": "map/changemap.png"
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    1200,
+                    390,
+                    20,
+                    20
+                ]
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "max_hit": 3,
+        "timeout": 3000,
+        "next": [
+            "Dungeon.Change2",
+            "Dungeon.OpenMap",
+            "Dungeon.WaitForSelector"
+        ]
+    },
+    "Dungeon.WaitForSelector": {
+        "recognition": {
+            "type": "DirectHit"
+        },
+        "action": {
+            "type": "DoNothing"
+        },
+        "rate_limit": 150,
+        "max_hit": 100,
+        "next": [
+            "Dungeon.Change2",
+            "Dungeon.OpenMap",
+            "Dungeon.WaitForSelector"
+        ]
+    },
+    "Dungeon.Entry": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "MissionLogic"
+            }
+        },
+        "next": [
+            "Dungeon.Change2",
+            "Dungeon.OpenMap",
+            "Dungeon.Change1",
+            "[JumpBack]Dungeon.RecoverHome"
+        ],
+        "on_error": [
+            "Dungeon.Recover"
+        ]
+    },
+    "Dungeon.Recover": {
+        "max_hit": 2,
+        "next": [
+            "Dungeon.Change2",
+            "Dungeon.OpenMap",
+            "Dungeon.Change1",
+            "[JumpBack]Dungeon.RecoverHome"
+        ]
+    },
+    "Dungeon.RecoverHome": {
+        "max_hit": 2,
+        "next": [
+            "Global.Entry"
+        ]
+    },
+    "Dungeon.Shinjuku.Choice": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "神宿"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Dungeon.Explore"
+        ],
+        "on_error": [
+            "Dungeon.Swipe",
+            "[JumpBack]Global.Entry"
+        ]
+    },
+    "Dungeon.Shinjuku.Entry": {
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "next": [
+            "Dungeon.Shinjuku.Choice"
+        ]
+    },
+    "Dungeon.Episode": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "探索超级"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Global.AutoCombat.Entry"
+        ],
+        "on_error": [
+            "Dungeon.EpisodeSwipe"
+        ]
+    },
+    "Dungeon.EpisodeSwipe": {
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    850,
+                    590,
+                    50,
+                    10
+                ],
+                "end": [
+                    [
+                        850,
+                        400,
+                        50,
+                        10
+                    ]
+                ]
+            }
+        },
+        "next": [
+            "Dungeon.Episode"
+        ]
+    },
+    "Dungeon.Explore": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "探索"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Dungeon.Episode"
+        ]
+    },
+    "Dungeon.Ikebukuro.Choice": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "池袋"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Dungeon.Explore"
+        ],
+        "on_error": [
+            "Dungeon.Swipe",
+            "[JumpBack]Global.Entry"
+        ]
+    },
+    "Dungeon.Ikebukuro.Entry": {
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "next": [
+            "Dungeon.Ikebukuro.Choice"
+        ]
+    },
+    "Dungeon.Swipe": {
+        "max_hit": 5,
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    281,
+                    577,
+                    110,
+                    76
+                ],
+                "end": [
+                    [
+                        283,
+                        212,
+                        143,
+                        86
+                    ]
+                ],
+                "end_hold": [
+                    200
+                ]
+            }
+        },
+        "next": [
+            "Dungeon.Aoyama.Choice",
+            "Dungeon.Shinjuku.Choice",
+            "Dungeon.Ikebukuro.Choice",
+            "Dungeon.Barrier.Choice",
+            "Dungeon.Activity.Choice"
+        ]
+    },
+    "Dungeon.Barrier.Entry": {
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "next": [
+            "Dungeon.Barrier.Choice"
+        ]
+    },
+    "Dungeon.Barrier.Choice": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "结界"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Dungeon.Explore"
+        ],
+        "on_error": [
+            "Dungeon.Swipe",
+            "[JumpBack]Global.Entry"
+        ]
+    },
+    "Dungeon.Activity.Entry": {
+        "next": [
+            "Dungeon.Activity.Choice"
+        ]
+    },
+    "Dungeon.Activity.Choice": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    ""
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Dungeon.Explore"
+        ],
+        "on_error": [
+            "Dungeon.Swipe",
+            "[JumpBack]Global.Entry"
+        ]
+    },
+    "Dungeon.Change1.1": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    0,
+                    0,
+                    376,
+                    117
+                ],
+                "expected": [
+                    "返回"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "next": [
+            "Dungeon.Change2",
+            "Dungeon.OpenMap"
+        ],
+        "on_error": [
+            "Dungeon.Recover"
+        ]
+    },
+    "Dungeon.Gold.Choice": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "洞窟",
+                    "巴比伦",
+                    "巴比倫"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "on_error": [
+            "Dungeon.Swipe"
+        ],
+        "next": [
+            "Dungeon.Gold.Explore"
+        ]
+    },
+    "Dungeon.Gold.Entry": {
+        "next": [
+            "Dungeon.Gold.Choice"
+        ]
+    },
+    "Dungeon.Gold.Explore": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "探索"
+                ]
+            }
+        },
+        "pre_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Dungeon.Gold.Episode"
+        ]
+    },
+    "Dungeon.Gold.Episode": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "洞窟",
+                    "巴比伦",
+                    "巴比倫",
+                    "黄金",
+                    "黃金",
+                    "地下"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Global.AutoCombat.Entry"
+        ]
+    }
+}

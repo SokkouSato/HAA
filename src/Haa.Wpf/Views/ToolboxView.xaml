@@ -1,0 +1,134 @@
+<UserControl x:Class="Haa.Wpf.Views.ToolboxView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource HaaSurfaceBrush}">
+    <TabControl SelectedIndex="{Binding SelectedToolIndex, Mode=TwoWay}"
+                HorizontalContentAlignment="Stretch"
+                VerticalContentAlignment="Stretch"
+                Background="Transparent"
+                BorderThickness="0"
+                Padding="0">
+        <TabControl.Template>
+            <ControlTemplate TargetType="TabControl">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0"
+                            Background="{DynamicResource HaaSurfaceBrush}"
+                            BorderBrush="{DynamicResource HaaBorderBrush}"
+                            BorderThickness="0,0,0,1"
+                            Padding="12,0">
+                        <TabPanel IsItemsHost="True" />
+                    </Border>
+                    <ContentPresenter x:Name="PART_SelectedContentHost"
+                                      Grid.Row="1"
+                                      HorizontalAlignment="Stretch"
+                                      VerticalAlignment="Stretch"
+                                      ContentSource="SelectedContent"
+                                      Margin="0" />
+                </Grid>
+            </ControlTemplate>
+        </TabControl.Template>
+
+        <!-- Tab 0: Live Monitor (1-30 FPS) & Screenshot -->
+        <TabItem Header="实时监测" Style="{StaticResource HaaUnderlineTabItemStyle}">
+            <Grid Margin="16,12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <WrapPanel Grid.Row="0" Margin="0,0,0,10" VerticalAlignment="Center">
+                    <TextBlock Text="帧率"
+                               FontSize="{StaticResource HaaFontBody}"
+                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,6,4" />
+                    <TextBox Text="{Binding MonitorFpsText, UpdateSourceTrigger=PropertyChanged}"
+                             Width="48"
+                             Padding="6,4"
+                             FontSize="{StaticResource HaaFontBody}"
+                             HorizontalContentAlignment="Center"
+                             VerticalAlignment="Center"
+                             ToolTip="监测帧率范围：1 到 30 FPS"
+                             LostFocus="OnMonitorFpsLostFocus"
+                             Margin="0,0,8,4" />
+                    <Button Content="{Binding MonitorButtonText}"
+                            Command="{Binding ToggleMonitoringCommand}"
+                            Padding="14,5"
+                            VerticalAlignment="Center"
+                            Margin="0,0,8,4">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource HaaPrimaryButtonStyle}">
+                                <Setter Property="FontSize" Value="{StaticResource HaaFontBody}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsMonitoring}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource HaaDangerBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <Button Content="截图"
+                            Command="{Binding CaptureScreenshotCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            FontSize="{StaticResource HaaFontBody}"
+                            VerticalAlignment="Center"
+                            Margin="0,0,8,4" />
+                    <Button Content="保存"
+                            Command="{Binding SaveScreenshotCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            FontSize="{StaticResource HaaFontBody}"
+                            VerticalAlignment="Center"
+                            Margin="0,0,8,4" />
+                    <TextBlock Text="{Binding CaptureStatus}"
+                               Visibility="{Binding CaptureStatus, Converter={StaticResource NonEmptyToVis}}"
+                               FontSize="{StaticResource HaaFontBody}"
+                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                               VerticalAlignment="Center"
+                               Margin="4,0,0,4" />
+                </WrapPanel>
+
+                <Border Grid.Row="1"
+                        Background="{DynamicResource HaaSurfaceBrush}"
+                        BorderThickness="0"
+                        CornerRadius="6">
+                    <Image Source="{Binding CapturedImage}"
+                           Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           Margin="8" />
+                </Border>
+            </Grid>
+        </TabItem>
+
+        <!-- Tab 1: Debug Image & Log Cleanup -->
+        <TabItem Header="调试清理" Style="{StaticResource HaaUnderlineTabItemStyle}">
+            <StackPanel MaxWidth="420" HorizontalAlignment="Left" Margin="16,14">
+                <DockPanel Margin="0,0,0,10">
+                    <TextBlock Text="保留天数" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Width="110" VerticalAlignment="Center" />
+                    <TextBox Text="{Binding LogRetentionDays, UpdateSourceTrigger=PropertyChanged}" Width="80" HorizontalAlignment="Left" Padding="6,4" />
+                </DockPanel>
+
+                <DockPanel Margin="0,0,0,14">
+                    <TextBlock Text="最大数量" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Width="110" VerticalAlignment="Center" />
+                    <TextBox Text="{Binding MaxDebugImages, UpdateSourceTrigger=PropertyChanged}" Width="80" HorizontalAlignment="Left" Padding="6,4" />
+                </DockPanel>
+
+                <Button Content="立即清理"
+                        Command="{Binding CleanDebugNowCommand}"
+                        Style="{StaticResource HaaPrimaryButtonStyle}"
+                        FontSize="{StaticResource HaaFontBody}"
+                        Padding="14,6"
+                        HorizontalAlignment="Left" />
+
+                <TextBlock Text="{Binding CleanupStatus}"
+                           Visibility="{Binding CleanupStatus, Converter={StaticResource NonEmptyToVis}}"
+                           FontSize="{StaticResource HaaFontBody}"
+                           Foreground="{DynamicResource HaaLogSuccessBrush}"
+                           Margin="0,12,0,0" />
+            </StackPanel>
+        </TabItem>
+    </TabControl>
+</UserControl>

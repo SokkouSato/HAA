@@ -1,0 +1,383 @@
+{
+    "Reward.Back": {
+        "max_hit": 10,
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    4,
+                    3,
+                    238,
+                    119
+                ],
+                "expected": [
+                    "返回"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                8,
+                603,
+                284,
+                112
+            ]
+        },
+        "next": [
+            "Reward.Gift",
+            "Reward.Get1",
+            "Reward.Back",
+            "[JumpBack]Global.AnnouncementWebClose",
+            "[JumpBack]Global.AnnouncementListCollapse"
+        ]
+    },
+    "Reward.Gift": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    35,
+                    530,
+                    165,
+                    85
+                ],
+                "expected": [
+                    "礼物"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                1166,
+                626,
+                115,
+                93
+            ],
+            "threshold": 0.99
+        },
+        "next": [
+            "Reward.Gift.Get"
+        ]
+    },
+    "Reward.Gift.Get": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    512,
+                    15,
+                    520,
+                    122
+                ],
+                "expected": [
+                    "全部领取"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "next": [
+            "Reward.Gift.Get1",
+            "Reward.Gift.Back"
+        ]
+    },
+    "Reward.Gift.Get1": {
+        "recognition": {
+            "type": "ColorMatch",
+            "param": {
+                "lower": [
+                    [
+                        108,
+                        208,
+                        138
+                    ]
+                ],
+                "upper": [
+                    [
+                        128,
+                        228,
+                        158
+                    ]
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                1166,
+                626,
+                115,
+                93
+            ],
+            "threshold": 0.99
+        },
+        "next": [
+            "Reward.Gift.Get2"
+        ]
+    },
+    "Reward.Gift.Get2": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    429,
+                    197,
+                    455,
+                    322
+                ],
+                "expected": [
+                    "CLOSE"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                1166,
+                626,
+                115,
+                93
+            ],
+            "threshold": 0.99
+        },
+        "next": [
+            "Reward.Gift.Back"
+        ]
+    },
+    "Reward.Gift.Back": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    4,
+                    3,
+                    238,
+                    119
+                ],
+                "expected": [
+                    "返回"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                8,
+                603,
+                284,
+                112
+            ]
+        }
+    },
+    "Reward.Entry": {
+        "next": [
+            "Reward.SpecialDaily.Entry"
+        ]
+    },
+    "Reward.Claim.Entry": {
+        "next": [
+            "Reward.Click",
+            "[JumpBack]Global.AnnouncementWebClose",
+            "[JumpBack]Global.AnnouncementListCollapse",
+            "[JumpBack]Global.AnnouncementShutdown",
+            "[JumpBack]Global.LoginReward",
+            "[JumpBack]Global.GoBackToHomePage",
+            "[JumpBack]Global.GoHomePage"
+        ],
+        "on_error": [
+            "[JumpBack]Global.Entry"
+        ]
+    },
+    "Reward.Click": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    30,
+                    525,
+                    175,
+                    90
+                ],
+                "expected": [
+                    "^任务$"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                8,
+                603,
+                485,
+                112
+            ]
+        },
+        "next": [
+            "Reward.EventSelected",
+            "Reward.SelectEvent",
+            "Reward.WeeklySelected"
+        ],
+        "on_error": [
+            "Reward.Claim.Entry"
+        ]
+    },
+    "Reward.SelectEvent": {
+        "max_hit": 3,
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [480, 35, 320, 60],
+                "expected": ["活动"]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Reward.EventSelected",
+            "Reward.SelectEvent"
+        ]
+    },
+    "Reward.EventSelected": {
+        "anchor": {
+            "Reward.AfterMissionClaim": "Reward.SelectWeekly"
+        },
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [480, 32, 334, 64],
+                "template": "mission_event_selected.png",
+                "method": 10001,
+                "threshold": 0.93
+            }
+        },
+        "next": [
+            "Reward.Get"
+        ]
+    },
+    "Reward.SelectWeekly": {
+        "max_hit": 3,
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [480, 32, 334, 64],
+                "template": "mission_weekly_unselected.png",
+                "method": 10001,
+                "threshold": 0.93
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "next": [
+            "Reward.WeeklySelected",
+            "Reward.SelectWeekly"
+        ]
+    },
+    "Reward.WeeklySelected": {
+        "anchor": {
+            "Reward.AfterMissionClaim": "Reward.Back"
+        },
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [480, 32, 334, 64],
+                "template": "mission_weekly_selected.png",
+                "method": 10001,
+                "threshold": 0.93
+            }
+        },
+        "next": [
+            "Reward.Get"
+        ]
+    },
+    "Reward.Get": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    858,
+                    92,
+                    412,
+                    89
+                ],
+                "expected": [
+                    "全部领取"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                8,
+                603,
+                485,
+                112
+            ]
+        },
+        "next": [
+            "Reward.Get1",
+            "[Anchor]Reward.AfterMissionClaim"
+        ]
+    },
+    "Reward.Get1": {
+        "max_hit": 10,
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "CLOSE"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                8,
+                603,
+                485,
+                112
+            ]
+        },
+        "next": [
+            "Reward.Get1",
+            "[Anchor]Reward.AfterMissionClaim"
+        ]
+    }
+}

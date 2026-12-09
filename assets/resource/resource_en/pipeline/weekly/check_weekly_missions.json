@@ -1,0 +1,55 @@
+{
+    "CheckWeeklyMissions.OpenMissionInterface": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "^Missions?$"
+                ]
+            }
+        }
+    },
+    "CheckWeeklyMissions.Select": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Show All",
+                    "Show AllI",
+                    "Show AII"
+                ]
+            }
+        }
+    },
+    "CheckWeeklyMissions.Select_1": {
+        "recognition": {
+            "param": {
+                "expected": "Ongoing mission"
+            }
+        }
+    },
+    "CheckWeeklyMissions.Search": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "No items."
+                ]
+            }
+        }
+    },
+    "CheckWeeklyMissions.Get": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Accept All",
+                    "Accept AII"
+                ]
+            }
+        }
+    },
+    "CheckWeeklyMissions.toHomePage": {
+        "action": {
+            "param": {
+                "custom_action_param": "Back"
+            }
+        }
+    }
+}
