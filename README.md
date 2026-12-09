@@ -2,7 +2,7 @@
 
 <img alt="HAA Logo" src="./assets/icon.png" width="160" height="160" />
 
-# HAA Housamo Assistant
+# HAA Afterschool Assistant
 
 <div>
     <img alt="C# .NET 10" src="https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet">
@@ -13,7 +13,7 @@
 
 <br>
 
-**HAA (HAA Housamo Assistant)** —— 面向《东京放课后召唤师》的原生轻量化桌面小助手。
+**HAA (HAA Afterschool Assistant)** —— 面向《东京放课后召唤师》的原生轻量化桌面小助手。
 
 基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 和 [MAH](https://github.com/Quartewe/MAH) 二次开发，一键完成日常长草。现仅支持Windows x64平台。
 
