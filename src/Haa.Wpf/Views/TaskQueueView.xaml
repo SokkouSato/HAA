@@ -515,7 +515,7 @@
                                 <StackPanel>
                                     <!-- Top Priority: Select Team before Combat Preset -->
                                     <StackPanel DataContext="{Binding CombatTeamField}"
-                                                Visibility="{Binding DataContext.CombatTeamField, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource NullToCollapsedVis}}"
+                                                Visibility="{Binding DataContext.CombatTeamField, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource NullToVis}}"
                                                 Margin="0,0,0,10">
                                         <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                             <TextBlock Text="{Binding Label}"
