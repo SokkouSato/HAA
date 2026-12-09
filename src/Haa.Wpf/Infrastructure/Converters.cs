@@ -52,6 +52,29 @@ public static class BitmapHelper
         });
     }
 
+    /// <summary>加载透明底图标并把所有不透明像素改为黑色（保留 alpha）。</summary>
+    public static BitmapSource? LoadFrozenBlackIcon(string? path, int decodeWidth = 128)
+    {
+        var src = LoadFrozenIcon(path, decodeWidth);
+        if (src is null) return null;
+        var key = $"black|{path}|{decodeWidth}";
+        return IconCache.GetOrAdd(key, _ =>
+        {
+            try
+            {
+                var bgra = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+                int w = bgra.PixelWidth, h = bgra.PixelHeight, stride = w * 4;
+                var px = new byte[stride * h];
+                bgra.CopyPixels(px, stride, 0);
+                for (int i = 0; i < px.Length; i += 4) { px[i] = 0; px[i + 1] = 0; px[i + 2] = 0; }
+                var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, stride);
+                bmp.Freeze();
+                return bmp;
+            }
+            catch { return src; }
+        });
+    }
+
     public static BitmapSource? ToFrozenBitmapSource(MaaImageFrame? frame)
     {
         if (frame is null || frame.Width <= 0 || frame.Height <= 0 || frame.RawBgrData.Length == 0)

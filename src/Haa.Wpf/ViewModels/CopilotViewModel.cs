@@ -18,7 +18,7 @@ public sealed class CommunityOptionViewModel
     {
         Id = id;
         Label = label;
-        Icon = BitmapHelper.LoadFrozenIcon(iconPath, 32);
+        Icon = BitmapHelper.LoadFrozenBlackIcon(iconPath, 32);
     }
 }
 

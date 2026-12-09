@@ -480,10 +480,11 @@ testRunner.Add("OptionField.SelectiveHelpBadgesAndNoDuplicateLabels", () =>
         Assert.NotNull(useFormation);
         Assert.False(useFormation!.ShowCheckboxHeader);
 
-        // play_times single input matches option label, so sub-label is collapsed cleanly
+        // play_times single input matches option label, so sub-label is collapsed cleanly;
+        // the option-level help badge explains the official auto-repeat (>= 2) behaviour
         var playTimes = vm.TaskQueue.ActiveOptionFields.First(f => f.OptionName == "play_times");
-        Assert.Equal("", playTimes.HelpBadgeText);
         Assert.False(playTimes.InputItems[0].ShowLabel);
+        Assert.True(playTimes.HelpBadgeText.Contains("连战"), $"play_times help badge expected, got '{playTimes.HelpBadgeText}'");
 
         // Non-obvious option keeps help badge
         var usePotion = vm.TaskQueue.ActiveOptionFields.First(f => f.OptionName == "use_AP_potion");
