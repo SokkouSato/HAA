@@ -8,6 +8,11 @@ import time
 from utils import logger, timeout_mgr, data_io, act_mgr, match_mgr, proj_path, info_share, ActionContext
 
 try:
+    from utils import avatar_identifier
+except (ImportError, ModuleNotFoundError):
+    avatar_identifier = None
+
+try:
     from utils.resource_repo import resource_repo
 except (ImportError, ModuleNotFoundError):
     resource_repo = None
@@ -86,6 +91,83 @@ class Formation(CustomAction):
             return ""
         char_id = str(char_id).strip()
         return char_id.zfill(2) if char_id.isdigit() else char_id
+
+    @staticmethod
+    def _format_slot_label(pos: int) -> str:
+        if pos == 1:
+            return "队长位(#1)"
+        if pos in (2, 3, 4):
+            return f"出战位(#{pos})"
+        if pos == 5:
+            return "替补位1(#5)"
+        if pos == 6:
+            return "替补位2(#6)"
+        return f"槽位(#{pos})"
+
+    def _format_character_display(self, character: dict) -> str:
+        name = str(character.get("name", "")).strip()
+        cid = self._normalize_character_id(character.get("id"))
+        elem = str(character.get("element", "")).strip()
+        if avatar_identifier is not None:
+            try:
+                cid_int = int(cid) if cid and cid.isdigit() else 0
+                label = avatar_identifier.format_character_label(name, cid_int)
+                if label:
+                    if elem and not cid_int:
+                        elem_zh = avatar_identifier.format_element_label(elem)
+                        return f"{label}（{elem_zh}）"
+                    return label
+            except Exception:
+                pass
+        if cid:
+            return f"{name} #{cid}"
+        if elem:
+            return f"{name} ({elem})"
+        return name or "未知角色"
+
+    @staticmethod
+    def _normalize_title_boxes(raw_results: list, min_slots: int = 0) -> list:
+        """按横坐标排序并合并同一槽位被拆碎的 OCR 文本框；若尾部 SUB 标题因对比度漏检则按槽距补齐。"""
+        items = [r for r in (raw_results or []) if getattr(r, "box", None) and len(r.box) == 4]
+        items.sort(key=lambda x: x.box[0])
+        deduped = []
+        for item in items:
+            if not deduped:
+                deduped.append(item)
+                continue
+            prev = deduped[-1]
+            if abs(item.box[0] - prev.box[0]) < 80:
+                prev_is_sup = match_mgr.fuzzy_match(getattr(prev, "text", ""), "SUPPORT")
+                cur_is_sup = match_mgr.fuzzy_match(getattr(item, "text", ""), "SUPPORT")
+                if cur_is_sup and not prev_is_sup:
+                    deduped[-1] = item
+                elif not prev_is_sup and getattr(item, "score", 0) > getattr(prev, "score", 0):
+                    deduped[-1] = item
+            else:
+                deduped.append(item)
+
+        target_slots = min(6, max(min_slots, len(deduped)))
+        if 2 <= len(deduped) < target_slots:
+            gaps = [
+                deduped[i + 1].box[0] - deduped[i].box[0]
+                for i in range(len(deduped) - 1)
+                if 130 <= (deduped[i + 1].box[0] - deduped[i].box[0]) <= 215
+            ]
+            step = int(round(sum(gaps) / len(gaps))) if gaps else 172
+            from types import SimpleNamespace
+            while len(deduped) < target_slots:
+                last_box = deduped[-1].box
+                next_x = last_box[0] + step
+                if next_x > 1060:
+                    break
+                deduped.append(
+                    SimpleNamespace(
+                        text="SUB",
+                        box=[next_x, last_box[1], last_box[2], last_box[3]],
+                        score=0.8,
+                    )
+                )
+        return deduped
 
     def _get_character_info(self, character):
         """返回角色筛选信息和是否为低星角色。"""
@@ -407,6 +489,7 @@ class Formation(CustomAction):
                     language = self._detect_lang_once(context, [199, 23, 540, 51])
                     marker = {"jp": "設定", "cn": "设定", "tw": "設定", "en": "Activate"}.get(language)
                     if marker is None:
+                        logger.error(f"无法识别工会界面语言: {language}")
                         return False
                     confirmed = context.run_task(
                         "UtilsOCR", pipeline_override={"UtilsOCR": {
@@ -414,7 +497,10 @@ class Formation(CustomAction):
                             "action": {"type": "Click"}
                         }},
                     )
-                    return act_mgr.task_succeeded(confirmed)
+                    if not act_mgr.task_succeeded(confirmed):
+                        logger.error(f"确认工会失败: {community_name}")
+                        return False
+                    return True
                 swiped = context.run_action(
                     "UtilsSwipe", box=[961, 100, 88, 540],
                     pipeline_override={"UtilsSwipe": {"action": {
@@ -422,6 +508,7 @@ class Formation(CustomAction):
                     }}},
                 )
                 if swiped is None or not swiped.success:
+                    logger.error(f"滑动工会列表失败: {community_name}")
                     return False
         logger.error(f"未找到工会: {community_name}")
         return False
@@ -534,6 +621,7 @@ class Formation(CustomAction):
             }
         )
         if not act_mgr.task_succeeded(disband_result):
+            logger.error("解散旧队伍失败：未找到解散按钮")
             timeout_mgr.stop_monitoring(argv.node_name)
             return False
         disband_result = context.run_task(
@@ -553,6 +641,7 @@ class Formation(CustomAction):
             }
         )
         if not act_mgr.task_succeeded(disband_result):
+            logger.error("解散旧队伍失败：未找到第一次确认按钮")
             timeout_mgr.stop_monitoring(argv.node_name)
             return False
         disband_result = context.run_task(
@@ -572,6 +661,7 @@ class Formation(CustomAction):
             }
         )
         if not act_mgr.task_succeeded(disband_result):
+            logger.error("解散旧队伍失败：未找到完成确认按钮")
             timeout_mgr.stop_monitoring(argv.node_name)
             return False
         logger.info(f"旧队伍已解散，开始新编组...")
@@ -596,7 +686,7 @@ class Formation(CustomAction):
                 "UtilsOCR": {
                     "recognition": {
                         "param": {
-                            "threshold": 0.93,
+                            "threshold": 0.75,
                             "roi": self.TITLE_ROI
                         }
                     }
@@ -609,67 +699,93 @@ class Formation(CustomAction):
             return False
 
         def _get_support_target_pos(team_info: dict) -> int:
+            for key, val in team_info.items():
+                if str(key).upper() == "SUPPORT" and isinstance(val, dict):
+                    explicit_pos = val.get("position")
+                    if isinstance(explicit_pos, int) and 1 <= explicit_pos <= 6:
+                        return explicit_pos
+                    if isinstance(explicit_pos, str) and explicit_pos.isdigit():
+                        p = int(explicit_pos)
+                        if 1 <= p <= 6:
+                            return p
             pos = 1
             for key in team_info.keys():
                 if key in ["LEADER", "community"]:
                     continue
+                if str(key).isdigit() and 2 <= int(key) <= 6:
+                    pos = max(pos + 1, int(key))
+                    continue
                 pos += 1
                 if str(key).upper() == "SUPPORT":
-                    return pos
+                    return min(6, max(2, pos))
             return 6
 
-        def _build_target_role_map(team_info: dict) -> dict:
-            role_map = {1: "LEADER"}
-            pos = 1
-            for key in team_info.keys():
-                if key in ["LEADER", "community"]:
+        def _build_target_role_map(team_info: dict, support_pos_hint: int) -> dict:
+            role_map: dict[int, str] = {}
+            leader_val = team_info.get("LEADER")
+            if isinstance(leader_val, dict) and str(leader_val.get("name", "")).strip():
+                role_map[1] = "LEADER"
+            role_map[support_pos_hint] = "SUPPORT"
+
+            seq_pos = 1
+            for key, val in team_info.items():
+                if key in ("LEADER", "community") or str(key).upper() == "SUPPORT":
+                    if str(key).upper() == "SUPPORT":
+                        seq_pos = max(seq_pos + 1, support_pos_hint)
                     continue
-                pos += 1
-                if str(key).upper() == "SUPPORT":
-                    role_map[pos] = "SUPPORT"
+                if not isinstance(val, dict) or not str(val.get("name", "")).strip():
+                    continue
+                key_str = str(key).strip()
+                if key_str.isdigit() and 2 <= int(key_str) <= 6:
+                    target_pos = int(key_str)
+                    seq_pos = max(seq_pos + 1, target_pos)
                 else:
-                    role_map[pos] = str(key)
+                    seq_pos += 1
+                    while seq_pos in role_map and seq_pos < 6:
+                        seq_pos += 1
+                    target_pos = min(6, seq_pos)
+                role_map[target_pos] = key_str
             return role_map
 
-        def _build_combat_role_list(
-            target_map: dict,
+        def _build_combat_role_plan(
+            target_map: dict[int, str],
             support_source: int | None,
             support_target: int,
             total_slots: int,
-        ) -> list[str]:
+        ) -> dict[int, tuple[int, str]]:
+            """返回 {当前屏幕槽位 current_pos: (最终逻辑槽位 final_pos, role_key)}，确保空前排不会把替补位前移。"""
             def _runtime_pos_to_final_pos(pos: int) -> int:
                 if not support_source or support_source == support_target:
                     return pos
-
-                # SUPPORT 从左往右拖：中间槽位在最终阵容中整体前移
                 if support_source < support_target:
                     if support_source < pos <= support_target:
                         return pos - 1
                     return pos
-
-                # SUPPORT 从右往左拖：中间槽位在最终阵容中整体后移
                 if support_target <= pos < support_source:
                     return pos + 1
                 return pos
 
-            combat_roles = []
+            plan: dict[int, tuple[int, str]] = {}
             for pos in range(1, total_slots + 1):
                 if support_source and pos == support_source:
                     continue
-
                 final_pos = _runtime_pos_to_final_pos(pos)
-                role_key = target_map.get(final_pos, None)
+                role_key = target_map.get(final_pos)
                 if not role_key or role_key == "SUPPORT":
                     continue
-                combat_roles.append(role_key)
-
-            return combat_roles
-
-        title_results = list(getattr(raw_title, "filtered_results", []) or [])
-        title_results = sorted(title_results, key=lambda x: x.box[0])
-        raw_title.filtered_results = title_results
+                plan[pos] = (final_pos, role_key)
+            return plan
 
         support_target_pos = _get_support_target_pos(team_data)
+        target_role_map = _build_target_role_map(team_data, support_target_pos)
+        max_required_slot = max(target_role_map.keys(), default=1)
+
+        title_results = self._normalize_title_boxes(
+            getattr(raw_title, "filtered_results", []) or [],
+            min_slots=max_required_slot,
+        )
+        raw_title.filtered_results = title_results
+
         support_source_pos = None
         for idx, title in enumerate(raw_title.filtered_results):
             if match_mgr.fuzzy_match(title.text, "SUPPORT"):
@@ -681,34 +797,30 @@ class Formation(CustomAction):
             timeout_mgr.stop_monitoring(argv.node_name)
             return False
 
-        target_role_map = _build_target_role_map(team_data)
-        combat_role_list = _build_combat_role_list(
+        combat_role_plan = _build_combat_role_plan(
             target_role_map,
             support_source_pos,
             support_target_pos,
             len(title_results),
         )
-        combat_role_idx = 0
 
         expected_combat_roles = sum(
             1
-            for key in team_data
-            if key not in ("LEADER", "SUPPORT", "community")
-        ) + (1 if team_data.get("LEADER") else 0)
-        if len(combat_role_list) != expected_combat_roles:
+            for k, v in target_role_map.items()
+            if v != "SUPPORT"
+        )
+        if len(combat_role_plan) != expected_combat_roles:
             logger.error(
                 f"编队槽位识别不完整: 识别到 {len(title_results)} 个槽位，"
-                f"可配置角色 {expected_combat_roles} 个，未继续编队"
+                f"需配置角色 {expected_combat_roles} 个（最高槽位 #{max_required_slot}），未继续编队"
             )
             timeout_mgr.stop_monitoring(argv.node_name)
             return False
 
         logger.info(f"助战来源位置={support_source_pos}, 助战目标位置={support_target_pos}")
-        logger.info(f"战斗角色列表={combat_role_list}")
+        logger.info(f"战斗角色槽位计划={combat_role_plan}")
 
-        
-        # 计算 team_data 中的最大索引
-        # 选择角色
+        # 按各槽位精确坐标填入角色（包含前排 #1~#4 与替补位 #5~#6）
         for idx, title in enumerate(title_results):
             if getattr(getattr(context, "tasker", None), "stopping", False) is True:
                 return False
@@ -722,21 +834,20 @@ class Formation(CustomAction):
                 logger.info(f"跳过运行时助战槽位: {current_pos}")
                 continue
 
-            role_key = None
-            if combat_role_idx < len(combat_role_list):
-                role_key = combat_role_list[combat_role_idx]
-                combat_role_idx += 1
-
-            if not role_key:
+            planned = combat_role_plan.get(current_pos)
+            if not planned:
                 logger.info(f"位置 {current_pos} 未配置角色，跳过")
                 continue
 
+            final_slot_pos, role_key = planned
+            slot_label = self._format_slot_label(final_slot_pos)
             current_char = team_data.get("LEADER") if role_key == "LEADER" else team_data.get(role_key, None)
             if not current_char:
-                logger.info(f"位置 {current_pos} 的角色 {role_key} 缺少队伍数据，跳过")
+                logger.info(f"{slot_label} 的角色 {role_key} 缺少队伍数据，跳过")
                 continue
-            
-            logger.info(f"当前角色数据: {current_char}")
+
+            char_display = self._format_character_display(current_char)
+            logger.info(f"正在配置 {slot_label}: {char_display} ({current_char})")
             click_box[0] = title.box[0] - 35
             click_box[1] = title.box[1] + 105
             click_res = context.run_action(
@@ -760,7 +871,7 @@ class Formation(CustomAction):
             current_char_element = current_char_info.get("element", "")
             current_char_rarity = current_char_info.get("rarity", 0)
             current_char_weapon = current_char_info.get("weapon", "")
-            
+
             logger.info(f"当前角色稀有度: {current_char_rarity}")
             logger.info(f"当前角色属性: {current_char_element}")
             logger.info(f"当前角色武器: {current_char_weapon}")
@@ -770,50 +881,78 @@ class Formation(CustomAction):
                 current_char_rarity,
                 current_char_weapon,
             ):
-                logger.error(f"角色筛选失败: {current_char_name}")
+                logger.error(f"编队失败：{slot_label}筛选角色「{char_display}」失败")
                 timeout_mgr.stop_monitoring(argv.node_name)
                 return False
-            context.tasker.controller.post_screencap().wait()
-            current_image = context.tasker.controller.cached_image
-            choose_finish = context.run_recognition(
-                "TraverseMatch",
-                current_image,
-                pipeline_override={
-                    "TraverseMatch":{
-                        "recognition":{
-                            "type": "Custom",
-                            "param":{
-                                "custom_recognition": "TraverseMatch",
-                                "custom_recognition_param":{
-                                    "name": current_char_name,
-                                    "id": current_char_id,
-                                    "element": current_lowchar_element,
-                                    "roi": self.CHARACTER_GRID_ROI,
-                                    "single_target": True,
-                                }
+
+            target_box = None
+            max_char_pages = 3
+            for page_idx in range(max_char_pages):
+                if getattr(getattr(context, "tasker", None), "stopping", False) is True:
+                    return False
+                context.tasker.controller.post_screencap().wait()
+                current_image = context.tasker.controller.cached_image
+                choose_finish = context.run_recognition(
+                    "TraverseMatch",
+                    current_image,
+                    pipeline_override={
+                        "TraverseMatch": {
+                            "recognition": {
+                                "type": "Custom",
+                                "param": {
+                                    "custom_recognition": "TraverseMatch",
+                                    "custom_recognition_param": {
+                                        "name": current_char_name,
+                                        "id": current_char_id,
+                                        "element": current_lowchar_element,
+                                        "roi": self.CHARACTER_GRID_ROI,
+                                        "single_target": True,
+                                    },
+                                },
                             }
                         }
-                    }
-                }
-            )
-            # 检查是否有识别结果
-            choose_results = list(
-                getattr(choose_finish, "filtered_results", []) or []
-            )
-            if len(choose_results) != 1:
+                    },
+                )
+                choose_results = list(getattr(choose_finish, "filtered_results", []) or [])
+                if len(choose_results) == 1:
+                    cand_box = choose_results[0].box
+                    if (
+                        cand_box
+                        and len(cand_box) >= 4
+                        and cand_box[2] >= 20
+                        and cand_box[3] >= 20
+                        and not (cand_box[0] == 0 and cand_box[1] == 0 and cand_box[2] == 1 and cand_box[3] == 1)
+                    ):
+                        target_box = cand_box
+                        break
+
+                if page_idx + 1 < max_char_pages:
+                    swiped = context.run_action(
+                        "UtilsSwipe",
+                        box=self.CHARACTER_GRID_ROI,
+                        pipeline_override={
+                            "UtilsSwipe": {
+                                "action": {
+                                    "type": "Swipe",
+                                    "param": {
+                                        "begin": [530, 560, 10, 10],
+                                        "end": [530, 180, 10, 10],
+                                    },
+                                }
+                            }
+                        },
+                    )
+                    if swiped is None or not getattr(swiped, "success", True):
+                        break
+
+            if not target_box:
                 logger.error(
-                    f"编队失败：未找到角色「{current_char_name} #{current_char_id}」，请确认账号已拥有该角色"
+                    f"编队失败：{slot_label}未找到角色「{char_display}」，请确认账号已拥有该角色"
                 )
                 timeout_mgr.stop_monitoring(argv.node_name)
                 return False
-            
-            # 获取第一个识别结果的位置
-            target_box = choose_results[0].box
-            if not target_box or len(target_box) < 4 or target_box[2] <= 0 or target_box[3] <= 0:
-                logger.error(f"角色识别框无效: {current_char_name} -> {target_box}")
-                timeout_mgr.stop_monitoring(argv.node_name)
-                return False
-            logger.info(f"{current_char_name} 的目标点击框: {target_box}")
+
+            logger.info(f"{char_display} 的目标点击框: {target_box}")
             context.run_action(
                 "UtilsClick",
                 target_box,
@@ -831,8 +970,8 @@ class Formation(CustomAction):
             updated_team_cost = self._read_team_cost(context)
             if self._dismiss_cost_error(context):
                 logger.error(
-                    f"角色 {current_char_name} 触发编队消耗限制，"
-                    "已停止当前编队，请使用更低消耗角色或调整编队文件"
+                    f"编队失败：{slot_label}角色「{char_display}」触发编队消耗限制，"
+                    "请使用更低消耗角色或调整配队方案"
                 )
                 timeout_mgr.stop_monitoring(argv.node_name)
                 return False
@@ -840,17 +979,16 @@ class Formation(CustomAction):
             if updated_team_cost and updated_team_cost[0] > updated_team_cost[1]:
                 self._dismiss_cost_error(context)
                 logger.error(
-                    f"选择 {current_char_name} 后编队消耗 "
-                    f"{updated_team_cost[0]}/{updated_team_cost[1]} 超出账号动态上限，"
-                    "已停止继续编队，请使用更低消耗角色或调整编队文件"
+                    f"编队失败：选入{slot_label}角色「{char_display}」后消耗 "
+                    f"{updated_team_cost[0]}/{updated_team_cost[1]} 超出账号上限"
                 )
                 timeout_mgr.stop_monitoring(argv.node_name)
                 return False
 
             if not updated_team_cost:
                 logger.error(
-                    f"选择 {current_char_name} 后无法读取动态编队消耗，"
-                    "停止继续编队"
+                    f"编队失败：{slot_label}选择角色「{char_display}」后未能返回编队界面，"
+                    "该角色可能已在队伍其他位置或账号未拥有该角色"
                 )
                 timeout_mgr.stop_monitoring(argv.node_name)
                 return False
@@ -868,17 +1006,17 @@ class Formation(CustomAction):
                 "UtilsOCR": {
                     "recognition": {
                         "param": {
-                            "threshold": 0.93,
+                            "threshold": 0.75,
                             "roi": self.TITLE_ROI
                         }
                     }
                 }
             }
         )
-        support_results = list(
-            getattr(support_title, "filtered_results", []) or []
+        support_results = self._normalize_title_boxes(
+            getattr(support_title, "filtered_results", []) or [],
+            min_slots=max(support_target_pos, len(title_results)),
         )
-        support_results = sorted(support_results, key=lambda x: x.box[0])
         if not support_results:
             logger.error("填充角色后无法识别编队槽位标题，未执行 SUPPORT 换位")
             timeout_mgr.stop_monitoring(argv.node_name)
@@ -993,6 +1131,7 @@ class Formation(CustomAction):
                 },
             )
             if not act_mgr.choose_filter(context, rarity=current_ar_rarity, AR_mode=True):
+                logger.error(f"编队失败：筛选 AR 卡「{ar}」失败")
                 return False
             while True:
                 if getattr(getattr(context, "tasker", None), "stopping", False) is True:

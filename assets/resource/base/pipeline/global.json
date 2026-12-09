@@ -179,11 +179,52 @@
       "Global.GoBackToHomePage",
       "Startup.OpenGame.Title",
       "[JumpBack]Global.NetworkError",
+      "Global.TeamSelectClose",
       "Global.LoginReward",
       "Global.AnnouncementListCollapse",
       "Global.AnnouncementShutdown",
       "Global.AnnouncementWebClose",
       "Startup.OpenGame"
+    ]
+  },
+  "Global.TeamSelectClose": {
+    "recognition": {
+      "type": "And",
+      "param": {
+        "all_of": [
+          {
+            "recognition": "TemplateMatch",
+            "roi": [
+              998,
+              4,
+              277,
+              196
+            ],
+            "template": "fight/team_exist.png",
+            "threshold": 0.8
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              55,
+              195,
+              100,
+              470
+            ],
+            "expected": "Team\\s*\\d+"
+          }
+        ],
+        "box_index": 0
+      }
+    },
+    "action": {
+      "type": "Custom",
+      "param": {
+        "custom_action": "CloseTeamSelect"
+      }
+    },
+    "next": [
+      "Global.Entry"
     ]
   },
   "Global.AnnouncementShutdown": {

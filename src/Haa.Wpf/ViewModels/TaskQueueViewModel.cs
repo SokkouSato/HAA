@@ -1097,6 +1097,31 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             AppendLogOnUiThread(entry);
     }
 
+    private const int DefaultVisibleLogCap = 2000;
+    private const int UnpinnedVisibleLogCeiling = 15000;
+    private bool _isLogViewPinnedToBottom = true;
+
+    /// <summary>
+    /// Synchronized by TaskQueueView's ScrollViewer. While false (user scrolled up reading logs),
+    /// top-trimming (RemoveAt(0)) and thumbnail eviction are deferred so the viewport never shifts.
+    /// </summary>
+    public bool IsLogViewPinnedToBottom
+    {
+        get => _isLogViewPinnedToBottom;
+        set
+        {
+            if (_isLogViewPinnedToBottom == value)
+                return;
+            _isLogViewPinnedToBottom = value;
+            if (value)
+            {
+                while (VisibleLogs.Count > DefaultVisibleLogCap)
+                    VisibleLogs.RemoveAt(0);
+                TrimOldThumbnails();
+            }
+        }
+    }
+
     private bool ShouldDisplayLog(HaaLogEntry entry)
     {
         if (entry.IsSectionDivider) return true;
@@ -1107,9 +1132,9 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     public void AppendLogOnUiThread(HaaLogEntry entry)
     {
         _rawLogs.Add(entry);
-        const int maxLogs = 2000;
-        if (_rawLogs.Count > maxLogs)
-            _rawLogs.RemoveRange(0, _rawLogs.Count - maxLogs);
+        const int maxRawLogs = 4000;
+        if (_rawLogs.Count > maxRawLogs)
+            _rawLogs.RemoveRange(0, _rawLogs.Count - maxRawLogs);
 
         if (!ShouldDisplayLog(entry))
             return;
@@ -1121,15 +1146,18 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             if (!last.IsSectionDivider && last.Level == entry.Level && string.Equals(last.Message, entry.Message, StringComparison.Ordinal))
             {
                 last.IncrementRepeat(entry.Thumbnail);
-                TrimOldThumbnails();
+                if (_isLogViewPinnedToBottom)
+                    TrimOldThumbnails();
                 return;
             }
         }
 
         VisibleLogs.Add(new LogItemViewModel(entry, fmt));
-        if (VisibleLogs.Count > maxLogs)
+        var activeCap = _isLogViewPinnedToBottom ? DefaultVisibleLogCap : UnpinnedVisibleLogCeiling;
+        while (VisibleLogs.Count > activeCap)
             VisibleLogs.RemoveAt(0);
-        TrimOldThumbnails();
+        if (_isLogViewPinnedToBottom)
+            TrimOldThumbnails();
     }
 
     private void RebuildVisibleLogs()

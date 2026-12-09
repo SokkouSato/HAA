@@ -1,3 +1,24 @@
+ICON ARTWORK LICENSE EXCEPTION / 应用图标授权与豁免声明
+========================================================================
+
+HAA's source code is licensed under the GNU General Public License v3.0
+(full text below).
+
+EXCEPTION FOR APPLICATION ICON ARTWORK:
+The application icon files (`assets/icon.png`, `src/Haa.Wpf/Assets/haa.png`,
+`src/Haa.Wpf/Assets/haa.ico`, and any icons embedded in compiled binaries)
+are cropped with permission from fanart by 苦咖喱 (https://x.com/bitteracurry),
+(C) bitteracurry, All Rights Reserved, and are EXCLUDED from the GNU GPL v3.0
+license.
+
+Permission is granted SOLELY for this official HAA repository to use the
+cropped headshot as its application icon. Secondary modification (二次修改),
+splitting/extracting (拆分), sublicensing/re-authorizing to third parties
+(再授权给别人), and commercial use (商用) are strictly prohibited.
+Downstream forks or redistributions must replace the icon files.
+
+========================================================================
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 

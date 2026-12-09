@@ -55,7 +55,10 @@
 - [MAA (MaaAssistantArknights)](https://github.com/MaaAssistantArknights/MaaAssistantArknights) — UI/UX 设计参考
 - [HandyControls](https://github.com/ghost1372/HandyControls) & [gong-wpf-dragdrop](https://github.com/punker76/gong-wpf-dragdrop) — WPF 控件支持
 - [MAH](https://github.com/Quartewe/MAH) - 基于上游仓库二次开发
+- [苦咖喱 (@bitteracurry)](https://x.com/bitteracurry) — 应用图标原画作者（授权截取头像作为项目图标）
 
 ## 开源协议
 
-本项目采用 [GNU General Public License v3.0](./LICENSE) 开源。
+本项目源代码采用 [GNU General Public License v3.0](./LICENSE) 开源。
+
+**图标授权声明**：本项目应用图标（`assets/icon.png`、`src/Haa.Wpf/Assets/haa.png`、`src/Haa.Wpf/Assets/haa.ico`）截取自画师 [苦咖喱 (@bitteracurry)](https://x.com/bitteracurry) 的同人作品，版权归原画师所有，**不适用 GPL-3.0 协议**。画师仅授权本项目截取图片部分区域作为图标使用，**严禁二次修改、拆分、再授权给他人或用于任何商业用途**。Fork 或二次分发时请自行替换图标。

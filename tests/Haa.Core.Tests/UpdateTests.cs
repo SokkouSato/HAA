@@ -187,5 +187,60 @@ public static class UpdateTests
                 try { Directory.Delete(dir, true); } catch { }
             }
         });
+
+        runner.AddAsync("Update.CanaryChannelAndSemVerHierarchy", async () =>
+        {
+            Assert.True(UpdateService.CompareVersions("2.1.0-canary.1", "2.0.0") > 0);
+            Assert.True(UpdateService.CompareVersions("2.1.0-canary.2", "2.1.0-canary.1") > 0);
+            Assert.True(UpdateService.CompareVersions("2.1.0-canary.10", "2.1.0-canary.2") > 0);
+            Assert.True(UpdateService.CompareVersions("2.1.0-beta.1", "2.1.0-canary.9") > 0);
+            Assert.True(UpdateService.CompareVersions("2.1.0", "2.1.0-beta.2") > 0);
+            Assert.True(UpdateService.CompareVersions("2.1.0", "2.1.0-canary.1") > 0);
+
+            var dir = Path.Combine(Path.GetTempPath(), $"haa-canary-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var ghReleasesJson = Path.Combine(dir, "releases.json");
+                File.WriteAllText(ghReleasesJson, """
+                [
+                  {
+                    "tag_name": "v2.1.0-canary.1",
+                    "draft": false,
+                    "prerelease": true,
+                    "body": "Canary build",
+                    "assets": [
+                      { "name": "HAA-2.1.0-canary.1-win-x64.zip", "browser_download_url": "https://example.invalid/canary.zip", "size": 100 }
+                    ]
+                  },
+                  {
+                    "tag_name": "v2.0.0",
+                    "draft": false,
+                    "prerelease": false,
+                    "body": "Stable build",
+                    "assets": [
+                      { "name": "HAA-2.0.0-win-x64.zip", "browser_download_url": "https://example.invalid/stable.zip", "size": 100 }
+                    ]
+                  }
+                ]
+                """);
+
+                var svcFromStable = new UpdateService(dir, "2.0.0");
+                var stableRes = await svcFromStable.CheckForUpdateAsync(ghReleasesJson, "stable");
+                Assert.False(stableRes.HasUpdate, "Stable channel must ignore canary prerelease");
+
+                var betaRes = await svcFromStable.CheckForUpdateAsync(ghReleasesJson, "beta");
+                Assert.False(betaRes.HasUpdate, "Beta channel must ignore canary prerelease");
+
+                var canaryRes = await svcFromStable.CheckForUpdateAsync(ghReleasesJson, "canary");
+                Assert.True(canaryRes.HasUpdate, "Canary channel must detect newer canary release");
+                Assert.Equal("2.1.0-canary.1", canaryRes.LatestVersion);
+                Assert.Equal("canary", canaryRes.Channel);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        });
     }
 }

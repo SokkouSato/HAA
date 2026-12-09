@@ -256,12 +256,25 @@ class TraverseMatch(CustomRecognition):
                 )
 
                 if reco_result and reco_result.hit and reco_result.filtered_results:
+                    min_count = 15 if single_target else 11
                     for fr in reco_result.filtered_results:
                         box = [fr.box[0], fr.box[1], fr.box[2], fr.box[3]]
                         count = fr.count if hasattr(fr, 'count') else 0
-                        if count <= 10 or fr.box[0] == 0:
-                            logger.debug(f"{tpl_rel} 结果无效，跳过")
+                        if count < min_count or fr.box[0] == 0:
+                            logger.debug(f"{tpl_rel} 结果无效(count={count})，跳过")
                             continue
+                        if single_target and count < 32:
+                            try:
+                                from utils import avatar_identifier as _av_id
+                                if not _av_id.verify_character_portrait(
+                                    argv.image, box, char_name, char_id, char_element or ""
+                                ):
+                                    logger.debug(
+                                        f"{tpl_rel} 边框特征弱命中(count={count})但内框头像色彩不符，已拒绝误判"
+                                    )
+                                    continue
+                            except Exception:
+                                pass
                         logger.info(f"命中模板: {tpl_rel}，位置: {box}, 计数: {count}")
                         all_hits.append({
                             "template": str(tpl_rel),
@@ -300,6 +313,25 @@ class TraverseMatch(CustomRecognition):
                 results.sort(key=lambda x: x["count"], reverse=True)
 
                 if len(results) > 1:
+                    if single_target:
+                        top, second = results[0], results[1]
+                        if top["count"] >= 24 and top["count"] >= second["count"] * 1.6:
+                            return CustomRecognition.AnalyzeResult(
+                                box=top["box"],
+                                detail={
+                                    "skin": top["skin"],
+                                    "path": top["template"],
+                                    "name": char_name,
+                                    "id": char_id,
+                                    "iffriend": False,
+                                },
+                            )
+                        logger.info(
+                            f"单目标检索命中多张疑似卡片且无显著主导项 "
+                            f"(top={top['count']}, second={second['count']})，判定未拥有目标角色"
+                        )
+                        return CustomRecognition.AnalyzeResult(box=None, detail=None)
+
                     # 图片中有多个不同位置的对象
                     multi_detail = {}
                     for idx, r in enumerate(results):
@@ -342,14 +374,30 @@ class TraverseMatch(CustomRecognition):
             roi_override = param.get("roi")
             if isinstance(roi_override, (list, tuple)) and len(roi_override) == 4:
                 fm_param["roi"] = [int(v) for v in roi_override]
-            match_detail = context.run_recognition_direct(
-                "FeatureMatch",
-                fm_param,
-                argv.image
+            ar_reco = context.run_recognition(
+                "UtilsFeatureMatch",
+                argv.image,
+                pipeline_override={
+                    "UtilsFeatureMatch": {
+                        "recognition": {
+                            "param": fm_param,
+                        }
+                    }
+                },
+            )
+            matched_box = None
+            if ar_reco and getattr(ar_reco, "hit", False):
+                best_ar = getattr(ar_reco, "best_result", None)
+                raw_ar_box = getattr(best_ar, "box", None) or getattr(ar_reco, "box", None)
+                if raw_ar_box:
+                    matched_box = [int(raw_ar_box[0]), int(raw_ar_box[1]), int(raw_ar_box[2]), int(raw_ar_box[3])]
+            if matched_box:
+                logger.info(f"找到 AR: {template}，位置: {matched_box}")
+                return CustomRecognition.AnalyzeResult(
+                    box=matched_box,
+                    detail={"path": str(template), "name": ar_name},
                 )
-  
-            if match_detail.box:
-                logger.info(f"找到 AR: {template}，位置: {match_detail.box}")
+            return CustomRecognition.AnalyzeResult(box=None, detail=None)
         
         else:
             logger.info(f"模板路径不存在: {template_path}")
@@ -624,15 +672,26 @@ class GroupAvatarInfo(CustomRecognition):
                 entry["SATK"] = int(texts[3].text)
                 logger.info(f"识别到种子 ATK: {texts[3].text}，角色 {param['name']} {param['id']}")
 
-        def _fill_ar(entry, card_roi=None):
+        def _fill_ar(entry, character_box=None, card_roi=None):
             if param.get("AR"):
-                ar_name = param.get("AR")
+                ar_raw = param.get("AR")
+                ar_name = ar_raw.get("name") if isinstance(ar_raw, dict) else ar_raw
                 ar_param = {"AR": {"name": ar_name}}
-                if isinstance(card_roi, (list, tuple)) and len(card_roi) == 4:
-                    rx = max(0, int(card_roi[0]))
-                    ry = max(0, int(card_roi[1]))
-                    rw = max(1, min(1280 - rx, int(card_roi[2])))
-                    rh = max(1, min(720 - ry, int(card_roi[3])))
+                target_roi = None
+                if isinstance(character_box, (list, tuple)) and len(character_box) == 4 and character_box[2] > 1:
+                    target_roi = [
+                        int(character_box[0]) + 116,
+                        int(character_box[1]) - 6,
+                        128,
+                        124,
+                    ]
+                elif isinstance(card_roi, (list, tuple)) and len(card_roi) == 4:
+                    target_roi = list(card_roi)
+                if target_roi is not None:
+                    rx = max(0, int(target_roi[0]))
+                    ry = max(0, int(target_roi[1]))
+                    rw = max(1, min(1280 - rx, int(target_roi[2])))
+                    rh = max(1, min(720 - ry, int(target_roi[3])))
                     ar_param["roi"] = [rx, ry, rw, rh]
                 ar_result = context.run_recognition(
                     "TraverseMatch",
@@ -687,7 +746,7 @@ class GroupAvatarInfo(CustomRecognition):
                 }
 
                 _fill_ocr(entry, ROI)
-                _fill_ar(entry, ROI)
+                _fill_ar(entry, res_box, ROI)
                 multi_output[res_key] = entry
 
             return CustomRecognition.AnalyzeResult(
@@ -720,7 +779,7 @@ class GroupAvatarInfo(CustomRecognition):
         logger.info(f"角色 {param['name']} {param['id']} 的 ROI: {ROI}")
         
         _fill_ocr(single_entry, ROI)
-        _fill_ar(single_entry, ROI)
+        _fill_ar(single_entry, avatar_box, ROI)
         
         output[param["name"]][param["id"]] = {"res_0": single_entry}
 

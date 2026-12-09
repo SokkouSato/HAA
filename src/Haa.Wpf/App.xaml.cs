@@ -71,9 +71,10 @@ public partial class App : Application
             AppContext.BaseDirectory,
             Path.Combine(appRoot, ".venv", "Lib", "site-packages", "maa", "bin"));
 
-        // 3. Fast local load (< 10ms total): interface.json + config/haa.json
+        // 3. Fast local load (< 10ms total): peek saved Ui.Language, then load interface.json + config/haa.json
+        var savedLanguage = PeekSavedUiLanguage(appRoot);
         var interfaceLoader = new InterfaceLoader();
-        var interfaceDoc = interfaceLoader.Load(assetsDir, "zh_cn");
+        var interfaceDoc = interfaceLoader.Load(assetsDir, savedLanguage);
         var configStore = new ConfigStore(appRoot, interfaceDoc);
         var tLoadMs = swStartup.ElapsedMilliseconds;
 
@@ -520,6 +521,31 @@ public partial class App : Application
             dir = dir.Parent;
         }
         return AppContext.BaseDirectory;
+    }
+
+    private static string PeekSavedUiLanguage(string appRoot)
+    {
+        try
+        {
+            var cfgPath = Path.Combine(appRoot, "config", "haa.json");
+            if (File.Exists(cfgPath))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(cfgPath));
+                if (doc.RootElement.TryGetProperty("ui", out var ui) &&
+                    ui.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    ui.TryGetProperty("language", out var lang) &&
+                    lang.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    var val = lang.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(val))
+                        return val;
+                }
+            }
+        }
+        catch
+        {
+        }
+        return "zh_cn";
     }
 
     protected override void OnExit(ExitEventArgs e)

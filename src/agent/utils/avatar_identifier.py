@@ -351,6 +351,78 @@ def identify_support_card(
     return result
 
 
+def verify_character_portrait(
+    image: Any,
+    box: list[int] | tuple[int, ...] | None,
+    expected_name: str | None,
+    expected_id: int | str | None = 0,
+    expected_element: str | None = "",
+) -> bool:
+    """Verify a FeatureMatch hit's inner portrait against precomputed avatar descriptors.
+
+    Rejects border-only SIFT false positives when an unowned character shares the same
+    rarity stars / element icon / weapon badge with an owned character in the grid.
+    Fails open (returns True) on synthetic test frames or when the index is unavailable.
+    """
+    if not isinstance(image, np.ndarray) or image.ndim < 3:
+        return True
+    if not isinstance(box, (list, tuple)) or len(box) < 4:
+        return True
+    name = str(expected_name or "").strip().lower()
+    if not name:
+        return True
+
+    img_h, img_w = image.shape[:2]
+    x = max(0, int(box[0]))
+    y = max(0, int(box[1]))
+    w = min(img_w - x, int(box[2]))
+    h = min(img_h - y, int(box[3]))
+    if w < 28 or h < 28:
+        return True
+
+    index = _load_descriptor_index()
+    if index is None or index["char_vecs"].shape[0] == 0:
+        return True
+
+    try:
+        cid = int(str(expected_id or 0).strip())
+    except (TypeError, ValueError):
+        cid = 0
+    elem = str(expected_element or "").strip().lower()
+
+    matching_indices = [
+        i
+        for i, cname in enumerate(index["char_names"])
+        if cname.lower() == name
+        and (
+            (cid > 0 and index["char_ids"][i] == cid)
+            or (cid == 0 and (not elem or index["char_elements"][i] == elem))
+        )
+    ]
+    if not matching_indices:
+        matching_indices = [i for i, cname in enumerate(index["char_names"]) if cname.lower() == name]
+    if not matching_indices:
+        return True
+
+    patch = image[y : y + h, x : x + w]
+    if patch.size == 0 or float(patch.std()) < 8.0:
+        return True
+
+    q = compute_spatial_bgr_hist(patch, crop_margin=0.18)
+    if float(np.linalg.norm(q)) < 1e-4:
+        return True
+
+    all_scores = index["char_vecs"] @ q
+    expected_best = float(np.max(all_scores[matching_indices]))
+    global_best = float(np.max(all_scores))
+
+    # If the inner portrait looks nothing like any skin of the expected character
+    # while strongly matching a different character in the index, reject as border noise.
+    if expected_best < 0.70 and (global_best - expected_best) > 0.12:
+        return False
+    return True
+
+
 def format_support_selection_log(
     best: dict[str, Any],
     reason: str = "",

@@ -317,14 +317,47 @@ testRunner.Add("Toolbox.ZeroCopyWriteableBitmap_RendersBgr24Directly", () =>
     Assert.Equal(2, bmp.PixelHeight);
 });
 
-testRunner.Add("Copilot.LoadsBuiltInPresetsAndCopiesDiagnostics", () =>
+testRunner.Add("Copilot.CleanEmptyBuiltInPresetsAndDefaultDraft", () =>
 {
-    var dialogs = new FakeDialogService();
-    var copilot = new CopilotViewModel(repoRoot, dialogs);
-    Assert.True(copilot.Presets.Count >= 2);
-    Assert.NotNull(copilot.SelectedPreset);
-    copilot.CopyDiagnosticsCommand.Execute(null);
-    Assert.Contains("预设：", dialogs.LastClipboardText);
+    using var vm = CreateMainVm(out var dir, out var dialogs, out _, out _);
+    try
+    {
+        var copilot = vm.Copilot;
+        Assert.Equal(0, copilot.Presets.Count);
+        Assert.True(copilot.SelectedPreset is null);
+        Assert.Equal(6, copilot.FrontSlots.Count + copilot.SubSlots.Count);
+        copilot.CopyDiagnosticsCommand.Execute(null);
+        Assert.Contains("预设：", dialogs.LastClipboardText);
+
+        Assert.True(vm.Settings.ChannelOptions.Contains("canary"));
+        Assert.Equal(3, vm.Settings.ChannelChoices.Count);
+    }
+    finally { Cleanup(dir); }
+});
+
+testRunner.Add("CardLog.UnpinnedDetailedLogsDeferTopTrimmingUntilRepinned", () =>
+{
+    using var vm = CreateMainVm(out var dir, out _, out _, out _);
+    try
+    {
+        vm.Settings.ShowDetailedLogs = true;
+        vm.Settings.CompactLogs = false;
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+        vm.TaskQueue.IsLogViewPinnedToBottom = false;
+
+        for (int i = 0; i < 2105; i++)
+            vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Info, "Agent", $"详细日志 #{i}"));
+
+        // While user is scrolled up reading logs, RemoveAt(0) is deferred so the viewport stays stationary
+        Assert.Equal(2105, vm.TaskQueue.VisibleLogs.Count);
+        Assert.Equal("详细日志 #0", vm.TaskQueue.VisibleLogs[0].Message);
+
+        // Once user scrolls back to bottom, excess history trims back to 2000 cleanly
+        vm.TaskQueue.IsLogViewPinnedToBottom = true;
+        Assert.Equal(2000, vm.TaskQueue.VisibleLogs.Count);
+        Assert.Equal("详细日志 #105", vm.TaskQueue.VisibleLogs[0].Message);
+    }
+    finally { Cleanup(dir); }
 });
 
 testRunner.Add("PostAction.CombinableAndMutuallyExclusiveContract", () =>

@@ -18,7 +18,7 @@ public static class InterfaceTests
             Assert.Equal("HAA", zh.Name);
             Assert.Equal(5, zh.Tasks.Count);
             Assert.Equal(4, zh.Resources.Count);
-            Assert.Equal(28, zh.Options.Count);
+            Assert.Equal(42, zh.Options.Count);
             Assert.NotNull(zh.Agent);
             Assert.Equal("HAA", zh.Agent!.Identifier);
             // $start_game must expand via interface_zh.json
@@ -28,9 +28,15 @@ public static class InterfaceTests
             var zhCached = loader.Load(assetsDir, "zh_cn");
             Assert.True(ReferenceEquals(zh, zhCached));
 
-            // English locale expands differently
+            // All 4 upstream locales expand without unresolved $ placeholders
+            foreach (var lang in new[] { "zh_cn", "zh_tw", "ja_jp", "en_us" })
+            {
+                var locDoc = loader.Load(assetsDir, lang);
+                Assert.False(locDoc.Tasks[0].Label.StartsWith('$'), $"Unexpanded task label in {lang}");
+                Assert.False(locDoc.Options["special_daily_experience_select_support"].Label.StartsWith('$'), $"Unexpanded special_daily label in {lang}");
+            }
+
             var en = loader.Load(assetsDir, "en_us");
-            Assert.False(en.Tasks[0].Label.StartsWith('$'));
             Assert.False(zh.Tasks[0].Label == en.Tasks[0].Label);
         });
 
@@ -216,12 +222,31 @@ public static class InterfaceTests
             }
         });
 
-        runner.Add("Interface.PresetRepository_ScansBuiltInAndUserOverrides", () =>
+        runner.Add("Interface.PresetRepository_NoBuiltInPresetsAndScansUserPresets", () =>
         {
-            var builtIn = PresetRepository.ListPresets(repoRoot);
-            Assert.True(builtIn.Count >= 2, $"Expected >=2 built-in presets, got {builtIn.Count}");
-            Assert.True(builtIn.Any(p => p.RelativePath.Equals("default/default.json", StringComparison.OrdinalIgnoreCase)));
-            Assert.True(builtIn.Any(p => p.RelativePath.Equals("flower/flower.json", StringComparison.OrdinalIgnoreCase)));
+            var builtInDir = Path.Combine(repoRoot, "assets", "data", "auto_combat");
+            var builtInJsons = Directory.Exists(builtInDir)
+                ? Directory.GetFiles(builtInDir, "*.json", SearchOption.AllDirectories)
+                : [];
+            Assert.Equal(0, builtInJsons.Length);
+
+            var tmpRoot = Path.Combine(Path.GetTempPath(), $"haa-presets-{Guid.NewGuid():N}");
+            try
+            {
+                var userDir = Path.Combine(tmpRoot, "data", "auto_combat");
+                Directory.CreateDirectory(userDir);
+                Assert.Equal(0, PresetRepository.ListPresets(tmpRoot).Count);
+
+                File.WriteAllText(Path.Combine(userDir, "custom_team.json"), """{"team":{"LEADER":{"name":"moritaka","id":4}}}""");
+                var found = PresetRepository.ListPresets(tmpRoot);
+                Assert.Equal(1, found.Count);
+                Assert.True(found[0].IsUserCustom);
+                Assert.Equal("custom_team.json", found[0].FileName);
+            }
+            finally
+            {
+                if (Directory.Exists(tmpRoot)) Directory.Delete(tmpRoot, true);
+            }
         });
     }
 }

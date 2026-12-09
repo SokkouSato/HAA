@@ -111,3 +111,28 @@
   - 推送代码至 `SokkouSato/HAA` 并通过 `gh release create v2.0.0` 发布首个正式 Release（附 `HAA-2.0.0-win-x64.zip`、`HAA-resource-v1.0.1.zip`、`SHA256SUMS.txt`）。
 - **验证门禁**：
   - `Haa.Core.Tests`：**35/35 passed**；`Haa.Wpf.Tests`：**18/18 passed**；`tests/agent` 回归（46/46 passed）；`tools/haa_build.py build` + `tools/verify_portable.py`：**PASS**（`UNHANDLED_EXCEPTIONS=0`）。
+
+---
+
+## Stage 17：全槽位缺角色报错通知、助战次行 `[OK]` 等级、详细日志防跳动、内置预设清理、上游多语言/资源同步、Canary 通道与苦咖喱授权戌孝图标（已完成）
+
+- **全槽位（含替补位 `#5`/`#6`）缺角色 `[ERR]` 报错与 Toast 通知**（`formation.py`、`recutils.py`、`avatar_identifier.py`、`TeamPresetModel.cs`、`TaskRunner.cs`）：
+  - `TeamPresetModel.ToJson` 在 `SUPPORT` 写入显式 `"position"`，`formation.py` 改为按真实数字槽位映射 `dict[int, (final_pos, role_key)]`（前排留空时不再把替补位 `#5`/`#6` 错误前移），槽位标题 OCR 阈值调至 `0.75` 并支持尾部 `SUB` 槽位间距推导与最多 3 页角色盒翻页检索。
+  - `TraverseMatch`（`single_target=True`）拒绝返回多命中占位框 `[0, 0, 1, 1]`，并在弱特征命中时通过 `avatar_identifier.verify_character_portrait` 校验内框角色色彩直方图，杜绝未拥有角色误命中同星级/同属性外框。
+  - 任意槽位（队长位 `#1`、出战位 `#2~#4`、替补位 `#5~#6`）未找到角色时统一以官方中文名与槽位名输出 `[ERR]` 日志，安全退回主页后将具体 `[ERR]` 原因透传至右上角持久化失败 Toast 通知。
+- **助战选择次行日志统一 `[OK]` 等级**（`src/agent/utils/logger.py`）：
+  - `_ConsoleFormatter` 对多行消息逐行附加时间戳与级别前缀（如 `| OK    |`），确保 `Lv.80 / HP ... / ATK ... / AR ...（评分 ... / 命中 ...）` 在前端以绿色 `[OK]` 等级展示。
+- **开启「显示详细运行日志」时严格保持滚动条位置**（`TaskQueueView.xaml(.cs)`、`TaskQueueViewModel.cs`）：
+  - `LogListBox` 启用 `VirtualizingPanel.ScrollUnit="Pixel"`，分离程序自动滚底与用户真实滚动（鼠标滚轮上滑立即解除粘底，`ExtentHeightChange` 不误触发重粘底）。
+  - 用户上滑查阅历史日志期间暂停顶层 `VisibleLogs.RemoveAt(0)` 与缩略图回收，避免高频 `INFO` 日志冲刷顶层条目导致视口漂移；回滚到底部后自动恢复 `2000` 条上限裁剪。
+- **清空内置配队 JSON 预设**（`assets/data/auto_combat/`、`assets/interface.json`、`CopilotViewModel.cs`）：
+  - 移除内置 `default/default.json` 与 `flower/flower.json`，清空 `interface.json` 中的 `"default.json"` 默认占位，新鲜安装保持干净空预设列表并保留用户 `data/auto_combat/` 自建方案。
+- **上游 `MAH v2.1.0` / `mah_res` 最新资源与四语支持兼容导入 + 开发者专用兼容器**（`assets/`、`data_io.py`、`team_select.py`、`special_daily_reward.py`、`App.xaml.cs`、`SettingsView`、`tools/sync_upstream_mah.py`）：
+  - 补齐 `quartawa/mah_res`（`圣诞玩具王国#261204`）缺失的 122 张角色模板并无损压缩，重算 `avatar_descriptors.npz`（`3,526` 角色模板 + `294` AR，`665 KB`）；合入上游字面文件名转义、`CloseTeamSelect` 选队卡死恢复、单卡 ROI 限定 AR 匹配与周年关卡独立助战配置，同时在设置中开放 `简体中文 / 繁體中文 / 日本語 / English` 四语任务配置切换。
+  - 新增仅存在于开发仓库（不随便携版分发）的上游同步与兼容器 `tools/sync_upstream_mah.py`，一键拉取并自动施加 HAA 兼容补丁（版本更新至 `v1.0.2`）。
+- **新增 `Canary` 更新通道与问号说明**（`UpdateService.cs`、`HaaCoreInfo.cs`、`SettingsViewModel.cs`、`SettingsView.xaml`）：
+  - 更新设置新增 `正式版 (Stable)` / `公测版 (Beta)` / `金丝雀版 (Canary)` 三通道选择与 `?` `HelpBadge` 版本差异说明；`UpdateService` 实现通道分级 SemVer 比较（`canary < alpha < beta < rc < stable`）与多预发布版本择优。
+- **苦咖喱授权戌孝同人头像图标与版权声明**（`assets/icon.png`、`src/Haa.Wpf/Assets/haa.png`、`haa.ico`、`.gitignore`、`LICENSE`、`README.md`、`tools/haa_build.py`）：
+  - 采用画师 [苦咖喱 (@bitteracurry)](https://x.com/bitteracurry) 授权截取的戌孝圆角正方形头像生成应用图标（`.gitignore` 排除 27 MB 原图不随仓库分发），并在 `LICENSE`、`README.md` 与 `THIRD_PARTY_NOTICES.md` 明确标注图标不适用 GPL-3.0 协议，严禁二次修改、拆分、再授权或商用。
+- **验证门禁**：
+  - `Haa.Core.Tests`：**36/36 passed**；`Haa.Wpf.Tests`：**19/19 passed**；`tests/agent` 专项与回归全绿；`tests/tools`：**18/18 passed**；`tools/sync_upstream_mah.py --check-current`：**PASS**。

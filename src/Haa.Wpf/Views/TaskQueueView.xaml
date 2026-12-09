@@ -745,7 +745,9 @@
                          x:Name="LogListBox"
                          Style="{StaticResource HaaWellListBoxStyle}"
                          ItemsSource="{Binding VisibleLogs}"
+                         PreviewMouseWheel="OnLogPreviewMouseWheel"
                          VirtualizingStackPanel.IsVirtualizing="True"
+                         VirtualizingPanel.ScrollUnit="Pixel"
                          VirtualizingStackPanel.VirtualizationMode="Standard">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">

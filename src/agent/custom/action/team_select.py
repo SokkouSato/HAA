@@ -4,7 +4,62 @@ from maa.context import Context
 import time
 import re
 import json
-from utils import logger, timeout_mgr
+import utils as _utils
+from utils import logger, timeout_mgr, ActionContext
+
+act_mgr = getattr(_utils, "act_mgr", None)
+
+
+def _task_succeeded(result) -> bool:
+    if act_mgr is not None and hasattr(act_mgr, "task_succeeded"):
+        return act_mgr.task_succeeded(result)
+    return result is not None and getattr(getattr(result, "status", None), "succeeded", False)
+
+
+def _close_team_select(context: Context, argv: CustomAction.RunArg) -> bool:
+    clicks = 0
+    for attempt in range(20):
+        if context.tasker.stopping or timeout_mgr.check_timeout(argv.node_name):
+            return False
+        capture = context.tasker.controller.post_screencap().wait()
+        if not capture.status.succeeded:
+            return False
+        image = context.tasker.controller.cached_image
+        close = context.run_recognition("Global.TeamSelectClose", image)
+        if close is None:
+            return False
+        if close.hit:
+            if clicks >= 3:
+                break
+            box = list(close.box)
+            result = context.run_action(
+                "UtilsClick",
+                box,
+                pipeline_override={
+                    "UtilsClick": {"action": {"param": {"target": box}}}
+                },
+            )
+            if result is None or not result.success:
+                return False
+            clicks += 1
+        else:
+            # 关闭动画期间也可能暂时看不到叉号，等底层返回按钮出现。
+            back = context.run_recognition("Global.GoBackToHomePage", image)
+            if back is not None and back.best_result:
+                return True
+        if not ActionContext.sleep_probe(context, attempt, schedule=(0.5,)):
+            return False
+    logger.warning("选队弹窗未关闭，停止当前流程")
+    return False
+
+
+@AgentServer.custom_action("CloseTeamSelect")
+class CloseTeamSelect(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        try:
+            return _close_team_select(context, argv)
+        finally:
+            timeout_mgr.stop_monitoring(argv.node_name)
 
 
 @AgentServer.custom_action("TeamSelect")
@@ -59,7 +114,7 @@ class TeamSelect(CustomAction):
                     }
                 },
             )
-            if not getattr(getattr(open_res, "status", None), "succeeded", True):
+            if not _task_succeeded(open_res):
                 logger.warning("打开队伍选择面板失败")
                 return False
 
@@ -97,40 +152,17 @@ class TeamSelect(CustomAction):
 
                 if found and click_box[0] != 0 and click_box[1] != 0:
                     logger.info(f"找到目标团队！点击位置: {click_box}")
-                    context.run_action(
+                    selected = context.run_action(
                         "UtilsClick",
                         click_box,
                         pipeline_override={
                             "UtilsClick": {"action": {"param": {"target": click_box}}}
                         },
                     )
+                    if selected is None or not selected.success:
+                        return False
                     logger.info("已点击目标团队，正在关闭")
-                    back = context.run_recognition(
-                        "UtilsTemplateMatch",
-                        current_image,
-                        pipeline_override={
-                            "UtilsTemplateMatch": {
-                                "recognition": {
-                                    "param": {
-                                        "template": "fight/team_exist.png",
-                                        "threshold": 0.8,
-                                        "roi": [998, 4, 277, 196],
-                                    }
-                                }
-                            }
-                        },
-                    )
-                    if back and back.best_result:
-                        context.run_action(
-                            "UtilsClick",
-                            back.best_result.box,
-                            pipeline_override={
-                                "UtilsClick": {
-                                    "action": {"param": {"target": back.best_result.box}}
-                                }
-                            },
-                        )
-                    return True
+                    return _close_team_select(context, argv)
 
                 logger.info(f"第 {attempt} 次滑动寻找下一支队伍...")
                 context.run_action(

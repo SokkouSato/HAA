@@ -311,6 +311,7 @@ public sealed class TaskRunner : IDisposable
             }
 
             // ---- Launch & bind Python Agent (if interface defines one) ----
+            string? lastAgentError = null;
             if (interfaceDoc.Agent is not null)
             {
                 var (pyExe, agentScript) = ResolveAgentPaths(interfaceDoc.Agent);
@@ -334,6 +335,8 @@ public sealed class TaskRunner : IDisposable
                         var entry = _logCompactor.IngestRawLine(line, "Agent", LogLevel.Info);
                         if (entry is not null)
                         {
+                            if (entry.Level == LogLevel.Error && !string.IsNullOrWhiteSpace(entry.Message))
+                                Volatile.Write(ref lastAgentError, entry.Message);
                             var thumb = TrySnapStepThumbnail(force: entry.Level is LogLevel.Error or LogLevel.Warning or LogLevel.Success);
                             LogEmitted?.Invoke(thumb is not null ? entry with { Thumbnail = thumb } : entry);
                         }
@@ -530,12 +533,16 @@ public sealed class TaskRunner : IDisposable
                 await RunShellCommandLineAsync(profile.Runtime.PostRunScript, CancellationToken.None).ConfigureAwait(false);
             }
 
-            var summary = ct.IsCancellationRequested
+            var specificError = Volatile.Read(ref lastAgentError);
+            var logSummary = ct.IsCancellationRequested
                 ? "任务已由用户手动停止。"
                 : allSucceeded ? "全部任务执行完成。" : "部分任务执行失败。";
-            Emit(allSucceeded && !ct.IsCancellationRequested ? LogLevel.Success : LogLevel.Warning, summary);
+            var outcomeSummary = !ct.IsCancellationRequested && !allSucceeded && !string.IsNullOrWhiteSpace(specificError)
+                ? specificError
+                : logSummary;
+            Emit(allSucceeded && !ct.IsCancellationRequested ? LogLevel.Success : LogLevel.Warning, logSummary);
 
-            return new TaskRunOutcome(allSucceeded && !ct.IsCancellationRequested, false, summary, states, postActions);
+            return new TaskRunOutcome(allSucceeded && !ct.IsCancellationRequested, false, outcomeSummary, states, postActions);
         }
         catch (OperationCanceledException)
         {
