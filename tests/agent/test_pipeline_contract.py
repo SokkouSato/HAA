@@ -270,7 +270,7 @@ class PipelineContractTests(unittest.TestCase):
             self.assertGreaterEqual(roi[1] + roi[3], 610, f"{node_name} ROI clips home button label")
             self.assertGreaterEqual(roi[0] + roi[2], 195, f"{node_name} ROI clips right edge of label")
         self.assertIn("巴比伦", base_nodes["Dungeon.Gold.Choice"]["recognition"]["param"]["expected"])
-        self.assertIn("巴比伦", base_nodes["Dungeon.Gold.Episode"]["recognition"]["param"]["expected"])
+        self.assertIn("洞窟", base_nodes["Dungeon.Gold.Episode"]["recognition"]["param"]["expected"])
 
 
 if __name__ == "__main__":

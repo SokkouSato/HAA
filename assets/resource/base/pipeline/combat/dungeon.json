@@ -478,6 +478,9 @@
         },
         "next": [
             "Dungeon.Gold.Episode"
+        ],
+        "on_error": [
+            "Dungeon.Gold.Fail"
         ]
     },
     "Dungeon.Gold.Episode": {
@@ -485,12 +488,11 @@
             "type": "OCR",
             "param": {
                 "expected": [
+                    "黄金洞窟",
+                    "黃金洞窟",
                     "洞窟",
-                    "巴比伦",
-                    "巴比倫",
                     "黄金",
-                    "黃金",
-                    "地下"
+                    "黃金"
                 ]
             }
         },
@@ -530,6 +532,9 @@
         },
         "next": [
             "Dungeon.Gold.Choice"
+        ],
+        "on_error": [
+            "Dungeon.Gold.Fail"
         ]
     },
     "Dungeon.Gold.EpisodeSwipe": {
@@ -555,6 +560,17 @@
         "next": [
             "Dungeon.Gold.Episode"
         ],
-        "max_hit": 4
+        "max_hit": 4,
+        "on_error": [
+            "Dungeon.Gold.Fail"
+        ]
+    },
+    "Dungeon.Gold.Fail": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "DungeonFail"
+            }
+        }
     }
 }

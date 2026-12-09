@@ -141,3 +141,5 @@
   - `Haa.Core.Tests`：**36/36 passed**；`Haa.Wpf.Tests`：**19/19 passed**；`tests/agent` 专项与回归全绿；`tests/tools`：**18/18 passed**；`tools/sync_upstream_mah.py --check-current`：**PASS**。
 
 - **v2.1.1**: 助战选择修复（扫描前先回顶、重定位失败不再沿用过期坐标点击，避免选错助战）；黄金洞窟加入专用滑动/探索回退，防止卡死或误入其他地城。
+
+- **v2.1.2**: 更新器不再要求 HAA.dll（单文件发布）；更新包按 SHA-256 本地缓存复用；黄金洞窟进入后文本不符则报错并返回主页（DungeonFail）。

@@ -535,6 +535,21 @@ public sealed class UpdateService
         var finalPath = Path.Combine(packagesDir, safeFileName);
         var downloadPath = finalPath + ".download";
 
+        // 本地缓存：同名更新包存在且 SHA-256 一致时直接复用，不再重复下载
+        if (File.Exists(finalPath) && !string.IsNullOrWhiteSpace(asset.Sha256))
+        {
+            try
+            {
+                if (string.Equals(ComputeSha256Hex(finalPath), asset.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    ValidatePackage(finalPath, asset.Type);
+                    progress?.Report(1.0);
+                    return (finalPath, new FileInfo(finalPath).Length);
+                }
+            }
+            catch { /* 缓存无效则重新下载 */ }
+        }
+
         if (resolvedUri.IsFile)
         {
             await CopyFileWithProgressAsync(resolvedUri.LocalPath, downloadPath, progress, ct);
