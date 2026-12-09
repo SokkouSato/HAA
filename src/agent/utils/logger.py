@@ -119,9 +119,13 @@ class _ConsoleFormatter(logging.Formatter):
         ts = f"{now:%H:%M:%S}.{int(record.msecs):03d}"
         lvl = record.levelname[:5].ljust(5)
         msg = _strip_ansi(record.getMessage())
+        lines = msg.splitlines() or [""]
+        formatted = [f"{ts} | {lvl} | {ln}" for ln in lines]
         if record.exc_info:
-            msg = f"{msg}\n{self.formatException(record.exc_info)}"
-        return f"{ts} | {lvl} | {msg}"
+            exc_text = _strip_ansi(self.formatException(record.exc_info))
+            for exc_ln in exc_text.splitlines():
+                formatted.append(f"{ts} | {lvl} | {exc_ln}")
+        return "\n".join(formatted)
 
 
 class _FileFormatter(logging.Formatter):

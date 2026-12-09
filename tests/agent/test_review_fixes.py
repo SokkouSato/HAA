@@ -176,6 +176,66 @@ class CommunityResultTests(unittest.TestCase):
         self.assertNotIn("on_error", data["Global.AutoCombat.SelectSupport"])
         self.assertNotIn("on_error", data["Global.AutoCombat.PreDrink"])
 
+    def test_missing_bench_slot_character_emits_err_log_and_fails(self):
+        # Empty slots 2 & 3, SUPPORT at slot 4, unowned character in bench slot 5 ("替补位1")
+        self.action.CHAR_DATA = {"moritaka": {"04": {"element": "hero", "rarity": 5, "weapon": "shot", "path": "character/moritaka/04"}}}
+        self.action.UI_DATA = {"element": {"hero": "e.png"}, "rarity": {"5": "r.png"}, "weapon": {"shot": "w.png"}}
+        self.action._template_path_exists = Mock(return_value=True)
+        self.action._read_team_cost = Mock(return_value=(0, 98))
+        self.action. _detect_lang_once = Mock(return_value="cn")
+        self.helper.choose_filter = Mock(return_value=True)
+
+        # Only 4 slot titles recognized initially (SUB headers on slots 5-6 missed by OCR -> must auto-infer slot 5!)
+        titles = [
+            NS(text="LEADER", box=[50, 105, 110, 30], score=0.98),
+            NS(text="MEMBER", box=[222, 105, 110, 30], score=0.98),
+            NS(text="MEMBER", box=[394, 105, 110, 30], score=0.98),
+            NS(text="SUPPORT", box=[566, 105, 110, 30], score=0.98),
+        ]
+        # TraverseMatch returns placeholder [0,0,1,1] or empty -> must reject and emit [ERR] for 替补位1(#5)
+        self.ctx.run_recognition.side_effect = [
+            NS(filtered_results=titles, all_results=titles, best_result=titles[0]),
+            NS(filtered_results=[NS(box=[0, 0, 1, 1])], all_results=[], best_result=None),
+            NS(filtered_results=[], all_results=[], best_result=None),
+            NS(filtered_results=[], all_results=[], best_result=None),
+        ]
+
+        team_payload = {
+            "team": {
+                "SUPPORT": {"position": 4},
+                "5": {"name": "moritaka", "id": 4},
+            }
+        }
+        err_buf = io.StringIO()
+        logger_mod = load_agent_module("agent/utils/logger.py")
+        hid = logger_mod.logger.add(err_buf, level="ERROR")
+        try:
+            with patch.object(self.action, "_validate_team_resources", return_value=[]), \
+                 patch("utils.data_io.find_target_files", return_value=team_payload):
+                ok = self.action.run(self.ctx, NS(node_name="Global.AutoCombat.Formation", custom_action_param="bench.json"))
+        finally:
+            logger_mod.logger.remove(hid)
+
+        self.assertFalse(ok)
+        logged = err_buf.getvalue()
+        self.assertIn("ERROR", logged)
+        self.assertIn("替补位1(#5)", logged)
+        self.assertIn("未找到角色", logged)
+
+    def test_multiline_ok_log_prefixes_every_line_with_ok_level(self):
+        logger_mod = load_agent_module("agent/utils/logger.py")
+        buf = io.StringIO()
+        hid = logger_mod.logger.add(buf, level="DEBUG")
+        try:
+            logger_mod.logger.success("已选助战：戌孝 #04（FREE / 第1页）\nLv.80 / HP 11136 / ATK 3836 / AR 苦楽は汗と共に（评分 6756.0 / 命中 5/14）")
+        finally:
+            logger_mod.logger.remove(hid)
+
+        lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("| OK    | 已选助战：", lines[0])
+        self.assertIn("| OK    | Lv.80 / HP 11136", lines[1])
+
 
 class WeeklyStateTests(unittest.TestCase):
     def setUp(self):

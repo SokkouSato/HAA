@@ -567,9 +567,11 @@
                           Visibility="{Binding IsUiAndLogSectionVisible, Converter={StaticResource BoolToVis}}"
                           IsExpanded="{Binding IsUiAndLogExpanded, Mode=TwoWay}">
                     <StackPanel MaxWidth="660" HorizontalAlignment="Stretch">
-                        <!-- Theme & Transition Motion -->
+                        <!-- Theme, Motion & Task Config Language -->
                         <Grid Margin="0,0,0,4">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="16" />
                                 <ColumnDefinition Width="*" />
@@ -585,6 +587,13 @@
                                 <TextBlock Text="过渡动画" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
                                 <ComboBox ItemsSource="{Binding TransitionSpeedChoices}"
                                           SelectedValue="{Binding TransitionSpeed}"
+                                          SelectedValuePath="Value"
+                                          DisplayMemberPath="Label" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="任务配置语言" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding LanguageChoices}"
+                                          SelectedValue="{Binding UiLanguage}"
                                           SelectedValuePath="Value"
                                           DisplayMemberPath="Label" />
                             </StackPanel>
@@ -790,8 +799,15 @@
                             <CheckBox IsChecked="{Binding AutoDownloadUpdates}" Content="自动下载更新包" HorizontalAlignment="Left" Margin="0,0,0,8" />
                             <CheckBox IsChecked="{Binding AutoInstallUpdates}" Content="自动安装已就绪软件更新" HorizontalAlignment="Left" Margin="0,0,0,12" />
 
-                            <TextBlock Text="更新通道" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
-                            <ComboBox ItemsSource="{Binding ChannelOptions}" SelectedItem="{Binding UpdateChannel}" Margin="0,0,0,10" />
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <TextBlock Text="更新通道" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" VerticalAlignment="Center" />
+                                <controls:HelpBadge HelpText="正式版 (Stable)：经完整验证的稳定版本，推荐日常长草使用。&#x0a;公测版 (Beta)：包含阶段性新特性的预览版本，稳定性次之。&#x0a;金丝雀版 (Canary)：跟随开发主线的最新实验性构建，可第一时间获取新功能与修复，但可能存在未知波动。" />
+                            </StackPanel>
+                            <ComboBox ItemsSource="{Binding ChannelChoices}"
+                                      SelectedValue="{Binding UpdateChannel}"
+                                      SelectedValuePath="Value"
+                                      DisplayMemberPath="Label"
+                                      Margin="0,0,0,10" />
 
                             <TextBlock Text="软件更新源" FontSize="{StaticResource HaaFontBody}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="0,0,0,4" />
                             <TextBox Text="{Binding UpdateFeedUrl, UpdateSourceTrigger=PropertyChanged}"

@@ -1,3 +1,4 @@
+from glob import escape
 from pathlib import Path
 import json
 import tempfile
@@ -235,7 +236,7 @@ class IOUtils:
             if direct.is_file():
                 matched_file = direct
                 break
-            files = [p for p in r.rglob(Path(target_clean).name) if p.is_file()]
+            files = [p for p in r.rglob(escape(Path(target_clean).name)) if p.is_file()]
             if len(files) == 1:
                 matched_file = files[0]
                 break

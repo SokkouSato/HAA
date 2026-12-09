@@ -208,7 +208,22 @@ public sealed class SettingsViewModel : ObservableObject
         "MM-dd HH:mm:ss"
     ];
 
-    public IReadOnlyList<string> ChannelOptions { get; } = ["stable", "beta"];
+    public IReadOnlyList<string> ChannelOptions { get; } = ["stable", "beta", "canary"];
+
+    public IReadOnlyList<LabeledOption> ChannelChoices { get; } =
+    [
+        new("stable", "正式版 (Stable)"),
+        new("beta", "公测版 (Beta)"),
+        new("canary", "金丝雀版 (Canary)"),
+    ];
+
+    public IReadOnlyList<LabeledOption> LanguageChoices { get; } =
+    [
+        new("zh_cn", "简体中文"),
+        new("zh_tw", "繁體中文"),
+        new("ja_jp", "日本語"),
+        new("en_us", "English"),
+    ];
 
     public string HostVersion => HaaCoreInfo.ArchitectureVersion;
     public string ResourceVersion => string.IsNullOrWhiteSpace(_resourceVersionOverride) ? _interfaceDoc.Version : _resourceVersionOverride;
@@ -253,7 +268,7 @@ public sealed class SettingsViewModel : ObservableObject
         Categories.Add(new SettingsCategoryItem("Resource", "运行设置", "运行 游戏 客户端 简中 日服 繁中 英服 脚本 限制时长 截图 调试 阻止休眠"));
         Categories.Add(new SettingsCategoryItem("Schedule", "定时执行", "定时 计划任务 唤醒 通知 强制定时 每天"));
         Categories.Add(new SettingsCategoryItem("UiAndLog", "界面设置", "界面 主题 主题色 颜色 配色 浅色 深色 过渡动画 标题栏 托盘 卡片 日志 缩略图 日期格式 悬停 右键 背景 模糊 不透明度"));
-        Categories.Add(new SettingsCategoryItem("Update", "更新设置", "更新 版本 ota 完整包 渠道 代理 自动安装 检查"));
+        Categories.Add(new SettingsCategoryItem("Update", "更新设置", "更新 版本 ota 完整包 渠道 canary beta stable 金丝雀 公测 代理 自动安装 检查"));
         Categories.Add(new SettingsCategoryItem("Feedback", "调试反馈", "日志 压缩包 文件夹 调试清理 截图"));
         Categories.Add(new SettingsCategoryItem("About", "关于", "关于 版本 公告 许可 开源 maa haa"));
         Categories.Add(new SettingsCategoryItem("Profiles", "切换配置", "多方案 配置 切换 新建 重命名 删除", isAdvanced: true));
@@ -1047,14 +1062,30 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    public string UiLanguage
+    {
+        get => string.IsNullOrWhiteSpace(_configStore.Current.Ui.Language) ? "zh_cn" : _configStore.Current.Ui.Language;
+        set
+        {
+            var next = string.IsNullOrWhiteSpace(value) ? "zh_cn" : value.Trim().ToLowerInvariant();
+            if (string.Equals(_configStore.Current.Ui.Language, next, StringComparison.OrdinalIgnoreCase))
+                return;
+            _configStore.Current.Ui.Language = next;
+            OnPropertyChanged(nameof(UiLanguage));
+            _configStore.ScheduleSave();
+            _dialogs.ShowToast("HAA", "任务配置语言已保存，重启后完全生效", systemNotify: false);
+        }
+    }
+
     // ---- Update Preferences ----
     public string UpdateChannel
     {
-        get => _configStore.Current.Update.Channel;
+        get => UpdateService.NormalizeChannel(_configStore.Current.Update.Channel);
         set
         {
-            if (_configStore.Current.Update.Channel == value) return;
-            _configStore.Current.Update.Channel = value;
+            var normalized = UpdateService.NormalizeChannel(value);
+            if (string.Equals(_configStore.Current.Update.Channel, normalized, StringComparison.OrdinalIgnoreCase)) return;
+            _configStore.Current.Update.Channel = normalized;
             OnPropertyChanged(nameof(UpdateChannel));
             _configStore.ScheduleSave();
         }

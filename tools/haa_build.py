@@ -296,7 +296,16 @@ def write_docs_and_filelist(dist_root: Path, version: str) -> list[str]:
         "- gong-wpf-dragdrop (BSD-3-Clause)\n"
         "- Python 3.12 (PSF License)\n"
         "- NumPy (BSD-3-Clause)\n"
-        "- hanzidentifier / zhon (MIT)\n",
+        "- hanzidentifier / zhon (MIT)\n\n"
+        "## Application Icon Notice\n\n"
+        "The application icon (`assets/icon.png`, `src/Haa.Wpf/Assets/haa.png`, "
+        "`src/Haa.Wpf/Assets/haa.ico`, and icons embedded in compiled binaries) is cropped "
+        "with permission from fanart by 苦咖喱 (https://x.com/bitteracurry), "
+        "(C) bitteracurry, All Rights Reserved, and is EXCLUDED from the GNU GPL v3.0 license.\n\n"
+        "Permission is granted solely for this official HAA project to use the cropped headshot "
+        "as its application icon. Secondary modification (二次修改), splitting/extracting (拆分), "
+        "sublicensing/re-authorizing to third parties (再授权给别人), and commercial use (商用) "
+        "are strictly prohibited.\n",
         encoding="utf-8",
     )
 

@@ -15,6 +15,7 @@ public partial class TaskQueueView : UserControl
     private ScrollViewer? _logScrollViewer;
     private bool _isPinnedToBottom = true;
     private bool _scrollPending;
+    private bool _isProgrammaticScroll;
 
     public TaskQueueView()
     {
@@ -37,15 +38,41 @@ public partial class TaskQueueView : UserControl
             _logScrollViewer.ScrollChanged += OnLogScrollChanged;
     }
 
+    private void SetPinnedToBottom(bool pinned)
+    {
+        if (_isPinnedToBottom == pinned)
+            return;
+        _isPinnedToBottom = pinned;
+        if (_boundVm is not null)
+            _boundVm.IsLogViewPinnedToBottom = pinned;
+    }
+
+    private void OnLogPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Delta > 0)
+        {
+            // Immediate unpin on upward wheel tick so incoming detailed INFO logs never pull back down
+            SetPinnedToBottom(false);
+        }
+    }
+
     private void OnLogScrollChanged(object sender, ScrollChangedEventArgs e)
     {
-        if (sender is not ScrollViewer sv)
+        if (_isProgrammaticScroll || sender is not ScrollViewer sv)
             return;
 
-        // Only update pin state when the user actually scrolls (ViewportHeight / ExtentHeight changes alone don't unpin)
-        if (Math.Abs(e.VerticalChange) > 0.01)
+        // If user explicitly scrolled up, unpin even if new logs arrived in the same frame
+        if (e.VerticalChange < -0.5 && Math.Abs(e.ExtentHeightChange) < 0.5)
         {
-            _isPinnedToBottom = sv.ScrollableHeight <= 1.0 || sv.VerticalOffset >= sv.ScrollableHeight - 24.0;
+            SetPinnedToBottom(false);
+            return;
+        }
+
+        // Only update pin state from pure user viewport movement (ExtentHeight changes from appending logs must never re-pin)
+        if (Math.Abs(e.ExtentHeightChange) < 0.5 && Math.Abs(e.VerticalChange) > 0.5)
+        {
+            var atBottom = sv.ScrollableHeight <= 2.0 || (sv.ScrollableHeight - sv.VerticalOffset) <= 20.0;
+            SetPinnedToBottom(atBottom);
         }
     }
 
@@ -60,6 +87,7 @@ public partial class TaskQueueView : UserControl
         _boundVm = DataContext as TaskQueueViewModel;
         if (_boundVm is not null)
         {
+            _boundVm.IsLogViewPinnedToBottom = _isPinnedToBottom;
             _boundVm.PropertyChanged += OnVmPropertyChanged;
             _boundVm.VisibleLogs.CollectionChanged += OnLogsCollectionChanged;
         }
@@ -77,7 +105,8 @@ public partial class TaskQueueView : UserControl
     {
         if (e.Action == NotifyCollectionChangedAction.Reset)
         {
-            _isPinnedToBottom = true;
+            if (_boundVm?.VisibleLogs.Count == 0)
+                SetPinnedToBottom(true);
             return;
         }
 
@@ -98,9 +127,24 @@ public partial class TaskQueueView : UserControl
             _scrollPending = false;
             if (!_isPinnedToBottom)
                 return;
-            var count = LogListBox.Items.Count;
-            if (count > 0)
-                LogListBox.ScrollIntoView(LogListBox.Items[count - 1]);
+            _isProgrammaticScroll = true;
+            try
+            {
+                if (_logScrollViewer is not null)
+                {
+                    _logScrollViewer.ScrollToEnd();
+                }
+                else
+                {
+                    var count = LogListBox.Items.Count;
+                    if (count > 0)
+                        LogListBox.ScrollIntoView(LogListBox.Items[count - 1]);
+                }
+            }
+            finally
+            {
+                _isProgrammaticScroll = false;
+            }
         }, System.Windows.Threading.DispatcherPriority.Background);
     }
 

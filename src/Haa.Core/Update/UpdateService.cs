@@ -41,26 +41,121 @@ public sealed class UpdateService
 
     public static int CompareVersions(string left, string right)
     {
-        var lv = ParseVersion(left);
-        var rv = ParseVersion(right);
-        return lv.CompareTo(rv);
+        var (lv, lPre) = ParseSemVer(left);
+        var (rv, rPre) = ParseSemVer(right);
+        var coreCmp = lv.CompareTo(rv);
+        if (coreCmp != 0)
+            return coreCmp;
+
+        // Release without prerelease suffix > any prerelease with the same numeric core (e.g. 2.1.0 > 2.1.0-beta.1 > 2.1.0-canary.1)
+        if (string.IsNullOrEmpty(lPre) && string.IsNullOrEmpty(rPre))
+            return 0;
+        if (string.IsNullOrEmpty(lPre))
+            return 1;
+        if (string.IsNullOrEmpty(rPre))
+            return -1;
+
+        var lParts = lPre.Split('.', '-', '_');
+        var rParts = rPre.Split('.', '-', '_');
+        var len = Math.Max(lParts.Length, rParts.Length);
+        for (int i = 0; i < len; i++)
+        {
+            if (i >= lParts.Length) return -1;
+            if (i >= rParts.Length) return 1;
+
+            var lp = lParts[i];
+            var rp = rParts[i];
+            var lIsNum = int.TryParse(lp, out var lNum);
+            var rIsNum = int.TryParse(rp, out var rNum);
+            if (lIsNum && rIsNum)
+            {
+                var nCmp = lNum.CompareTo(rNum);
+                if (nCmp != 0) return nCmp;
+                continue;
+            }
+
+            if (i == 0)
+            {
+                var lRank = PrereleaseStageRank(lp);
+                var rRank = PrereleaseStageRank(rp);
+                if (lRank != rRank)
+                    return lRank.CompareTo(rRank);
+            }
+
+            var sCmp = string.Compare(lp, rp, StringComparison.OrdinalIgnoreCase);
+            if (sCmp != 0) return sCmp;
+        }
+        return 0;
     }
 
-    public static Version ParseVersion(string? value)
+    private static int PrereleaseStageRank(string token) =>
+        token.Trim().ToLowerInvariant() switch
+        {
+            "canary" or "nightly" or "dev" => 1,
+            "alpha" or "preview" => 2,
+            "beta" => 3,
+            "rc" => 4,
+            _ => 5,
+        };
+
+    private static (Version Core, string Prerelease) ParseSemVer(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
-            return new Version(0, 0, 0, 0);
+            return (new Version(0, 0, 0, 0), "");
 
         var clean = value.Trim();
-        var m = Regex.Match(clean, @"(\d+(?:\.\d+){1,3})");
+        var plusIdx = clean.IndexOf('+');
+        if (plusIdx >= 0)
+            clean = clean[..plusIdx];
+
+        var m = Regex.Match(clean, @"(\d+(?:\.\d+){1,3})(?:[-_.]?([A-Za-z][A-Za-z0-9.\-_]*))?");
         if (m.Success && Version.TryParse(m.Groups[1].Value, out var parsed))
-            return new Version(
+        {
+            var ver = new Version(
                 Math.Max(0, parsed.Major),
                 Math.Max(0, parsed.Minor),
                 Math.Max(0, parsed.Build),
                 Math.Max(0, parsed.Revision));
+            var pre = m.Groups[2].Success ? m.Groups[2].Value.Trim() : "";
+            return (ver, pre);
+        }
 
-        return new Version(0, 0, 0, 0);
+        return (new Version(0, 0, 0, 0), "");
+    }
+
+    public static Version ParseVersion(string? value) => ParseSemVer(value).Core;
+
+    public static string NormalizeChannel(string? channel)
+    {
+        var c = (channel ?? "").Trim().ToLowerInvariant();
+        return c switch
+        {
+            "canary" => "canary",
+            "beta" => "beta",
+            _ => "stable",
+        };
+    }
+
+    public static string InferChannelFromTag(string? tagOrVersion, bool isPrerelease)
+    {
+        var t = (tagOrVersion ?? "").Trim().ToLowerInvariant();
+        if (t.Contains("canary", StringComparison.Ordinal) || t.Contains("nightly", StringComparison.Ordinal))
+            return "canary";
+        if (isPrerelease || t.Contains("beta", StringComparison.Ordinal) || t.Contains("alpha", StringComparison.Ordinal) || t.Contains("-rc", StringComparison.Ordinal))
+            return "beta";
+        return "stable";
+    }
+
+    public static bool IsChannelCompatible(string requestedChannel, string releaseChannel)
+    {
+        var req = NormalizeChannel(requestedChannel);
+        var rel = NormalizeChannel(releaseChannel);
+        return req switch
+        {
+            "canary" => true, // Canary accepts canary, beta, and stable (whichever has highest version)
+            "beta" => rel is "beta" or "stable",
+            _ => rel == "stable",
+        };
     }
 
     private HttpClient CreateHttpClient(string? httpProxy, out bool shouldDispose)
@@ -105,17 +200,17 @@ public sealed class UpdateService
             ? UpdatePreferences.DefaultGitHubFeedUrl
             : feedUrl.Trim();
 
+        var normalizedChannel = NormalizeChannel(channel);
         var rawJson = await FetchStringAsync(effectiveFeed, httpProxy, ct);
-        var manifest = await ParseSoftwareManifestAsync(rawJson, channel, httpProxy, ct);
+        var manifest = await ParseSoftwareManifestAsync(rawJson, normalizedChannel, httpProxy, ct);
 
         if (manifest is null)
-            return new UpdateCheckResult(false, _currentVersion, _currentVersion, channel, null, "", "未找到匹配当前通道的软件发布版本。");
+            return new UpdateCheckResult(false, _currentVersion, _currentVersion, normalizedChannel, null, "", "未找到匹配当前通道的软件发布版本。");
 
-        if (!string.Equals(manifest.Channel, channel, StringComparison.OrdinalIgnoreCase) &&
-            !(string.Equals(channel, "beta", StringComparison.OrdinalIgnoreCase) && string.Equals(manifest.Channel, "stable", StringComparison.OrdinalIgnoreCase)))
+        if (!IsChannelCompatible(normalizedChannel, manifest.Channel))
         {
             return new UpdateCheckResult(false, _currentVersion, manifest.Version, manifest.Channel, null, manifest.Notes,
-                $"更新源通道（{manifest.Channel}）与当前所选通道（{channel}）不一致。");
+                $"更新源通道（{manifest.Channel}）与当前所选通道（{normalizedChannel}）不一致。");
         }
 
         if (CompareVersions(manifest.Version, _currentVersion) <= 0)
@@ -157,11 +252,12 @@ public sealed class UpdateService
             ? UpdatePreferences.DefaultGitHubFeedUrl
             : resourceFeedUrl.Trim();
 
+        var normalizedChannel = NormalizeChannel(channel);
         var rawJson = await FetchStringAsync(effectiveFeed, httpProxy, ct);
-        var manifest = await ParseResourceManifestAsync(rawJson, channel, httpProxy, ct);
+        var manifest = await ParseResourceManifestAsync(rawJson, normalizedChannel, httpProxy, ct);
 
         if (manifest is null)
-            return new UpdateCheckResult(false, currentResourceVersion, currentResourceVersion, channel, null, "", "当前发布源暂无独立资源更新包。");
+            return new UpdateCheckResult(false, currentResourceVersion, currentResourceVersion, normalizedChannel, null, "", "当前发布源暂无独立资源更新包。");
 
         if (CompareVersions(manifest.Version, currentResourceVersion) <= 0)
         {
@@ -219,7 +315,7 @@ public sealed class UpdateService
                 return new UpdateManifest
                 {
                     Version = ver,
-                    Channel = rel.Prerelease ? "beta" : "stable",
+                    Channel = InferChannelFromTag(rel.TagName, rel.Prerelease),
                     Notes = rel.Body,
                     Assets = assets,
                 };
@@ -257,7 +353,7 @@ public sealed class UpdateService
                 return new UpdateManifest
                 {
                     Version = resVer,
-                    Channel = rel.Prerelease ? "beta" : "stable",
+                    Channel = InferChannelFromTag(rel.TagName, rel.Prerelease),
                     Notes = rel.Body,
                     Assets =
                     [
@@ -283,7 +379,7 @@ public sealed class UpdateService
 
     private static List<GitHubReleaseItem> ExtractGitHubReleases(JsonElement root, string channel)
     {
-        var allowPre = string.Equals(channel, "beta", StringComparison.OrdinalIgnoreCase);
+        var reqChannel = NormalizeChannel(channel);
         var list = new List<GitHubReleaseItem>();
 
         IEnumerable<JsonElement> items = root.ValueKind == JsonValueKind.Array
@@ -295,9 +391,10 @@ public sealed class UpdateService
             if (el.ValueKind != JsonValueKind.Object) continue;
             if (el.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True) continue;
             var prerelease = el.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True;
-            if (prerelease && !allowPre) continue;
-
             var tag = el.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
+            var relChannel = InferChannelFromTag(tag, prerelease);
+            if (!IsChannelCompatible(reqChannel, relChannel)) continue;
+
             var body = el.TryGetProperty("body", out var b) ? b.GetString() ?? "" : "";
             var assets = new List<GitHubAssetItem>();
             string? checksumUrl = null;
@@ -326,6 +423,8 @@ public sealed class UpdateService
             list.Add(new GitHubReleaseItem(tag, prerelease, body, assets, checksumUrl));
         }
 
+        // Sort compatible releases descending by SemVer so out-of-order hotfixes never shadow newer versions
+        list.Sort((a, b) => CompareVersions(b.TagName, a.TagName));
         return list;
     }
 

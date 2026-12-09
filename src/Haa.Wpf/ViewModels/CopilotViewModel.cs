@@ -641,7 +641,7 @@ public sealed class CopilotViewModel : ObservableObject
             CommunityOptions.Add(new CommunityOptionViewModel(c.Id, c.DisplayNameZh, c.IconPath));
 
         RefreshCommand = new RelayCommand(Refresh);
-        CopyDiagnosticsCommand = new RelayCommand(CopyDiagnostics, () => SelectedPreset is not null);
+        CopyDiagnosticsCommand = new RelayCommand(CopyDiagnostics);
         NewPresetCommand = new RelayCommand(CreateNewPreset);
         SavePresetCommand = new RelayCommand(SaveCurrentPreset);
         SaveAsPresetCommand = new RelayCommand(SaveAsNewPreset);
@@ -1368,8 +1368,9 @@ public sealed class CopilotViewModel : ObservableObject
 
     private void CopyDiagnostics()
     {
-        if (SelectedPreset is null) return;
-        var text = $"预设：{SelectedPreset.RelativePath}\n来源：{(SelectedPreset.IsUserCustom ? "用户自定义" : "内置")}\n路径：{SelectedPreset.FullPath}\n\n{RawJsonPreview}";
+        var text = SelectedPreset is not null
+            ? $"预设：{SelectedPreset.RelativePath}\n来源：{(SelectedPreset.IsUserCustom ? "用户自定义" : "内置")}\n路径：{SelectedPreset.FullPath}\n\n{RawJsonPreview}"
+            : $"预设：{_currentFileName}（未保存）\n\n{RawJsonPreview}";
         _dialogs.CopyToClipboard(text);
         _dialogs.ShowToast("HAA", "已复制 JSON 到剪贴板", systemNotify: false);
     }

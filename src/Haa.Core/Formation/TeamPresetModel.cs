@@ -370,7 +370,15 @@ public sealed class TeamPresetDocument
                 else if (string.Equals(kv.Key, "SUPPORT", StringComparison.OrdinalIgnoreCase))
                 {
                     seqPos++;
-                    supportPos = Math.Clamp(seqPos, 2, 6);
+                    var explicitPos = 0;
+                    if (obj["position"] is JsonValue posVal)
+                    {
+                        if (posVal.TryGetValue<int>(out var ip)) explicitPos = ip;
+                        else if (int.TryParse(posVal.ToString(), out var pp)) explicitPos = pp;
+                    }
+                    supportPos = explicitPos is >= 2 and <= 6 ? explicitPos : Math.Clamp(seqPos, 2, 6);
+                    if (explicitPos is >= 2 and <= 6)
+                        seqPos = Math.Max(seqPos, explicitPos);
                     supportObj = obj;
                 }
                 else if (int.TryParse(kv.Key, out var numPos) && numPos is >= 2 and <= 6)
@@ -417,7 +425,7 @@ public sealed class TeamPresetDocument
 
             if (slot.IsSupport)
             {
-                teamObj["SUPPORT"] = SerializeSupportSlot(SupportRule);
+                teamObj["SUPPORT"] = SerializeSupportSlot(SupportRule, slot.Position);
                 continue;
             }
 
@@ -471,9 +479,12 @@ public sealed class TeamPresetDocument
         return obj;
     }
 
-    private static JsonObject SerializeSupportSlot(SupportRuleConfig rule)
+    private static JsonObject SerializeSupportSlot(SupportRuleConfig rule, int position = 6)
     {
-        var obj = new JsonObject();
+        var obj = new JsonObject
+        {
+            ["position"] = Math.Clamp(position, 2, 6),
+        };
 
         // Populate legacy-compatible top-level keys from positive rule filters so older tools/summaries still read cleanly
         var charFilter = rule.Filters.FirstOrDefault(f =>

@@ -59,8 +59,22 @@ internal static class FormationTests
 
     private static void TeamPresetLegacyRoundTripAndSupportSwap(string repoRoot)
     {
-        var defaultJson = File.ReadAllText(Path.Combine(repoRoot, "assets", "data", "auto_combat", "default", "default.json"));
-        var doc = TeamPresetDocument.FromJson(defaultJson, "default");
+        const string legacyJson = """
+        {
+          "team": {
+            "LEADER": { "name": "amduscias", "id": 3, "AR": "ar_kyouma_salomon" },
+            "2": { "name": "sanzo", "id": 2 },
+            "3": { "name": "moritaka", "id": 4 },
+            "SUPPORT": { "name": "masakado", "id": 2 },
+            "community": "summoners"
+          },
+          "fight": {
+            "pos": { "1": [1, 2] },
+            "action": { "0": { "char": 1, "action": ["S"] } }
+          }
+        }
+        """;
+        var doc = TeamPresetDocument.FromJson(legacyJson, "default");
 
         Assert.Equal(6, doc.Slots.Count);
         Assert.Equal("amduscias", doc.Slots[0].CharacterKey);
@@ -103,6 +117,22 @@ internal static class FormationTests
         Assert.Equal("expression", reloaded.SupportRule.SortMode);
         Assert.Equal("best_score", reloaded.SupportRule.FallbackMode);
         Assert.NotNull(reloaded.FightNode);
+
+        // Sparse bench slot test: empty slots 2 & 3, SUPPORT at slot 4, character in bench slot 5 ("替补位1")
+        var sparse = TeamPresetDocument.CreateDefault("替补测试");
+        sparse.Slots[0].CharacterKey = "moritaka";
+        sparse.Slots[0].VariantId = 4;
+        sparse.SetSupportPosition(4);
+        sparse.Slots[4].CharacterKey = "horkeukamui";
+        sparse.Slots[4].VariantId = 2;
+
+        var sparseJson = sparse.ToJson();
+        var sparseReloaded = TeamPresetDocument.FromJson(sparseJson);
+        Assert.True(sparseReloaded.Slots[3].IsSupport, "SUPPORT position 4 must be preserved even when slots 2 & 3 are empty");
+        Assert.Equal("", sparseReloaded.Slots[1].CharacterKey);
+        Assert.Equal("", sparseReloaded.Slots[2].CharacterKey);
+        Assert.Equal("horkeukamui", sparseReloaded.Slots[4].CharacterKey);
+        Assert.Equal(2, sparseReloaded.Slots[4].VariantId);
     }
 
     private static void ShareCodecEncodeDecodeRoundTrip()
