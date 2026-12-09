@@ -1,0 +1,63 @@
+{
+    "Flower.GoLU": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Nerima"
+                ]
+            }
+        }
+    },
+    "Flower.GoRU": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Katsushika"
+                ]
+            }
+        }
+    },
+    "Flower.GoRD": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Shinagawa"
+                ]
+            }
+        }
+    },
+    "Flower.Select.ATK": {
+        "action": {
+            "param": {
+                "custom_action_param": {
+                    "name": "Exception Territory/Yurakucho"
+                }
+            }
+        }
+    },
+    "Flower.Select.DEF": {
+        "action": {
+            "param": {
+                "custom_action_param": {
+                    "name": "Entertainment"
+                }
+            }
+        }
+    },
+    "Flower.Go0.1": {
+        "recognition": {
+            "param": {
+                "expected": "Ward"
+            }
+        }
+    },
+    "Flower.Go1": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "Chiyoda"
+                ]
+            }
+        }
+    }
+}

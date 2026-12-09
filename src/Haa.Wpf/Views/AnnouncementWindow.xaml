@@ -1,0 +1,167 @@
+<hc:Window x:Class="Haa.Wpf.Views.AnnouncementWindow"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="公告"
+           Icon="pack://application:,,,/Assets/haa.ico"
+           Width="740"
+           Height="520"
+           MinWidth="600"
+           MinHeight="440"
+           ShowCloseButton="False"
+           ShowMinButton="False"
+           ShowMaxButton="False"
+           WindowStartupLocation="CenterOwner"
+           Background="{DynamicResource HaaSurfaceBrush}"
+           TextElement.FontSize="{StaticResource HaaFontBody}"
+           TextOptions.TextFormattingMode="Display"
+           TextOptions.TextRenderingMode="ClearType"
+           UseLayoutRounding="True"
+           SnapsToDevicePixels="True">
+    <Grid Background="{DynamicResource HaaSurfaceBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="1" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Main Split Body: Left Section Navigation + Right Scrollable Markdown Content -->
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="188" />
+                <ColumnDefinition Width="1" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Sections Rail (clean MAA hover/accent selection + subtle red dot that clears once viewed) -->
+            <ListBox x:Name="SectionListBox"
+                     Grid.Column="0"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     Padding="10,12"
+                     SelectionChanged="OnSectionSelectionChanged"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                        <Setter Property="Cursor" Value="Hand" />
+                        <Setter Property="Margin" Value="0,1" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <Border x:Name="ItemBd"
+                                            Background="Transparent"
+                                            CornerRadius="4"
+                                            Padding="10,8">
+                                        <Grid>
+                                            <Border x:Name="ActiveBar"
+                                                    Width="3"
+                                                    Height="14"
+                                                    CornerRadius="1.5"
+                                                    HorizontalAlignment="Left"
+                                                    VerticalAlignment="Center"
+                                                    Margin="-10,0,0,0"
+                                                    Background="{DynamicResource HaaAccentBrush}"
+                                                    Visibility="Collapsed" />
+                                            <ContentPresenter VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <MultiTrigger>
+                                            <MultiTrigger.Conditions>
+                                                <Condition Property="IsMouseOver" Value="True" />
+                                                <Condition Property="IsSelected" Value="False" />
+                                            </MultiTrigger.Conditions>
+                                            <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
+                                        </MultiTrigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
+                                            <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
+                                            <Setter Property="Foreground" Value="{DynamicResource HaaAccentBrush}" />
+                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Title}"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" />
+                            <Ellipse Width="6"
+                                     Height="6"
+                                     Fill="#E53935"
+                                     Margin="6,0,0,6"
+                                     VerticalAlignment="Center"
+                                     Visibility="{Binding IsNew, Converter={StaticResource BoolToVis}}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <Border Grid.Column="1" Background="{DynamicResource HaaBorderBrush}" />
+
+            <!-- Right Reading Area with Bottom Scroll-Indicator Fade -->
+            <Grid Grid.Column="2">
+                <ScrollViewer x:Name="ContentScrollViewer"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              ScrollChanged="OnContentScrollChanged"
+                              Padding="24,18,24,24">
+                    <StackPanel x:Name="MarkdownHost" />
+                </ScrollViewer>
+
+                <Border x:Name="BottomFadeOverlay"
+                        Height="36"
+                        VerticalAlignment="Bottom"
+                        IsHitTestVisible="False">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#00FFFFFF" Offset="0" />
+                            <GradientStop Color="#CCFFFFFF" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <Border Grid.Row="1" Background="{DynamicResource HaaBorderBrush}" />
+
+        <!-- Bottom Action Bar (strictly requires scrolling to bottom before unlocking checkbox & confirm) -->
+        <Grid Grid.Row="2" Margin="18,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <CheckBox x:Name="DoNotShowCheckBox"
+                          Content="下次公告更新前不再显示"
+                          IsEnabled="False"
+                          VerticalAlignment="Center" />
+                <TextBlock x:Name="ScrollHintText"
+                           Text="请滑动到底部阅读完公告"
+                           FontSize="{StaticResource HaaFontCaption}"
+                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                           VerticalAlignment="Center"
+                           Margin="14,0,0,0" />
+            </StackPanel>
+
+            <Button x:Name="ConfirmButton"
+                    Grid.Column="1"
+                    Content="确认"
+                    IsEnabled="False"
+                    Click="OnConfirmClick"
+                    Style="{StaticResource HaaPrimaryButtonStyle}"
+                    FontSize="{StaticResource HaaFontBody}"
+                    MinWidth="96"
+                    Padding="18,7" />
+        </Grid>
+    </Grid>
+</hc:Window>

@@ -1,0 +1,286 @@
+{
+    "Flower.Select.ATK": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "QuestSelect",
+                "custom_action_param": {
+                    "name": "·有乐町"
+                }
+            }
+        },
+        "next": [
+            "Global.AutoCombat.Entry"
+        ],
+        "on_error": [
+            "Global.Entry"
+        ]
+    },
+    "Flower.Select.DEF": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "QuestSelect",
+                "custom_action_param": {
+                    "name": "演艺家"
+                }
+            }
+        },
+        "next": [
+            "Global.AutoCombat.Entry"
+        ],
+        "on_error": [
+            "Global.Entry"
+        ]
+    },
+    "Flower.GoLU": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "丰岛区"
+                ]
+            }
+        },
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    1030,
+                    533,
+                    60,
+                    51
+                ],
+                "end": [
+                    [
+                        476,
+                        119,
+                        101,
+                        71
+                    ]
+                ],
+                "end_hold": [
+                    500
+                ]
+            }
+        },
+        "next": [
+            "Flower.Go1"
+        ]
+    },
+    "Flower.GoRU": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "葛饰区"
+                ]
+            }
+        },
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    495,
+                    516,
+                    59,
+                    44
+                ],
+                "end": [
+                    [
+                        500,
+                        45,
+                        35,
+                        28
+                    ]
+                ],
+                "end_hold": [
+                    500
+                ]
+            }
+        },
+        "next": [
+            "Flower.Go1"
+        ]
+    },
+    "Flower.GoRD": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    8,
+                    15,
+                    503,
+                    691
+                ],
+                "expected": [
+                    "品川区"
+                ]
+            }
+        },
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    787,
+                    28,
+                    47,
+                    35
+                ],
+                "end": [
+                    [
+                        776,
+                        505,
+                        59,
+                        45
+                    ]
+                ],
+                "end_hold": [
+                    500
+                ]
+            }
+        },
+        "next": [
+            "Flower.Go1"
+        ]
+    },
+    "Flower.GoLD": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "CS"
+                ]
+            }
+        },
+        "action": {
+            "type": "Swipe",
+            "param": {
+                "begin": [
+                    1024,
+                    52,
+                    49,
+                    38
+                ],
+                "end": [
+                    [
+                        541,
+                        443,
+                        58,
+                        45
+                    ]
+                ],
+                "end_hold": [
+                    500
+                ]
+            }
+        },
+        "next": [
+            "Flower.Go1"
+        ]
+    },
+    "Flower.Entry": {
+        "next": [
+            "Flower.Go0",
+            "[JumpBack]Flower.RecoverHome"
+        ],
+        "on_error": [
+            "Flower.Recover"
+        ]
+    },
+    "Flower.Go0.1": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    122,
+                    23,
+                    1038,
+                    515
+                ],
+                "expected": [
+                    "区"
+                ]
+            }
+        },
+        "timeout": 4000,
+        "next": [
+            "Flower.Go1",
+            "Flower.GoLU",
+            "Flower.GoRU",
+            "Flower.GoRD",
+            "Flower.GoLD"
+        ],
+        "on_error": [
+            "Flower.Recover"
+        ]
+    },
+    "Flower.Go1": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "千代田区"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        }
+    },
+    "Flower.Go0": {
+        "recognition": {
+            "type": "FeatureMatch",
+            "param": {
+                "roi": [
+                    562,
+                    547,
+                    716,
+                    170
+                ],
+                "template": [
+                    "homepage/quest_off.png",
+                    "homepage/quest_on.png"
+                ],
+                "order_by": "Score"
+            }
+        },
+        "timeout": 2000,
+        "action": {
+            "type": "Click",
+            "param": {
+                "target": [
+                    1190,
+                    635,
+                    24,
+                    20
+                ]
+            }
+        },
+        "post_wait_freezes": {
+            "time": 400,
+            "rate_limit": 150
+        },
+        "next": [
+            "Flower.Go0.1"
+        ],
+        "on_error": [
+            "Flower.Recover"
+        ]
+    },
+    "Flower.Recover": {
+        "max_hit": 2,
+        "next": [
+            "Flower.Go0.1",
+            "Flower.Go0",
+            "[JumpBack]Flower.RecoverHome"
+        ]
+    },
+    "Flower.RecoverHome": {
+        "max_hit": 2,
+        "next": [
+            "Global.Entry"
+        ]
+    }
+}

@@ -1,0 +1,49 @@
+# Local toolchains and virtual environments
+.tools/
+.venv/
+**/.venv/
+
+# Runtime state, logs, screenshots and generated preview bundles
+/config/
+/data/
+/resource/
+/debug/
+**/debug/
+**/log/
+**/logs/
+*.log
+/MAH-GUI-Preview/
+/MAH-UI/
+/MAH/
+/HAA-WPF/
+/HAA-WPF.Tests/
+/dist/
+/HAA-WPF/artifacts/
+
+# Unused upstream OCR models (>50MB server weights not used by HAA)
+/assets/MaaCommonAssets/OCR/ppocr_v5/zh_cn-server/
+/assets/MaaCommonAssets/OCR/ppocr_v3/en_us/
+/assets/MaaCommonAssets/OCR/ppocr_v3/ko_kr/
+/assets/MaaCommonAssets/OCR/ppocr_v3/zh_cn/
+/assets/MaaCommonAssets/OCR/ppocr_v4/zh_cn/
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+pytest-of-*/
+.coverage
+htmlcov/
+
+# .NET build outputs and IDE state
+.vs/
+.vscode/
+.idea/
+**/bin/
+**/obj/
+*.user
+*.suo
+
+# OS noise
+Thumbs.db
+Desktop.ini

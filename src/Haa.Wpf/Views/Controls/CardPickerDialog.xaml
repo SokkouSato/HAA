@@ -1,0 +1,189 @@
+<Window x:Class="Haa.Wpf.Views.Controls.CardPickerDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="选择卡片"
+        Width="780"
+        Height="560"
+        MinWidth="680"
+        MinHeight="460"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource HaaSurfaceBrush}"
+        TextElement.FontSize="{StaticResource HaaFontBody}"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Search + Rarity Row -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,8">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                <TextBlock Text="稀有度"
+                           FontSize="{StaticResource HaaFontBody}"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                           Margin="0,0,6,0" />
+                <ComboBox x:Name="RarityFilterBox" Width="90" SelectionChanged="OnFilterChanged" />
+            </StackPanel>
+            <Grid>
+                <TextBox x:Name="SearchBox"
+                         Padding="8,5"
+                         TextChanged="OnSearchTextChanged" />
+                <TextBlock x:Name="SearchPlaceholder"
+                           Text="搜索"
+                           FontSize="{StaticResource HaaFontBody}"
+                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                           IsHitTestVisible="False"
+                           VerticalAlignment="Center"
+                           Margin="10,0,0,0" />
+            </Grid>
+        </DockPanel>
+
+        <!-- Category Filter Bar -->
+        <WrapPanel x:Name="CategoryChipPanel" Grid.Row="1" Margin="0,0,0,8" />
+
+        <!-- True Row-Virtualized Visual Card Grid (VirtualizingStackPanel + Recycling + Async Icon Decode) -->
+        <Border Grid.Row="2"
+                Background="{DynamicResource HaaSurfaceBrush}"
+                BorderThickness="0"
+                Padding="2">
+            <ListBox x:Name="CardRowListBox"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ScrollViewer.CanContentScroll="True"
+                     VirtualizingStackPanel.IsVirtualizing="True"
+                     VirtualizingStackPanel.VirtualizationMode="Recycling"
+                     VirtualizingStackPanel.ScrollUnit="Pixel">
+                <ListBox.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <VirtualizingStackPanel IsItemsHost="True" />
+                    </ItemsPanelTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                        <Setter Property="Focusable" Value="False" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Margin" Value="0,0,0,6" />
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="BorderThickness" Value="0" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <ContentPresenter />
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <ItemsControl ItemsSource="{Binding Items}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Rows="1" Columns="6" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border x:Name="TileBorder"
+                                            Height="132"
+                                            Margin="3,0"
+                                            BorderThickness="0"
+                                            CornerRadius="6"
+                                            Padding="6"
+                                            Cursor="Hand"
+                                            MouseLeftButtonDown="OnTileMouseLeftButtonDown">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="Transparent" />
+                                                <Style.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
+                                                    </Trigger>
+                                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="74" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <Border Grid.Row="0"
+                                                    Width="70" Height="70"
+                                                    CornerRadius="5"
+                                                    Background="Transparent"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center"
+                                                    ClipToBounds="True">
+                                                <Image Source="{Binding Icon}"
+                                                       Stretch="UniformToFill"
+                                                       RenderOptions.BitmapScalingMode="Linear" />
+                                            </Border>
+                                            <TextBlock Grid.Row="1"
+                                                       Text="{Binding Title}"
+                                                       FontSize="{StaticResource HaaFontCaption}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                                       HorizontalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Margin="0,4,0,0"
+                                                       ToolTip="{Binding FullTooltip}" />
+                                            <TextBlock Grid.Row="2"
+                                                       Text="{Binding Subtitle}"
+                                                       FontSize="{StaticResource HaaFontCaption}"
+                                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                       HorizontalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Margin="0,1,0,0" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <!-- Bottom Action Bar -->
+        <DockPanel Grid.Row="3" Margin="0,10,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="ClearButton"
+                        Content="清空"
+                        Click="OnClearClick"
+                        Style="{StaticResource HaaSubtleButtonStyle}"
+                        Margin="0,0,8,0" />
+                <Button Content="取消"
+                        IsCancel="True"
+                        Style="{StaticResource HaaSubtleButtonStyle}"
+                        Margin="0,0,8,0" />
+                <Button x:Name="ConfirmButton"
+                        Content="确定"
+                        IsDefault="True"
+                        IsEnabled="False"
+                        Click="OnConfirmClick"
+                        Style="{StaticResource HaaPrimaryButtonStyle}"
+                        FontSize="{StaticResource HaaFontBody}"
+                        Padding="14,5" />
+            </StackPanel>
+            <TextBlock x:Name="CountLabel"
+                       VerticalAlignment="Center"
+                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                       FontSize="{StaticResource HaaFontCaption}" />
+        </DockPanel>
+    </Grid>
+</Window>

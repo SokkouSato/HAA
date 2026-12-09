@@ -1,0 +1,21 @@
+{
+    "ShowSupporterScreen.Completed": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "サポート編成",
+                    "サポ一卜編成"
+                ]
+            }
+        }
+    },
+    "ShowSupporterScreen.GoBack": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "戻る"
+                ]
+            }
+        }
+    }
+}

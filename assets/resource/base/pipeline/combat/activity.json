@@ -1,0 +1,75 @@
+{
+    "Activity.Entry": {
+        "next": [
+            "Activity.Go",
+            "[JumpBack]Activity.RecoverHome"
+        ],
+        "on_error": [
+            "Activity.Recover"
+        ]
+    },
+    "Activity.Go": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    434,
+                    583,
+                    339,
+                    117
+                ],
+                "expected": [
+                    "活动\\s*$"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click",
+            "param": {}
+        },
+        "timeout": 2000,
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                494,
+                3,
+                779,
+                671
+            ]
+        },
+        "next": [
+            "Activity.Select"
+        ],
+        "on_error": [
+            "Activity.Recover"
+        ]
+    },
+    "Activity.Select": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "QuestSelect",
+                "custom_action_param": {}
+            }
+        },
+        "next": [
+            "Global.AutoCombat.Entry"
+        ],
+        "on_error": [
+            "Activity.Recover"
+        ]
+    },
+    "Activity.Recover": {
+        "max_hit": 1,
+        "next": [
+            "Activity.Go",
+            "[JumpBack]Activity.RecoverHome"
+        ]
+    },
+    "Activity.RecoverHome": {
+        "max_hit": 1,
+        "next": [
+            "Global.Entry"
+        ]
+    }
+}

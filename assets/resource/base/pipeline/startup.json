@@ -1,0 +1,85 @@
+{
+  "Startup.Entry": {
+    "action": {
+      "type": "DoNothing"
+    },
+    "next": [
+      "Global.Entry"
+    ]
+  },
+  "Startup.OpenGame": {
+    "action": {
+      "type": "StartApp",
+      "param": {
+        "package": "jp.co.lifewonders.housamo/com.google.firebase.MessagingUnityPlayerActivity"
+      }
+    },
+    "post_delay": 2000,
+    "next": [
+      "[JumpBack]Startup.Update_1",
+      "Startup.OpenGame.Wait",
+      "Global.Entry"
+    ],
+    "on_error": [
+      "Global.Entry"
+    ]
+  },
+  "Startup.Update_1": {
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "expected": "OK"
+      }
+    },
+    "action": {
+      "type": "Click",
+      "param": {}
+    },
+    "timeout": 300000,
+    "on_error": [
+      "Global.Entry"
+    ]
+  },
+  "Startup.OpenGame.Wait": {
+    "recognition": {
+      "type": "TemplateMatch",
+      "param": {
+        "template": [
+          "login.png"
+        ]
+      }
+    },
+    "timeout": 120000,
+    "rate_limit": 1500,
+    "next": [
+      "Startup.OpenGame.Title",
+      "[JumpBack]Startup.Update_1"
+    ],
+    "on_error": [
+      "Global.Entry"
+    ]
+  },
+  "Startup.OpenGame.Title": {
+    "recognition": {
+      "type": "FeatureMatch",
+      "param": {
+        "template": [
+          "titlelogo.png"
+        ],
+        "ratio": 0.4
+      }
+    },
+    "action": {
+      "type": "Click",
+      "param": {}
+    },
+    "post_delay": 1500,
+    "timeout": 300000,
+    "next": [
+      "Global.Entry"
+    ],
+    "on_error": [
+      "Global.Entry"
+    ]
+  }
+}

@@ -1,0 +1,130 @@
+{
+    "ShowSupporterScreen.Entry": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "MissionLogic"
+            }
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                1105,
+                551,
+                175,
+                170
+            ],
+            "threshold": 0.99
+        },
+        "next": [
+            "ShowSupporterScreen.Open"
+        ],
+        "on_error": [
+            "Global.Entry",
+            "Global.HomePage"
+        ]
+    },
+    "ShowSupporterScreen.Open": {
+        "recognition": {
+            "type": "TemplateMatch",
+            "param": {
+                "roi": [
+                    780,
+                    570,
+                    500,
+                    150
+                ],
+                "template": "homepage/team_off.png",
+                "threshold": 0.3
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                1105,
+                551,
+                175,
+                170
+            ],
+            "threshold": 0.99
+        },
+        "next": [
+            "ShowSupporterScreen.Completed"
+        ],
+        "on_error": [
+            "[JumpBack]Global.Entry"
+        ]
+    },
+    "ShowSupporterScreen.Completed": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "expected": [
+                    "支援队伍"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                1105,
+                551,
+                175,
+                170
+            ],
+            "threshold": 0.99
+        },
+        "next": [
+            "ShowSupporterScreen.GoBack"
+        ]
+    },
+    "ShowSupporterScreen.GoBack": {
+        "recognition": {
+            "type": "OCR",
+            "param": {
+                "roi": [
+                    0,
+                    0,
+                    250,
+                    100
+                ],
+                "expected": [
+                    "返回"
+                ]
+            }
+        },
+        "action": {
+            "type": "Click"
+        },
+        "post_wait_freezes": {
+            "time": 1000,
+            "target": [
+                1105,
+                551,
+                175,
+                170
+            ],
+            "threshold": 0.99
+        },
+        "next": [
+            "ShowSupporterScreen.SetRun"
+        ]
+    },
+    "ShowSupporterScreen.SetRun": {
+        "action": {
+            "type": "Custom",
+            "param": {
+                "custom_action": "MissionLogic"
+            }
+        },
+        "next": [
+            "Global.Entry"
+        ]
+    }
+}

@@ -1,0 +1,2600 @@
+{
+  "characters": {
+    "aegipan": {
+      "zh": "埃癸潘",
+      "jp": "アイギパーン",
+      "en": "Aegipan",
+      "aliases": []
+    },
+    "aegir": {
+      "zh": "埃吉尔",
+      "jp": "エーギル",
+      "en": "Aegir",
+      "aliases": [
+        "海神"
+      ]
+    },
+    "agyou": {
+      "zh": "阿形",
+      "jp": "アギョウ",
+      "en": "Agyou",
+      "aliases": [
+        "狛犬"
+      ]
+    },
+    "ahab": {
+      "zh": "亚哈",
+      "jp": "エイハブ",
+      "en": "Ahab",
+      "aliases": [
+        "船长"
+      ]
+    },
+    "ahuramazda": {
+      "zh": "阿胡拉·马兹达",
+      "jp": "アフラマズダ",
+      "en": "Ahura Mazda",
+      "aliases": [
+        "阿胡拉马兹达",
+        "阿胡拉"
+      ]
+    },
+    "aizen": {
+      "zh": "爱染",
+      "jp": "アイゼン",
+      "en": "Aizen",
+      "aliases": [
+        "爱染明王"
+      ]
+    },
+    "akihagongen": {
+      "zh": "秋叶权现",
+      "jp": "アキハゴンゲン",
+      "en": "Akiha Gongen",
+      "aliases": [
+        "秋叶"
+      ]
+    },
+    "alberich": {
+      "zh": "阿尔贝里希",
+      "jp": "アルベリヒ",
+      "en": "Alberich",
+      "aliases": []
+    },
+    "algernon": {
+      "zh": "阿尔吉农",
+      "jp": "アルジャーノン",
+      "en": "Algernon",
+      "aliases": [
+        "阿尔杰农"
+      ]
+    },
+    "alice": {
+      "zh": "爱丽丝",
+      "jp": "アリス",
+      "en": "Alice",
+      "aliases": []
+    },
+    "alp": {
+      "zh": "阿尔普",
+      "jp": "アルプ",
+      "en": "Alp",
+      "aliases": []
+    },
+    "amanojaku": {
+      "zh": "天邪鬼",
+      "jp": "アマノジャク",
+      "en": "Amanojaku",
+      "aliases": []
+    },
+    "amaterasu": {
+      "zh": "天照",
+      "jp": "アマテラス",
+      "en": "Amaterasu",
+      "aliases": [
+        "天照大神"
+      ]
+    },
+    "amatsumara": {
+      "zh": "天津麻罗",
+      "jp": "アマツマラ",
+      "en": "Amatsumara",
+      "aliases": []
+    },
+    "amduscias": {
+      "zh": "安度西亚斯",
+      "jp": "アムドゥシアス",
+      "en": "Amduscias",
+      "aliases": []
+    },
+    "amenouzume": {
+      "zh": "天钿女命",
+      "jp": "アメノウズメ",
+      "en": "Ame-no-Uzume",
+      "aliases": [
+        "天宇受卖命",
+        "钿女"
+      ]
+    },
+    "andvari": {
+      "zh": "安德瓦里",
+      "jp": "アンドヴァリ",
+      "en": "Andvari",
+      "aliases": [
+        "安德瓦利"
+      ]
+    },
+    "angolmois": {
+      "zh": "安哥尔摩亚",
+      "jp": "アンゴルモア",
+      "en": "Angolmois",
+      "aliases": [
+        "安哥尔摩阿"
+      ]
+    },
+    "apollo": {
+      "zh": "阿波罗",
+      "jp": "アポロン",
+      "en": "Apollo",
+      "aliases": []
+    },
+    "aracne": {
+      "zh": "阿拉克涅",
+      "jp": "アラクネ",
+      "en": "Arachne",
+      "aliases": [
+        "蜘蛛女"
+      ]
+    },
+    "arc": {
+      "zh": "阿尔克",
+      "jp": "アルク",
+      "en": "Arc",
+      "aliases": []
+    },
+    "arslan": {
+      "zh": "阿尔斯兰",
+      "jp": "アルスラーン",
+      "en": "Arslan",
+      "aliases": []
+    },
+    "ashigara": {
+      "zh": "足柄",
+      "jp": "アシガラ",
+      "en": "Ashigara",
+      "aliases": [
+        "金太郎"
+      ]
+    },
+    "astaroth": {
+      "zh": "亚斯塔禄",
+      "jp": "アスタロト",
+      "en": "Astaroth",
+      "aliases": [
+        "阿斯塔罗特"
+      ]
+    },
+    "asterios": {
+      "zh": "阿斯忒里俄斯",
+      "jp": "アステリオス",
+      "en": "Asterios",
+      "aliases": [
+        "弥诺陶洛斯",
+        "牛头人"
+      ]
+    },
+    "avarga": {
+      "zh": "阿瓦尔加",
+      "jp": "アヴァルガ",
+      "en": "Avarga",
+      "aliases": []
+    },
+    "azathoth": {
+      "zh": "阿撒托斯",
+      "jp": "アザトース",
+      "en": "Azathoth",
+      "aliases": []
+    },
+    "azathothalphaomega": {
+      "zh": "阿撒托斯(α&Ω)",
+      "jp": "アザトース(α&Ω)",
+      "en": "Azathoth (Alpha & Omega)",
+      "aliases": [
+        "阿撒托斯αΩ",
+        "盲目痴愚之神"
+      ]
+    },
+    "azazel": {
+      "zh": "阿撒兹勒",
+      "jp": "アザゼル",
+      "en": "Azazel",
+      "aliases": []
+    },
+    "babebunyan": {
+      "zh": "贝比·班扬",
+      "jp": "ベイブ・バニヤン",
+      "en": "Babe Bunyan",
+      "aliases": [
+        "贝布班扬",
+        "蓝牛"
+      ]
+    },
+    "bael": {
+      "zh": "巴力",
+      "jp": "バエル",
+      "en": "Bael",
+      "aliases": []
+    },
+    "balor": {
+      "zh": "巴罗尔",
+      "jp": "バロール",
+      "en": "Balor",
+      "aliases": [
+        "魔眼"
+      ]
+    },
+    "baphomet": {
+      "zh": "巴风特",
+      "jp": "バフォメット",
+      "en": "Baphomet",
+      "aliases": []
+    },
+    "barguest": {
+      "zh": "巴盖斯特",
+      "jp": "バーゲスト",
+      "en": "Barguest",
+      "aliases": [
+        "黑犬",
+        "巴格斯特"
+      ]
+    },
+    "barong": {
+      "zh": "巴隆",
+      "jp": "バロン",
+      "en": "Barong",
+      "aliases": []
+    },
+    "bassareus": {
+      "zh": "巴萨琉斯",
+      "jp": "バッサレウス",
+      "en": "Bassareus",
+      "aliases": []
+    },
+    "bathym": {
+      "zh": "巴钦",
+      "jp": "バティム",
+      "en": "Bathym",
+      "aliases": [
+        "巴蒂姆"
+      ]
+    },
+    "behemoth": {
+      "zh": "贝希摩斯",
+      "jp": "ベヒモス",
+      "en": "Behemoth",
+      "aliases": [
+        "巨兽"
+      ]
+    },
+    "belphegor": {
+      "zh": "贝尔芬格",
+      "jp": "ベルフェゴール",
+      "en": "Belphegor",
+      "aliases": []
+    },
+    "benten": {
+      "zh": "弁天",
+      "jp": "ベンテン",
+      "en": "Benten",
+      "aliases": [
+        "辩才天"
+      ]
+    },
+    "beowulf": {
+      "zh": "贝奥武夫",
+      "jp": "ベオウルフ",
+      "en": "Beowulf",
+      "aliases": []
+    },
+    "bertro": {
+      "zh": "贝尔特罗",
+      "jp": "ベルトロ",
+      "en": "Bertro",
+      "aliases": []
+    },
+    "bigfoot": {
+      "zh": "大脚怪",
+      "jp": "ビッグフット",
+      "en": "Bigfoot",
+      "aliases": []
+    },
+    "bohemio": {
+      "zh": "博赫米奥",
+      "jp": "ボヘミオ",
+      "en": "Bohemio",
+      "aliases": [
+        "波西米奥"
+      ]
+    },
+    "boogeyman": {
+      "zh": "布吉曼",
+      "jp": "ブギーマン",
+      "en": "Boogeyman",
+      "aliases": [
+        "梦魇",
+        "夜魔"
+      ]
+    },
+    "breke": {
+      "zh": "布雷克",
+      "jp": "ブレイク",
+      "en": "Breke",
+      "aliases": []
+    },
+    "caitsith": {
+      "zh": "凯特西",
+      "jp": "ケット・シー",
+      "en": "Cait Sith",
+      "aliases": [
+        "猫妖精"
+      ]
+    },
+    "carbuncle": {
+      "zh": "卡邦克鲁",
+      "jp": "カーバンクル",
+      "en": "Carbuncle",
+      "aliases": [
+        "红宝石兽"
+      ]
+    },
+    "castro": {
+      "zh": "卡斯特罗",
+      "jp": "カストロ",
+      "en": "Castro",
+      "aliases": []
+    },
+    "catoblepas": {
+      "zh": "卡托布莱帕斯",
+      "jp": "カトブレパス",
+      "en": "Catoblepas",
+      "aliases": []
+    },
+    "chernobog": {
+      "zh": "切尔诺伯格",
+      "jp": "チェルノボーグ",
+      "en": "Chernobog",
+      "aliases": [
+        "黑神"
+      ]
+    },
+    "cheshirecat": {
+      "zh": "柴郡猫",
+      "jp": "チェシャ猫",
+      "en": "Cheshire Cat",
+      "aliases": []
+    },
+    "chouji": {
+      "zh": "丁次",
+      "jp": "チョウジ",
+      "en": "Chouji",
+      "aliases": []
+    },
+    "christine": {
+      "zh": "克莉丝汀",
+      "jp": "クリスティーヌ",
+      "en": "Christine",
+      "aliases": [
+        "克里斯汀"
+      ]
+    },
+    "cinderella": {
+      "zh": "灰姑娘",
+      "jp": "シンデレラ",
+      "en": "Cinderella",
+      "aliases": [
+        "辛德瑞拉"
+      ]
+    },
+    "cipactli": {
+      "zh": "西帕克特利",
+      "jp": "シパクトリ",
+      "en": "Cipactli",
+      "aliases": [
+        "希帕克特里"
+      ]
+    },
+    "claude": {
+      "zh": "克劳德",
+      "jp": "クロード",
+      "en": "Claude",
+      "aliases": [
+        "皇帝"
+      ]
+    },
+    "claus": {
+      "zh": "克劳斯",
+      "jp": "クラウス",
+      "en": "Claus",
+      "aliases": [
+        "圣诞老人"
+      ]
+    },
+    "cthugha": {
+      "zh": "克图格亚",
+      "jp": "クトゥグア",
+      "en": "Cthugha",
+      "aliases": [
+        "火球"
+      ]
+    },
+    "cuchulainn": {
+      "zh": "库·丘林",
+      "jp": "クー・フーリン",
+      "en": "Cu Chulainn",
+      "aliases": [
+        "库丘林",
+        "大狗"
+      ]
+    },
+    "curren": {
+      "zh": "卡伦",
+      "jp": "カレン",
+      "en": "Curren",
+      "aliases": []
+    },
+    "cusith": {
+      "zh": "库西",
+      "jp": "クー・シー",
+      "en": "Cu Sith",
+      "aliases": [
+        "犬妖精"
+      ]
+    },
+    "dagon": {
+      "zh": "达贡",
+      "jp": "ダゴン",
+      "en": "Dagon",
+      "aliases": [
+        "大衮"
+      ]
+    },
+    "daikoku": {
+      "zh": "大黑天",
+      "jp": "ダイコク",
+      "en": "Daikoku",
+      "aliases": [
+        "大黑"
+      ]
+    },
+    "ded": {
+      "zh": "严寒老人",
+      "jp": "ジェド",
+      "en": "Ded Moroz",
+      "aliases": [
+        "杰德",
+        "戴德"
+      ]
+    },
+    "demiurge": {
+      "zh": "德谬哥",
+      "jp": "デミウルゴス",
+      "en": "Demiurge",
+      "aliases": [
+        "造物主"
+      ]
+    },
+    "duo": {
+      "zh": "迪欧",
+      "jp": "デュオ",
+      "en": "Duo",
+      "aliases": []
+    },
+    "durga": {
+      "zh": "难近母",
+      "jp": "ドゥルガー",
+      "en": "Durga",
+      "aliases": [
+        "杜尔迦"
+      ]
+    },
+    "ebisu": {
+      "zh": "惠比寿",
+      "jp": "エビス",
+      "en": "Ebisu",
+      "aliases": []
+    },
+    "echo": {
+      "zh": "艾可",
+      "jp": "エコー",
+      "en": "Echo",
+      "aliases": [
+        "回声"
+      ]
+    },
+    "eita": {
+      "zh": "穴守荣太",
+      "jp": "穴守エイタ",
+      "en": "Eita",
+      "aliases": [
+        "荣太",
+        "英太"
+      ]
+    },
+    "eldersalomonis": {
+      "zh": "长老·沙罗门尼斯666",
+      "jp": "エルダー・サロモニス",
+      "en": "Elder Salomonis",
+      "aliases": [
+        "长老所罗门",
+        "老沙罗门"
+      ]
+    },
+    "ellie": {
+      "zh": "艾莉",
+      "jp": "エリー",
+      "en": "Ellie",
+      "aliases": [
+        "艾丽"
+      ]
+    },
+    "enigma": {
+      "zh": "伊尼格玛",
+      "jp": "エニグマ",
+      "en": "Enigma",
+      "aliases": [
+        "恩尼格玛",
+        "谜"
+      ]
+    },
+    "enigmaaureole": {
+      "zh": "伊尼格玛·光环",
+      "jp": "エニグマ・オーレオール",
+      "en": "Enigma Aureole",
+      "aliases": [
+        "恩尼格玛光环"
+      ]
+    },
+    "fafnir": {
+      "zh": "法夫纳",
+      "jp": "ファフニール",
+      "en": "Fafnir",
+      "aliases": [
+        "法夫尼尔"
+      ]
+    },
+    "fenrir": {
+      "zh": "芬里尔",
+      "jp": "フェンリル",
+      "en": "Fenrir",
+      "aliases": []
+    },
+    "furufumi": {
+      "zh": "占部古文",
+      "jp": "占部フルフミ",
+      "en": "Furufumi",
+      "aliases": [
+        "古文"
+      ]
+    },
+    "fuxi": {
+      "zh": "伏羲",
+      "jp": "フッキ",
+      "en": "Fuxi",
+      "aliases": []
+    },
+    "gabriel": {
+      "zh": "加百列",
+      "jp": "ガブリエル",
+      "en": "Gabriel",
+      "aliases": []
+    },
+    "gandharva": {
+      "zh": "乾闼婆",
+      "jp": "ガンダルヴァ",
+      "en": "Gandharva",
+      "aliases": []
+    },
+    "gargoyle": {
+      "zh": "石像鬼",
+      "jp": "ガーゴイル",
+      "en": "Gargoyle",
+      "aliases": []
+    },
+    "garmr": {
+      "zh": "加姆",
+      "jp": "ガルム",
+      "en": "Garmr",
+      "aliases": [
+        "冥界犬"
+      ]
+    },
+    "girimekra": {
+      "zh": "基里梅克拉",
+      "jp": "ギリメカラ",
+      "en": "Girimekra",
+      "aliases": [
+        "吉力麦卡拉"
+      ]
+    },
+    "glashtyn": {
+      "zh": "格拉斯汀",
+      "jp": "グラシュティン",
+      "en": "Glashtyn",
+      "aliases": [
+        "水马"
+      ]
+    },
+    "goemon": {
+      "zh": "五右卫门",
+      "jp": "ゴエモン",
+      "en": "Goemon",
+      "aliases": [
+        "石川五右卫门"
+      ]
+    },
+    "gordon": {
+      "zh": "戈登",
+      "jp": "ゴードン",
+      "en": "Gordon",
+      "aliases": []
+    },
+    "gorozaemon": {
+      "zh": "五郎左卫门",
+      "jp": "ゴロウザエモン",
+      "en": "Gorozaemon",
+      "aliases": []
+    },
+    "gouryou": {
+      "zh": "刚鬣",
+      "jp": "ゴウリョウ",
+      "en": "Ganglie",
+      "aliases": [
+        "猪刚鬣",
+        "八戒"
+      ]
+    },
+    "graduatefamily": {
+      "zh": "毕业家族",
+      "jp": "グラデュエート・ファミリア",
+      "en": "Graduate Family",
+      "aliases": [
+        "毕业纪念"
+      ]
+    },
+    "gugalanna": {
+      "zh": "古伽兰那",
+      "jp": "グガランナ",
+      "en": "Gugalanna",
+      "aliases": [
+        "天之公牛"
+      ]
+    },
+    "gullinbursti": {
+      "zh": "古林博斯帝",
+      "jp": "グリンブルスティ",
+      "en": "Gullinbursti",
+      "aliases": [
+        "金毛猪"
+      ]
+    },
+    "gunzou": {
+      "zh": "魂群军藏",
+      "jp": "魂群グンゾウ",
+      "en": "Gunzou",
+      "aliases": [
+        "群藏",
+        "军藏"
+      ]
+    },
+    "gurangatch": {
+      "zh": "古兰加奇",
+      "jp": "グランガッチ",
+      "en": "Gurangatch",
+      "aliases": []
+    },
+    "gyoubu": {
+      "zh": "刑部",
+      "jp": "ギョウブ",
+      "en": "Gyoubu",
+      "aliases": [
+        "刑部狸"
+      ]
+    },
+    "gyuumaou": {
+      "zh": "牛魔王",
+      "jp": "ギュウマオウ",
+      "en": "Gyumao",
+      "aliases": []
+    },
+    "hakumen": {
+      "zh": "白面",
+      "jp": "ハクメン",
+      "en": "Hakumen",
+      "aliases": [
+        "白面金毛九尾狐",
+        "九尾"
+      ]
+    },
+    "hanuman": {
+      "zh": "哈奴曼",
+      "jp": "ハヌマン",
+      "en": "Hanuman",
+      "aliases": []
+    },
+    "harlot": {
+      "zh": "巴比伦大淫妇",
+      "jp": "ハーロット",
+      "en": "Harlot",
+      "aliases": [
+        "哈洛特",
+        "巴比伦"
+      ]
+    },
+    "hastur": {
+      "zh": "哈斯塔",
+      "jp": "ハスター",
+      "en": "Hastur",
+      "aliases": [
+        "黄衣之王"
+      ]
+    },
+    "heilongyiquan": {
+      "zh": "黑龙义犬",
+      "jp": "黒龍義犬",
+      "en": "Hei Long Yi Quan",
+      "aliases": [
+        "黑龙一贯",
+        "十八王公"
+      ]
+    },
+    "hekate": {
+      "zh": "赫卡忒",
+      "jp": "ヘカテー",
+      "en": "Hecate",
+      "aliases": []
+    },
+    "hel": {
+      "zh": "赫尔",
+      "jp": "ヘル",
+      "en": "Hel",
+      "aliases": []
+    },
+    "hephaestus": {
+      "zh": "赫菲斯托斯",
+      "jp": "ヘパイストス",
+      "en": "Hephaestus",
+      "aliases": [
+        "火神"
+      ]
+    },
+    "heracles": {
+      "zh": "赫拉克勒斯",
+      "jp": "ヘラクレス",
+      "en": "Heracles",
+      "aliases": [
+        "海格力斯"
+      ]
+    },
+    "hermes": {
+      "zh": "赫尔墨斯",
+      "jp": "ヘルメス",
+      "en": "Hermes",
+      "aliases": []
+    },
+    "himavat": {
+      "zh": "喜马瓦特",
+      "jp": "ヒマヴァット",
+      "en": "Himavat",
+      "aliases": [
+        "喜马拉雅"
+      ]
+    },
+    "hippolytus": {
+      "zh": "希波吕托斯",
+      "jp": "ヒッポリュトス",
+      "en": "Hippolytus",
+      "aliases": []
+    },
+    "hombretigre": {
+      "zh": "虎人",
+      "jp": "オンブレティグレ",
+      "en": "Hombre Tigre",
+      "aliases": [
+        "猛虎"
+      ]
+    },
+    "hoover": {
+      "zh": "胡佛",
+      "jp": "フーバー",
+      "en": "Hoover",
+      "aliases": []
+    },
+    "horkeukamui": {
+      "zh": "狼神神威",
+      "jp": "ホロウケウカムイ",
+      "en": "Horkeukamui",
+      "aliases": [
+        "狼神",
+        "霍克",
+        "霍克卡姆伊"
+      ]
+    },
+    "horus": {
+      "zh": "荷鲁斯",
+      "jp": "ホルス",
+      "en": "Horus",
+      "aliases": []
+    },
+    "hotei": {
+      "zh": "布袋",
+      "jp": "ホテイ",
+      "en": "Hotei",
+      "aliases": [
+        "布袋和尚"
+      ]
+    },
+    "hougen": {
+      "zh": "法玄",
+      "jp": "ホウゲン",
+      "en": "Hougen",
+      "aliases": [
+        "法眼"
+      ]
+    },
+    "huxian": {
+      "zh": "狐仙",
+      "jp": "フーシェン",
+      "en": "Huxian",
+      "aliases": [
+        "心月狐"
+      ]
+    },
+    "ibaraki": {
+      "zh": "茨木",
+      "jp": "イバラキ",
+      "en": "Ibaraki",
+      "aliases": [
+        "茨木童子"
+      ]
+    },
+    "ifrit": {
+      "zh": "伊夫利特",
+      "jp": "イフリート",
+      "en": "Ifrit",
+      "aliases": [
+        "火精灵"
+      ]
+    },
+    "ikutoshi": {
+      "zh": "巨树郁利",
+      "jp": "巨樹イクトシ",
+      "en": "Ikutoshi",
+      "aliases": [
+        "郁利",
+        "育敏"
+      ]
+    },
+    "inaba": {
+      "zh": "因幡",
+      "jp": "イナバ",
+      "en": "Inaba",
+      "aliases": [
+        "因幡白兔"
+      ]
+    },
+    "inari": {
+      "zh": "稻荷",
+      "jp": "イナリ",
+      "en": "Inari",
+      "aliases": [
+        "稻荷神"
+      ]
+    },
+    "isaac": {
+      "zh": "艾萨克",
+      "jp": "アイザック",
+      "en": "Isaac",
+      "aliases": [
+        "伊萨克"
+      ]
+    },
+    "israfil": {
+      "zh": "伊斯拉斐尔",
+      "jp": "イスラフィール",
+      "en": "Israfil",
+      "aliases": [
+        "伊兹拉斐尔"
+      ]
+    },
+    "itzamna": {
+      "zh": "伊察姆纳",
+      "jp": "イツァムナー",
+      "en": "Itzamna",
+      "aliases": [
+        "伊扎姆纳"
+      ]
+    },
+    "ixbalanque": {
+      "zh": "伊修巴兰奎",
+      "jp": "イシュバランケー",
+      "en": "Ixbalanque",
+      "aliases": [
+        "希巴兰克"
+      ]
+    },
+    "jackfrost": {
+      "zh": "杰克霜精",
+      "jp": "ジャックフロスト",
+      "en": "Jack Frost",
+      "aliases": [
+        "雪人杰克"
+      ]
+    },
+    "jacob": {
+      "zh": "雅各布",
+      "jp": "ヤコブ",
+      "en": "Jacob",
+      "aliases": [
+        "雅克夫"
+      ]
+    },
+    "jagannath": {
+      "zh": "札格纳特",
+      "jp": "ジャガンナート",
+      "en": "Jagannath",
+      "aliases": [
+        "加格纳特"
+      ]
+    },
+    "jambavat": {
+      "zh": "加姆巴瓦特",
+      "jp": "ジャーンバヴァット",
+      "en": "Jambavat",
+      "aliases": [
+        "熊王"
+      ]
+    },
+    "jerseydevil": {
+      "zh": "泽西恶魔",
+      "jp": "ジャージーデビル",
+      "en": "Jersey Devil",
+      "aliases": []
+    },
+    "jinn": {
+      "zh": "仁",
+      "jp": "ジン",
+      "en": "Jinn",
+      "aliases": [
+        "镇",
+        "神灯精灵"
+      ]
+    },
+    "jiraiya": {
+      "zh": "自来也",
+      "jp": "ジライヤ",
+      "en": "Jiraiya",
+      "aliases": []
+    },
+    "jormungandr": {
+      "zh": "耶梦加得",
+      "jp": "ヨルムンガンド",
+      "en": "Jormungandr",
+      "aliases": [
+        "尘世巨蟒"
+      ]
+    },
+    "joul": {
+      "zh": "尤尔",
+      "jp": "ヨウル",
+      "en": "Yule",
+      "aliases": [
+        "圣诞老人"
+      ]
+    },
+    "juugo": {
+      "zh": "栉稻田十五",
+      "jp": "櫛稲田ジュウゴ",
+      "en": "Juugo",
+      "aliases": [
+        "十五",
+        "重吾"
+      ]
+    },
+    "kagutsuchi": {
+      "zh": "迦具土",
+      "jp": "カグツチ",
+      "en": "Kagutsuchi",
+      "aliases": []
+    },
+    "kalki": {
+      "zh": "迦尔基",
+      "jp": "カルキ",
+      "en": "Kalki",
+      "aliases": []
+    },
+    "kengo": {
+      "zh": "高伏健吾",
+      "jp": "高伏ケンゴ",
+      "en": "Kengo",
+      "aliases": [
+        "健吾"
+      ]
+    },
+    "kenta": {
+      "zh": "犬冢健太",
+      "jp": "犬塚ケンタ",
+      "en": "Kenta",
+      "aliases": [
+        "健太"
+      ]
+    },
+    "kijimuna": {
+      "zh": "奇吉姆纳",
+      "jp": "キジムナー",
+      "en": "Kijimuna",
+      "aliases": [
+        "木精灵"
+      ]
+    },
+    "kimunkamui": {
+      "zh": "山神神威",
+      "jp": "キムンカムイ",
+      "en": "Kimun Kamui",
+      "aliases": [
+        "熊神",
+        "熊神神威",
+        "基姆恩卡姆伊"
+      ]
+    },
+    "kirito": {
+      "zh": "切人",
+      "jp": "キリト",
+      "en": "Kirito",
+      "aliases": [
+        "桐人"
+      ]
+    },
+    "kokopelli": {
+      "zh": "科科佩利",
+      "jp": "ココペリ",
+      "en": "Kokopelli",
+      "aliases": []
+    },
+    "korpokkur": {
+      "zh": "克鲁波克鲁",
+      "jp": "コロポックル",
+      "en": "Korpokkur",
+      "aliases": [
+        "蜂斗叶小人"
+      ]
+    },
+    "koshchei": {
+      "zh": "科西切",
+      "jp": "コシチェイ",
+      "en": "Koshchei",
+      "aliases": [
+        "不死魔王"
+      ]
+    },
+    "kotarou": {
+      "zh": "风魔小太郎",
+      "jp": "風魔コタロウ",
+      "en": "Kotarou",
+      "aliases": [
+        "小太郎"
+      ]
+    },
+    "krampus": {
+      "zh": "坎卜斯",
+      "jp": "クランプス",
+      "en": "Krampus",
+      "aliases": [
+        "圣诞恶魔"
+      ]
+    },
+    "kresnik": {
+      "zh": "克雷斯尼克",
+      "jp": "クレスニク",
+      "en": "Kresnik",
+      "aliases": []
+    },
+    "ksitigarbha": {
+      "zh": "地藏菩萨",
+      "jp": "クシティガルバ",
+      "en": "Ksitigarbha",
+      "aliases": [
+        "地藏"
+      ]
+    },
+    "kumanogongen": {
+      "zh": "熊野权现",
+      "jp": "クマノゴンゲン",
+      "en": "Kumano Gongen",
+      "aliases": [
+        "熊野"
+      ]
+    },
+    "kuniyoshi": {
+      "zh": "歌川国芳",
+      "jp": "クニヨシ",
+      "en": "Kuniyoshi",
+      "aliases": [
+        "国芳"
+      ]
+    },
+    "kurogane": {
+      "zh": "黑铁",
+      "jp": "クロガネ",
+      "en": "Kurogane",
+      "aliases": [
+        "铁"
+      ]
+    },
+    "kyouma": {
+      "zh": "物部匡真",
+      "jp": "物部キョウマ",
+      "en": "Kyouma",
+      "aliases": [
+        "匡真",
+        "物部老师"
+      ]
+    },
+    "kyouma1999": {
+      "zh": "物部匡真(1999)",
+      "jp": "物部キョウマ(1999)",
+      "en": "Kyouma 1999",
+      "aliases": [
+        "匡真1999"
+      ]
+    },
+    "kyuuma": {
+      "zh": "中津木休马",
+      "jp": "中津木キュウマ",
+      "en": "Kyuuma",
+      "aliases": [
+        "休马",
+        "久真"
+      ]
+    },
+    "leanansidhe": {
+      "zh": "凉南希",
+      "jp": "リャナンシー",
+      "en": "Leanan Sidhe",
+      "aliases": [
+        "莲南希",
+        "仙女",
+        "诗仙"
+      ]
+    },
+    "leib": {
+      "zh": "雷布",
+      "jp": "レイヴ",
+      "en": "Leib",
+      "aliases": []
+    },
+    "licho": {
+      "zh": "利乔",
+      "jp": "リチョウ",
+      "en": "Licho",
+      "aliases": [
+        "里乔"
+      ]
+    },
+    "licht": {
+      "zh": "里希特",
+      "jp": "リヒト",
+      "en": "Licht",
+      "aliases": [
+        "利希特"
+      ]
+    },
+    "loki": {
+      "zh": "洛基",
+      "jp": "ロキ",
+      "en": "Loki",
+      "aliases": []
+    },
+    "lucifuge": {
+      "zh": "路基弗凯",
+      "jp": "ルキフゲ",
+      "en": "Lucifuge",
+      "aliases": [
+        "路西弗格"
+      ]
+    },
+    "macroich": {
+      "zh": "马克罗伊",
+      "jp": "マクロイヒ",
+      "en": "MacRoich",
+      "aliases": [
+        "弗格斯"
+      ]
+    },
+    "magan": {
+      "zh": "马甘",
+      "jp": "マガン",
+      "en": "Macan",
+      "aliases": [
+        "玛甘",
+        "虎神"
+      ]
+    },
+    "makara": {
+      "zh": "摩羯",
+      "jp": "マカラ",
+      "en": "Makara",
+      "aliases": [
+        "摩伽罗"
+      ]
+    },
+    "managarmr": {
+      "zh": "玛纳加尔姆",
+      "jp": "マーナガルム",
+      "en": "Managarmr",
+      "aliases": [
+        "逐月狼"
+      ]
+    },
+    "maneki": {
+      "zh": "招财猫",
+      "jp": "マネキ",
+      "en": "Maneki",
+      "aliases": []
+    },
+    "manticore": {
+      "zh": "蝎狮",
+      "jp": "マンティコア",
+      "en": "Manticore",
+      "aliases": [
+        "曼提柯尔"
+      ]
+    },
+    "marchosias": {
+      "zh": "马可西亚斯",
+      "jp": "マルコシアス",
+      "en": "Marchosias",
+      "aliases": [
+        "狼叔"
+      ]
+    },
+    "marduk": {
+      "zh": "马尔杜克",
+      "jp": "マルドゥク",
+      "en": "Marduk",
+      "aliases": []
+    },
+    "maria": {
+      "zh": "玛丽亚",
+      "jp": "マリア",
+      "en": "Maria",
+      "aliases": [
+        "圣母"
+      ]
+    },
+    "masakado": {
+      "zh": "平将门",
+      "jp": "マサカド",
+      "en": "Masakado",
+      "aliases": [
+        "将门"
+      ]
+    },
+    "masanori": {
+      "zh": "犬村大角政则",
+      "jp": "犬村大角マサノリ",
+      "en": "Masanori",
+      "aliases": [
+        "政则",
+        "礼仪"
+      ]
+    },
+    "masashi": {
+      "zh": "犬阪毛野政志",
+      "jp": "犬阪毛野マサシ",
+      "en": "Masashi",
+      "aliases": [
+        "政志",
+        "智"
+      ]
+    },
+    "melusine": {
+      "zh": "梅露辛",
+      "jp": "メリュジーヌ",
+      "en": "Melusine",
+      "aliases": []
+    },
+    "mephistopheles": {
+      "zh": "梅菲斯特",
+      "jp": "メフィストフェレス",
+      "en": "Mephistopheles",
+      "aliases": [
+        "梅菲斯托"
+      ]
+    },
+    "michael": {
+      "zh": "米迦勒",
+      "jp": "ミカエル",
+      "en": "Michael",
+      "aliases": []
+    },
+    "mineaki": {
+      "zh": "有马峰明",
+      "jp": "ミネアキ",
+      "en": "Mineaki",
+      "aliases": [
+        "峰明"
+      ]
+    },
+    "monaciello": {
+      "zh": "莫纳切洛",
+      "jp": "モナチェッロ",
+      "en": "Monaciello",
+      "aliases": [
+        "小修士"
+      ]
+    },
+    "moritaka": {
+      "zh": "戌孝",
+      "jp": "犬塚モリタカ",
+      "en": "Moritaka",
+      "aliases": [
+        "犬冢戌孝"
+      ]
+    },
+    "motosumi": {
+      "zh": "远野元澄",
+      "jp": "遠野モトスミ",
+      "en": "Motosumi",
+      "aliases": [
+        "元澄"
+      ]
+    },
+    "musashi": {
+      "zh": "宫本武藏",
+      "jp": "ムサシ",
+      "en": "Musashi",
+      "aliases": [
+        "武藏"
+      ]
+    },
+    "mynoghra": {
+      "zh": "弥诺格拉",
+      "jp": "ミノグラ",
+      "en": "Mynoghra",
+      "aliases": [
+        "迈诺格拉"
+      ]
+    },
+    "nekros": {
+      "zh": "尼克罗斯",
+      "jp": "ネクロス",
+      "en": "Nekros",
+      "aliases": [
+        "死灵"
+      ]
+    },
+    "nezha": {
+      "zh": "哪吒",
+      "jp": "ナタ",
+      "en": "Nezha",
+      "aliases": []
+    },
+    "nisroch": {
+      "zh": "尼斯洛克",
+      "jp": "ニスロク",
+      "en": "Nisroch",
+      "aliases": []
+    },
+    "nobuharu": {
+      "zh": "武田信春",
+      "jp": "武田ノブハル",
+      "en": "Nobuharu",
+      "aliases": [
+        "信春"
+      ]
+    },
+    "nobumichi": {
+      "zh": "犬饲现八信道",
+      "jp": "犬飼現八ノブミチ",
+      "en": "Nobumichi",
+      "aliases": [
+        "信道"
+      ]
+    },
+    "nodens": {
+      "zh": "诺登斯",
+      "jp": "ノーデンス",
+      "en": "Nodens",
+      "aliases": [
+        "大渊之主"
+      ]
+    },
+    "nomad": {
+      "zh": "诺玛德",
+      "jp": "ノマド",
+      "en": "Nomad",
+      "aliases": [
+        "流浪猫"
+      ]
+    },
+    "nyarlathotep": {
+      "zh": "奈亚拉托提普",
+      "jp": "ニャルラトテップ",
+      "en": "Nyarlathotep",
+      "aliases": [
+        "奈亚子",
+        "奈亚"
+      ]
+    },
+    "obatala": {
+      "zh": "奥巴塔拉",
+      "jp": "オバタラ",
+      "en": "Obatala",
+      "aliases": []
+    },
+    "oguchimagami": {
+      "zh": "大口真神",
+      "jp": "オグチマガミ",
+      "en": "Oguchi Magami",
+      "aliases": [
+        "大口真"
+      ]
+    },
+    "oniwaka": {
+      "zh": "鬼若",
+      "jp": "オニワカ",
+      "en": "Oniwaka",
+      "aliases": [
+        "弁庆"
+      ]
+    },
+    "onyankopon": {
+      "zh": "奥尼扬科蓬",
+      "jp": "オニャンコポン",
+      "en": "Onyankopon",
+      "aliases": []
+    },
+    "ophion": {
+      "zh": "俄菲翁",
+      "jp": "オピオーン",
+      "en": "Ophion",
+      "aliases": [
+        "光龙",
+        "骚龙"
+      ]
+    },
+    "orgus": {
+      "zh": "奥尔古斯",
+      "jp": "オルグス",
+      "en": "Orgus",
+      "aliases": [
+        "欧格斯"
+      ]
+    },
+    "oscar": {
+      "zh": "奥斯卡",
+      "jp": "オスカー",
+      "en": "Oscar",
+      "aliases": []
+    },
+    "ose": {
+      "zh": "欧赛",
+      "jp": "オセ",
+      "en": "Ose",
+      "aliases": []
+    },
+    "otohime": {
+      "zh": "乙姬",
+      "jp": "オトヒメ",
+      "en": "Otohime",
+      "aliases": [
+        "龙宫公主"
+      ]
+    },
+    "otter": {
+      "zh": "奥特",
+      "jp": "オッター",
+      "en": "Otter",
+      "aliases": [
+        "水獭"
+      ]
+    },
+    "oz": {
+      "zh": "奥兹",
+      "jp": "オズ",
+      "en": "Oz",
+      "aliases": [
+        "奥兹魔法师"
+      ]
+    },
+    "pazuzu": {
+      "zh": "帕祖祖",
+      "jp": "パズズ",
+      "en": "Pazuzu",
+      "aliases": []
+    },
+    "perun": {
+      "zh": "佩伦",
+      "jp": "ペルーン",
+      "en": "Perun",
+      "aliases": [
+        "雷神佩伦"
+      ]
+    },
+    "player": {
+      "zh": "主角",
+      "jp": "主人公",
+      "en": "Player",
+      "aliases": [
+        "玩家",
+        "主人公"
+      ]
+    },
+    "pollux": {
+      "zh": "波尔克斯",
+      "jp": "ポルックス",
+      "en": "Pollux",
+      "aliases": [
+        "北河三"
+      ]
+    },
+    "prometheus": {
+      "zh": "普罗米修斯",
+      "jp": "プロメテウス",
+      "en": "Prometheus",
+      "aliases": []
+    },
+    "qinglong": {
+      "zh": "青龙",
+      "jp": "セイリュウ",
+      "en": "Qinglong",
+      "aliases": []
+    },
+    "quantum": {
+      "zh": "量子",
+      "jp": "クォンタム",
+      "en": "Quantum",
+      "aliases": []
+    },
+    "qursha": {
+      "zh": "库尔沙",
+      "jp": "クルシャ",
+      "en": "Q'ursha",
+      "aliases": []
+    },
+    "ravenarthur": {
+      "zh": "列文亚瑟",
+      "jp": "レイヴン・アーサー",
+      "en": "Raven Arthur",
+      "aliases": [
+        "渡鸦亚瑟",
+        "亚瑟"
+      ]
+    },
+    "redhood": {
+      "zh": "小红帽",
+      "jp": "赤ずきん",
+      "en": "Red Riding Hood",
+      "aliases": []
+    },
+    "reprobus": {
+      "zh": "雷普罗布斯",
+      "jp": "レプロブス",
+      "en": "Reprobus",
+      "aliases": [
+        "圣克里斯托弗"
+      ]
+    },
+    "riku": {
+      "zh": "R-19",
+      "jp": "R-19",
+      "en": "R-19",
+      "aliases": [
+        "里库"
+      ]
+    },
+    "robinson": {
+      "zh": "鲁宾逊",
+      "jp": "ロビンソン",
+      "en": "Robinson",
+      "aliases": []
+    },
+    "ryouta": {
+      "zh": "良太",
+      "jp": "薬師寺リョウタ",
+      "en": "Ryouta",
+      "aliases": [
+        "药师寺良太"
+      ]
+    },
+    "sanatkumara": {
+      "zh": "萨纳特·库马拉",
+      "jp": "サナート・クマラ",
+      "en": "Sanat Kumara",
+      "aliases": [
+        "萨纳特",
+        "库马拉"
+      ]
+    },
+    "sandayu": {
+      "zh": "三太夫",
+      "jp": "サンダユウ",
+      "en": "Sandayu",
+      "aliases": [
+        "百地三太夫"
+      ]
+    },
+    "sanddragon": {
+      "zh": "沙龙",
+      "jp": "サンドラゴン",
+      "en": "Sand Dragon",
+      "aliases": [
+        "砂龙"
+      ]
+    },
+    "sanzo": {
+      "zh": "三藏",
+      "jp": "サンゾウ",
+      "en": "Sanzo",
+      "aliases": [
+        "玄奘",
+        "三藏法师"
+      ]
+    },
+    "sarutahiko": {
+      "zh": "猿田彦",
+      "jp": "サルタヒコ",
+      "en": "Sarutahiko",
+      "aliases": []
+    },
+    "saturnus": {
+      "zh": "萨图尔努斯",
+      "jp": "サトゥルヌス",
+      "en": "Saturnus",
+      "aliases": [
+        "农神"
+      ]
+    },
+    "seth": {
+      "zh": "赛特",
+      "jp": "セト",
+      "en": "Seth",
+      "aliases": [
+        "塞特"
+      ]
+    },
+    "shamash": {
+      "zh": "沙玛什",
+      "jp": "シャマシュ",
+      "en": "Shamash",
+      "aliases": []
+    },
+    "shennong": {
+      "zh": "神农",
+      "jp": "シンノウ",
+      "en": "Shennong",
+      "aliases": []
+    },
+    "shino": {
+      "zh": "志乃",
+      "jp": "ヤツフサシノ",
+      "en": "Shino",
+      "aliases": [
+        "犬冢信乃",
+        "八房信乃",
+        "信乃"
+      ]
+    },
+    "shinya": {
+      "zh": "天王寺真夜",
+      "jp": "天王寺シンヤ",
+      "en": "Shinya",
+      "aliases": [
+        "真夜",
+        "新也"
+      ]
+    },
+    "shirou": {
+      "zh": "志郎",
+      "jp": "本居シロウ",
+      "en": "Shirou",
+      "aliases": [
+        "本居志郎"
+      ]
+    },
+    "shisa": {
+      "zh": "风狮爷",
+      "jp": "シーサー",
+      "en": "Shisa",
+      "aliases": [
+        "石狮子"
+      ]
+    },
+    "shiva": {
+      "zh": "湿婆",
+      "jp": "シヴァ",
+      "en": "Shiva",
+      "aliases": []
+    },
+    "shuten": {
+      "zh": "酒吞童子",
+      "jp": "シュテン",
+      "en": "Shuten",
+      "aliases": [
+        "酒吞"
+      ]
+    },
+    "shuuichi": {
+      "zh": "修一",
+      "jp": "シュウイチ",
+      "en": "Shuuichi",
+      "aliases": [
+        "秀一"
+      ]
+    },
+    "simurgh": {
+      "zh": "西摩格",
+      "jp": "シームルグ",
+      "en": "Simurgh",
+      "aliases": []
+    },
+    "sitri": {
+      "zh": "西迪",
+      "jp": "シトリー",
+      "en": "Sitri",
+      "aliases": [
+        "西特里"
+      ]
+    },
+    "snegurochka": {
+      "zh": "雪姑娘",
+      "jp": "スネグーラチカ",
+      "en": "Snegurochka",
+      "aliases": [
+        "斯涅古拉奇卡"
+      ]
+    },
+    "snow": {
+      "zh": "雪狮",
+      "jp": "スノウ",
+      "en": "Snow",
+      "aliases": [
+        "雪狮子",
+        "斯诺"
+      ]
+    },
+    "sol": {
+      "zh": "索尔",
+      "jp": "ソル",
+      "en": "Sol",
+      "aliases": [
+        "太阳神索尔"
+      ]
+    },
+    "sphinx": {
+      "zh": "斯芬克斯",
+      "jp": "スフィンクス",
+      "en": "Sphinx",
+      "aliases": []
+    },
+    "surtr": {
+      "zh": "史尔特",
+      "jp": "スルト",
+      "en": "Surtr",
+      "aliases": [
+        "史尔特尔",
+        "苏尔特尔"
+      ]
+    },
+    "suzuka": {
+      "zh": "铃鹿",
+      "jp": "スズカ",
+      "en": "Suzuka",
+      "aliases": [
+        "铃鹿御前"
+      ]
+    },
+    "tadatomo": {
+      "zh": "犬山道节忠与",
+      "jp": "犬山道節タダトモ",
+      "en": "Tadatomo",
+      "aliases": [
+        "忠与",
+        "忠友"
+      ]
+    },
+    "tadikarao": {
+      "zh": "手力男",
+      "jp": "タヂカラオ",
+      "en": "Tajikarao",
+      "aliases": [
+        "天手力男神"
+      ]
+    },
+    "taishakuten": {
+      "zh": "帝释天",
+      "jp": "タイシャクテン",
+      "en": "Taishakuten",
+      "aliases": [
+        "因陀罗"
+      ]
+    },
+    "takemaru": {
+      "zh": "岳丸",
+      "jp": "タケマル",
+      "en": "Takemaru",
+      "aliases": [
+        "大岳丸"
+      ]
+    },
+    "takeminakata": {
+      "zh": "建御名方",
+      "jp": "タケミナカタ",
+      "en": "Takeminakata",
+      "aliases": []
+    },
+    "tanetomo": {
+      "zh": "犬江亲兵卫胤智",
+      "jp": "犬江親兵衛タネトモ",
+      "en": "Tanetomo",
+      "aliases": [
+        "胤智",
+        "胤友"
+      ]
+    },
+    "tangaroa": {
+      "zh": "坦加罗亚",
+      "jp": "タンガロア",
+      "en": "Tangaroa",
+      "aliases": []
+    },
+    "tangaroainfinity": {
+      "zh": "坦加罗亚(∞)",
+      "jp": "タンガロア(∞)",
+      "en": "Tangaroa (Infinity)",
+      "aliases": [
+        "坦加罗亚无限",
+        "无限坦加罗亚"
+      ]
+    },
+    "tanngrisnir": {
+      "zh": "坦格里斯尼尔",
+      "jp": "タングリスニル",
+      "en": "Tanngrisnir",
+      "aliases": [
+        "磨齿羊"
+      ]
+    },
+    "taromaiti": {
+      "zh": "塔罗迈蒂",
+      "jp": "タローマティ",
+      "en": "Taromaiti",
+      "aliases": []
+    },
+    "tasaburo": {
+      "zh": "太三郎",
+      "jp": "タサブロウ",
+      "en": "Tasaburo",
+      "aliases": [
+        "太三郎狸"
+      ]
+    },
+    "taurus": {
+      "zh": "公牛假面",
+      "jp": "タウルス・マスク",
+      "en": "Taurus Mask",
+      "aliases": [
+        "金牛假面",
+        "公牛面具"
+      ]
+    },
+    "teda": {
+      "zh": "提达",
+      "jp": "ティダ",
+      "en": "Teda",
+      "aliases": [
+        "太阳少年王"
+      ]
+    },
+    "temujin": {
+      "zh": "铁木真",
+      "jp": "テムジン",
+      "en": "Temujin",
+      "aliases": [
+        "成吉思汗"
+      ]
+    },
+    "tetsugyuu": {
+      "zh": "铁牛",
+      "jp": "テツギュウ",
+      "en": "Tetsuox",
+      "aliases": [
+        "李逵"
+      ]
+    },
+    "tetsuya": {
+      "zh": "哲也",
+      "jp": "テツヤ",
+      "en": "Tetsuya",
+      "aliases": [
+        "哲哉"
+      ]
+    },
+    "tezcatlipoca": {
+      "zh": "特斯卡特利波卡",
+      "jp": "テスカトリポカ",
+      "en": "Tezcatlipoca",
+      "aliases": [
+        "烟雾镜"
+      ]
+    },
+    "thehero": {
+      "zh": "英雄",
+      "jp": "ザ・ヒーロー",
+      "en": "The Hero",
+      "aliases": [
+        "未来英雄"
+      ]
+    },
+    "thesmokygod": {
+      "zh": "烟神",
+      "jp": "ザ・スモーキーゴッド",
+      "en": "The Smoky God",
+      "aliases": [
+        "烟雾之神"
+      ]
+    },
+    "thunderbird": {
+      "zh": "雷鸟",
+      "jp": "サンダーバード",
+      "en": "Thunderbird",
+      "aliases": []
+    },
+    "tianzun": {
+      "zh": "天尊",
+      "jp": "テンソン",
+      "en": "Tianzun",
+      "aliases": []
+    },
+    "tindalos": {
+      "zh": "廷达罗斯",
+      "jp": "ティンダロス",
+      "en": "Tindalos",
+      "aliases": [
+        "廷达罗斯猎犬"
+      ]
+    },
+    "tomte": {
+      "zh": "汤姆特",
+      "jp": "トムテ",
+      "en": "Tomte",
+      "aliases": [
+        "尼森"
+      ]
+    },
+    "touji": {
+      "zh": "冬治",
+      "jp": "崎守トウジ",
+      "en": "Touji",
+      "aliases": [
+        "崎守冬治",
+        "东治",
+        "佐仓东治"
+      ]
+    },
+    "triton": {
+      "zh": "特里同",
+      "jp": "トリトン",
+      "en": "Triton",
+      "aliases": [
+        "特里顿",
+        "海神老师"
+      ]
+    },
+    "tsukuyomi": {
+      "zh": "月读",
+      "jp": "ツクヨミ",
+      "en": "Tsukuyomi",
+      "aliases": [
+        "月读命"
+      ]
+    },
+    "tuaring": {
+      "zh": "图灵",
+      "jp": "テュアリング",
+      "en": "Tuaring",
+      "aliases": [
+        "艾伦·图灵"
+      ]
+    },
+    "tuatgua": {
+      "zh": "撒托古亚",
+      "jp": "ツァトグァ",
+      "en": "Tsathoggua",
+      "aliases": [
+        "萨托古亚"
+      ]
+    },
+    "tuershen": {
+      "zh": "兔儿神",
+      "jp": "トゥーアルシェン",
+      "en": "Tu'er Shen",
+      "aliases": []
+    },
+    "tvastar": {
+      "zh": "陀湿多",
+      "jp": "トヴァシュトリ",
+      "en": "Tvastar",
+      "aliases": []
+    },
+    "typhon": {
+      "zh": "堤丰",
+      "jp": "テュポン",
+      "en": "Typhon",
+      "aliases": []
+    },
+    "ulaanbaatar": {
+      "zh": "乌兰巴托",
+      "jp": "ウランバートル",
+      "en": "Ulaanbaatar",
+      "aliases": []
+    },
+    "vainamoinen": {
+      "zh": "维纳莫宁",
+      "jp": "ヴァイナモイネン",
+      "en": "Vainamoinen",
+      "aliases": []
+    },
+    "vaisravana": {
+      "zh": "毗沙门天",
+      "jp": "ヴァイシュラヴァナ",
+      "en": "Vaisravana",
+      "aliases": [
+        "多闻天"
+      ]
+    },
+    "vapula": {
+      "zh": "瓦普拉",
+      "jp": "ヴァプラ",
+      "en": "Vapula",
+      "aliases": [
+        "瓦布拉"
+      ]
+    },
+    "volkh": {
+      "zh": "沃尔夫",
+      "jp": "ヴォルフ",
+      "en": "Volkh",
+      "aliases": [
+        "人狼公"
+      ]
+    },
+    "volos": {
+      "zh": "沃洛斯",
+      "jp": "ヴォロス",
+      "en": "Volos",
+      "aliases": []
+    },
+    "wakantanka": {
+      "zh": "瓦坎坦卡",
+      "jp": "ワカン・タンカ",
+      "en": "Wakan Tanka",
+      "aliases": [
+        "大灵"
+      ]
+    },
+    "wakantankainfinity": {
+      "zh": "瓦坎坦卡(∞)",
+      "jp": "ワカン・タンカ(∞)",
+      "en": "Wakan Tanka (Infinity)",
+      "aliases": [
+        "瓦坎坦卡无限",
+        "无限瓦坎坦卡"
+      ]
+    },
+    "williewildcat": {
+      "zh": "野猫威利",
+      "jp": "ウィリー・ワイルドキャット",
+      "en": "Willie Wildcat",
+      "aliases": [
+        "威利"
+      ]
+    },
+    "xiwangmu": {
+      "zh": "西王母",
+      "jp": "セイオウボ",
+      "en": "Xiwangmu",
+      "aliases": []
+    },
+    "xolotl": {
+      "zh": "索洛特尔",
+      "jp": "ショロトル",
+      "en": "Xolotl",
+      "aliases": []
+    },
+    "yamasachihiko": {
+      "zh": "山幸彦",
+      "jp": "ヤマサチヒコ",
+      "en": "Yamasachihiko",
+      "aliases": [
+        "火远理命"
+      ]
+    },
+    "yasuyori": {
+      "zh": "犬田小文吾悌顺",
+      "jp": "犬田小文吾ヤスヨリ",
+      "en": "Yasuyori",
+      "aliases": [
+        "悌顺",
+        "康依"
+      ]
+    },
+    "ygolonac": {
+      "zh": "伊戈隆纳克",
+      "jp": "イゴロナク",
+      "en": "Y'golonac",
+      "aliases": []
+    },
+    "yig": {
+      "zh": "伊格",
+      "jp": "イグ",
+      "en": "Yig",
+      "aliases": [
+        "蛇父"
+      ]
+    },
+    "yoritomo": {
+      "zh": "源赖朝",
+      "jp": "ヨリトモ",
+      "en": "Yoritomo",
+      "aliases": [
+        "赖朝"
+      ]
+    },
+    "yoshito": {
+      "zh": "犬川庄助义任",
+      "jp": "犬川荘助ヨシトウ",
+      "en": "Yoshito",
+      "aliases": [
+        "义任"
+      ]
+    },
+    "yuma": {
+      "zh": "悠马",
+      "jp": "ユウマ",
+      "en": "Yuma",
+      "aliases": [
+        "由马"
+      ]
+    },
+    "yurugu": {
+      "zh": "尤鲁古",
+      "jp": "ユルグ",
+      "en": "Yurugu",
+      "aliases": []
+    },
+    "zabaniya": {
+      "zh": "萨巴利亚",
+      "jp": "ザバニーヤ",
+      "en": "Zabaniya",
+      "aliases": [
+        "狱卒"
+      ]
+    },
+    "zaou": {
+      "zh": "藏王权现",
+      "jp": "ザオウ",
+      "en": "Zaou",
+      "aliases": [
+        "藏王"
+      ]
+    },
+    "zhurong": {
+      "zh": "祝融",
+      "jp": "シュクユウ",
+      "en": "Zhurong",
+      "aliases": []
+    },
+    "ziz": {
+      "zh": "席兹",
+      "jp": "ジズ",
+      "en": "Ziz",
+      "aliases": []
+    },
+    "agent": {
+      "zh": "特工(杂兵)",
+      "jp": "エージェント",
+      "en": "Agent",
+      "aliases": [
+        "特工小兵"
+      ]
+    },
+    "alchemist": {
+      "zh": "炼金术士",
+      "jp": "アルケミスト",
+      "en": "Alchemist",
+      "aliases": []
+    },
+    "angel": {
+      "zh": "天使",
+      "jp": "エンジェル",
+      "en": "Angel",
+      "aliases": []
+    },
+    "camouflager": {
+      "zh": "伪装者",
+      "jp": "カモフラージャー",
+      "en": "Camouflager",
+      "aliases": [
+        "迷彩兵"
+      ]
+    },
+    "ciramantep": {
+      "zh": "棕熊兽人",
+      "jp": "チラマンテㇷ゚",
+      "en": "Ciramantep",
+      "aliases": [
+        "山熊"
+      ]
+    },
+    "dronepilot": {
+      "zh": "无人机操作员",
+      "jp": "ドローンパイロット",
+      "en": "Drone Operator",
+      "aliases": [
+        "无人机驾驶员"
+      ]
+    },
+    "einherjar": {
+      "zh": "英灵战士",
+      "jp": "エインヘリャル",
+      "en": "Einherjar",
+      "aliases": [
+        "英灵"
+      ]
+    },
+    "fighter": {
+      "zh": "格斗家",
+      "jp": "ファイター",
+      "en": "Fighter",
+      "aliases": [
+        "斗士"
+      ]
+    },
+    "genin": {
+      "zh": "下忍",
+      "jp": "ゲニン",
+      "en": "Genin",
+      "aliases": [
+        "忍者"
+      ]
+    },
+    "giant": {
+      "zh": "巨人",
+      "jp": "ジャイアント",
+      "en": "Giant",
+      "aliases": []
+    },
+    "goblin": {
+      "zh": "哥布林",
+      "jp": "ゴブリン",
+      "en": "Goblin",
+      "aliases": []
+    },
+    "governer": {
+      "zh": "总督",
+      "jp": "ガバナー",
+      "en": "Governor",
+      "aliases": [
+        "执政官"
+      ]
+    },
+    "imp": {
+      "zh": "小恶魔",
+      "jp": "インプ",
+      "en": "Imp",
+      "aliases": []
+    },
+    "jiangshi": {
+      "zh": "僵尸",
+      "jp": "キョンシー",
+      "en": "Jiangshi",
+      "aliases": []
+    },
+    "kurohuku": {
+      "zh": "黑衣人",
+      "jp": "黒服",
+      "en": "Kurohuku",
+      "aliases": [
+        "黑服"
+      ]
+    },
+    "lantern": {
+      "zh": "灯笼鬼",
+      "jp": "ランタン",
+      "en": "Lantern",
+      "aliases": [
+        "提灯"
+      ]
+    },
+    "livestreamer": {
+      "zh": "网络主播",
+      "jp": "ライバー",
+      "en": "Livestreamer",
+      "aliases": [
+        "主播"
+      ]
+    },
+    "mage": {
+      "zh": "法师",
+      "jp": "メイジ",
+      "en": "Mage",
+      "aliases": [
+        "魔导师"
+      ]
+    },
+    "maid": {
+      "zh": "女仆",
+      "jp": "メイド",
+      "en": "Maid",
+      "aliases": []
+    },
+    "mermaid": {
+      "zh": "美人鱼",
+      "jp": "マーメイド",
+      "en": "Mermaid",
+      "aliases": [
+        "人鱼"
+      ]
+    },
+    "merman": {
+      "zh": "人鱼(男)",
+      "jp": "マーマン",
+      "en": "Merman",
+      "aliases": [
+        "男鱼人"
+      ]
+    },
+    "missing": {
+      "zh": "失踪者",
+      "jp": "ミッシング",
+      "en": "Missing",
+      "aliases": [
+        "缺失体"
+      ]
+    },
+    "newgen": {
+      "zh": "新世代",
+      "jp": "ニュージェネ",
+      "en": "Newgen",
+      "aliases": [
+        "New Gen"
+      ]
+    },
+    "nightgaunt": {
+      "zh": "夜魇",
+      "jp": "ナイトゴーント",
+      "en": "Nightgaunt",
+      "aliases": []
+    },
+    "ouroboros": {
+      "zh": "衔尾蛇",
+      "jp": "ウロボロス",
+      "en": "Ouroboros",
+      "aliases": []
+    },
+    "pirate": {
+      "zh": "海盗",
+      "jp": "パイレーツ",
+      "en": "Pirate",
+      "aliases": [
+        "海贼"
+      ]
+    },
+    "ranger": {
+      "zh": "游侠",
+      "jp": "レンジャー",
+      "en": "Ranger",
+      "aliases": [
+        "巡林客"
+      ]
+    },
+    "senri": {
+      "zh": "仙狸",
+      "jp": "センリ",
+      "en": "Senri",
+      "aliases": []
+    },
+    "slime": {
+      "zh": "史莱姆",
+      "jp": "スライム",
+      "en": "Slime",
+      "aliases": []
+    },
+    "starman": {
+      "zh": "星际陆战队员",
+      "jp": "スターマン",
+      "en": "Starman",
+      "aliases": [
+        "宇宙海兵"
+      ]
+    },
+    "tenjin": {
+      "zh": "天人",
+      "jp": "テンジン",
+      "en": "Tenjin",
+      "aliases": [
+        "天神"
+      ]
+    },
+    "tribe": {
+      "zh": "部落民",
+      "jp": "トライブ",
+      "en": "Tribe",
+      "aliases": [
+        "部族战士"
+      ]
+    },
+    "trickster": {
+      "zh": "欺诈师",
+      "jp": "トリックスター",
+      "en": "Trickster",
+      "aliases": []
+    },
+    "trooper": {
+      "zh": "突击兵",
+      "jp": "トルーパー",
+      "en": "Trooper",
+      "aliases": [
+        "士兵"
+      ]
+    },
+    "valkyrie": {
+      "zh": "女武神",
+      "jp": "ヴァルキリー",
+      "en": "Valkyrie",
+      "aliases": [
+        "瓦尔基里"
+      ]
+    },
+    "werewolf": {
+      "zh": "狼人",
+      "jp": "ワーウルフ",
+      "en": "Werewolf",
+      "aliases": []
+    },
+    "wondertoy": {
+      "zh": "奇妙玩具",
+      "jp": "ワンダートイ",
+      "en": "Wonder Toy",
+      "aliases": [
+        "玩具兵"
+      ]
+    },
+    "wraith": {
+      "zh": "怨灵",
+      "jp": "レイス",
+      "en": "Wraith",
+      "aliases": [
+        "幽灵"
+      ]
+    },
+    "wrestler": {
+      "zh": "摔跤手",
+      "jp": "レスラー",
+      "en": "Wrestler",
+      "aliases": [
+        "格斗摔跤手"
+      ]
+    },
+    "wyvern": {
+      "zh": "双足飞龙",
+      "jp": "ワイバーン",
+      "en": "Wyvern",
+      "aliases": [
+        "飞龙"
+      ]
+    },
+    "yaksha": {
+      "zh": "夜叉",
+      "jp": "ヤシャ",
+      "en": "Yaksha",
+      "aliases": []
+    },
+    "yatagarasu": {
+      "zh": "八咫乌",
+      "jp": "ヤタガラス",
+      "en": "Yatagarasu",
+      "aliases": []
+    }
+  },
+  "communities": {
+    "agents": {
+      "zh": "特工",
+      "en": "Agents"
+    },
+    "beasttamers": {
+      "zh": "驯兽师",
+      "en": "Beast Tamers"
+    },
+    "berserkers": {
+      "zh": "狂战士",
+      "en": "Berserkers"
+    },
+    "crafters": {
+      "zh": "工匠",
+      "en": "Crafters"
+    },
+    "creators": {
+      "zh": "创造者",
+      "en": "Creators"
+    },
+    "entertainers": {
+      "zh": "艺人",
+      "en": "Entertainers"
+    },
+    "exters": {
+      "zh": "异乡人",
+      "en": "Exters"
+    },
+    "gamemasters": {
+      "zh": "游戏管理员",
+      "en": "Game Masters"
+    },
+    "genociders": {
+      "zh": "灭绝者",
+      "en": "Genociders"
+    },
+    "gurus": {
+      "zh": "导师",
+      "en": "Gurus"
+    },
+    "invaders": {
+      "zh": "侵略者",
+      "en": "Invaders"
+    },
+    "missionaries": {
+      "zh": "传教士",
+      "en": "Missionaries"
+    },
+    "outlaws": {
+      "zh": "法外之徒",
+      "en": "Outlaws"
+    },
+    "rulemakers": {
+      "zh": "规则制定者",
+      "en": "Rule Makers"
+    },
+    "summoners": {
+      "zh": "召唤师",
+      "en": "Summoners"
+    },
+    "thewisemen": {
+      "zh": "贤者",
+      "en": "The Wisemen"
+    },
+    "tycoons": {
+      "zh": "大亨",
+      "en": "Tycoons"
+    },
+    "wanderers": {
+      "zh": "流浪者",
+      "en": "Wanderers"
+    },
+    "warmongers": {
+      "zh": "好战者",
+      "en": "Warmongers"
+    }
+  },
+  "ar_effects": {
+    "ar": "AR代币",
+    "point": "战友点数",
+    "flower": "突破之花",
+    "community_change": "公会新加入认印",
+    "seed": "强化种子",
+    "community_update": "公会同盟证",
+    "coin": "金币",
+    "character_exp": "角色经验",
+    "user_exp": "玩家经验"
+  }
+}
