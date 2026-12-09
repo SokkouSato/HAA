@@ -384,6 +384,13 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
                                         SelectedTask?.Model.Entry is "Dungeon.Entry" or "Combat.Entry";
     public bool IsPostActionPanelVisible => MiddleMode == MiddlePanelMode.PostAction;
 
+    private OptionFieldViewModel? _combatTeamField;
+    public OptionFieldViewModel? CombatTeamField
+    {
+        get => _combatTeamField;
+        private set => SetProperty(ref _combatTeamField, value);
+    }
+
     public bool HasAdvancedOptions
     {
         get => _hasAdvancedOptions;
@@ -702,6 +709,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         SelectedTask = null;
         IsPostActionSelected = true;
         ActiveOptionFields.Clear();
+        CombatTeamField = null;
         MiddleMode = MiddlePanelMode.PostAction;
     }
 
@@ -729,6 +737,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         if (SelectedTask is null || SelectedTask.IsStartupTask)
         {
             ActiveOptionFields.Clear();
+            CombatTeamField = null;
             HasAdvancedOptions = false;
             return;
         }
@@ -737,11 +746,37 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         if (specTask is null)
         {
             ActiveOptionFields.Clear();
+            CombatTeamField = null;
             HasAdvancedOptions = false;
             return;
         }
 
         var isCombatOrDungeon = SelectedTask.Model.Entry is "Dungeon.Entry" or "Combat.Entry";
+        if (isCombatOrDungeon && _interfaceDoc.Options.TryGetValue("select_team", out var teamSpec))
+        {
+            if (fullReset || CombatTeamField is null || !string.Equals(CombatTeamField.OptionName, "select_team", StringComparison.Ordinal))
+            {
+                if (!SelectedTask.Model.Options.TryGetValue("select_team", out var teamVal))
+                {
+                    teamVal = new OptionValue();
+                    SelectedTask.Model.Options["select_team"] = teamVal;
+                }
+                CombatTeamField = new OptionFieldViewModel(
+                    teamSpec,
+                    teamVal,
+                    indentLevel: 0,
+                    isAdvanced: false,
+                    Path.Combine(_appRoot, "data", "state.json"),
+                    onValueChanged: () => _configStore.ScheduleSave(),
+                    onStructureChanged: ScheduleOptionReconcile,
+                    presetChoices: _presetFileNames);
+            }
+        }
+        else
+        {
+            CombatTeamField = null;
+        }
+
         var desired = new List<(string OptName, int Indent, bool IsAdvanced)>();
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var statePath = Path.Combine(_appRoot, "data", "state.json");
@@ -753,6 +788,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
                 return;
 
             if (isCombatOrDungeon && SupersededCombatOptionNames.Contains(optName))
+                return;
+            if (isCombatOrDungeon && string.Equals(optName, "select_team", StringComparison.Ordinal))
                 return;
 
             var isAdv = parentAdvanced || AdvancedOptionNames.Contains(optName);

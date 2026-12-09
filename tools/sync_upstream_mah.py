@@ -145,6 +145,7 @@ LANG_ALIASES: dict[str, str] = {
 STRIP_ON_ERROR_NODES: tuple[str, ...] = (
     "Global.AutoCombat.Entry",
     "Global.AutoCombat.SelectSupport",
+    "Global.AutoCombat.TeamSelect",
     "Global.AutoCombat.Formation",
     "Global.AutoCombat.PreDrink",
 )

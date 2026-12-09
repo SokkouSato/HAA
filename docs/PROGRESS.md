@@ -134,5 +134,8 @@
   - 更新设置新增 `正式版 (Stable)` / `公测版 (Beta)` / `金丝雀版 (Canary)` 三通道选择与 `?` `HelpBadge` 版本差异说明；`UpdateService` 实现通道分级 SemVer 比较（`canary < alpha < beta < rc < stable`）与多预发布版本择优。
 - **苦咖喱授权戌孝同人头像图标与版权声明**（`assets/icon.png`、`src/Haa.Wpf/Assets/haa.png`、`haa.ico`、`.gitignore`、`LICENSE`、`README.md`、`tools/haa_build.py`）：
   - 采用画师 [苦咖喱 (@bitteracurry)](https://x.com/bitteracurry) 授权截取的戌孝圆角正方形头像生成应用图标（`.gitignore` 排除 27 MB 原图不随仓库分发），并在 `LICENSE`、`README.md` 与 `THIRD_PARTY_NOTICES.md` 明确标注图标不适用 GPL-3.0 协议，严禁二次修改、拆分、再授权或商用。
-- **验证门禁**：
+- **「选择队伍」与战斗配置顺序及 `TeamSelect` 实机识别修复**（`TaskQueueView.xaml`、`TaskQueueViewModel.cs`、`team_select.py`、`select_support.py`、`formation.py`、`global_combat.json`、`interface.json`）：
+  - 将体力作战与地城作战面板的「选择队伍」移至最顶部（位于「战斗配队方案」与「自动战斗」之前），实机顺序统一为：**借助战 → 选择队伍（`TeamSelect`）→ 按配队方案上人（未选方案时自动选取默认最优助战并沿用所选队伍）**。
+  - 修复 `TeamSelect` 点击「选择队伍」后未等待弹窗即识别导致把角色卡属性（`40/4` / `625` / `59`）误判为队伍编号的问题：改用弹窗就绪探测、`Team\s*\d+` 严格匹配、`UtilsSwipe` 显式坐标自适应上下滑动，并移除 `Global.AutoCombat.TeamSelect` 掩盖报错的 `on_error`。
+- **验证门禁（`v2.1.0` / 资源 `v1.0.3`）**：
   - `Haa.Core.Tests`：**36/36 passed**；`Haa.Wpf.Tests`：**19/19 passed**；`tests/agent` 专项与回归全绿；`tests/tools`：**18/18 passed**；`tools/sync_upstream_mah.py --check-current`：**PASS**。

@@ -506,20 +506,58 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 2B: Combat Preset Picker + Schema-Driven Indented Option Form -->
+                        <!-- 2B: Select Team (Top) -> Combat Preset Picker -> Auto Combat -> Schema Options -->
                         <StackPanel Visibility="{Binding IsTaskOptionsPanelVisible, Converter={StaticResource BoolToVis}}">
                             <Border Visibility="{Binding IsCombatTaskSelected, Converter={StaticResource BoolToVis}}"
                                     Background="Transparent"
                                     BorderThickness="0"
                                     Padding="0,0,0,10">
                                 <StackPanel>
+                                    <!-- Top Priority: Select Team before Combat Preset -->
+                                    <StackPanel DataContext="{Binding CombatTeamField}"
+                                                Visibility="{Binding DataContext.CombatTeamField, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource NullToCollapsedVis}}"
+                                                Margin="0,0,0,10">
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                            <TextBlock Text="{Binding Label}"
+                                                       FontSize="{StaticResource HaaFontBody}"
+                                                       FontWeight="Medium"
+                                                       Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                                       VerticalAlignment="Center" />
+                                            <controls:HelpBadge HelpText="实机顺序：借助战 → 切换至此处指定的队伍（留空则沿用当前队伍）→ 再按下方「战斗配队方案」重编队伍。" />
+                                        </StackPanel>
+                                        <ItemsControl ItemsSource="{Binding InputItems}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="{x:Type vm:OptionInputItemViewModel}">
+                                                    <StackPanel Margin="0,0,0,2">
+                                                        <StackPanel Orientation="Horizontal"
+                                                                    Margin="0,0,0,3"
+                                                                    Visibility="{Binding ShowLabel, Converter={StaticResource BoolToVis}}">
+                                                            <TextBlock Text="{Binding Label}"
+                                                                       FontSize="{StaticResource HaaFontBody}"
+                                                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                       VerticalAlignment="Center" />
+                                                            <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                        </StackPanel>
+                                                        <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
+                                                                 Padding="6,4" />
+                                                        <TextBlock Text="{Binding ValidationError}"
+                                                                   Visibility="{Binding HasValidationError, Converter={StaticResource BoolToVis}}"
+                                                                   FontSize="{StaticResource HaaFontCaption}"
+                                                                   Foreground="{DynamicResource HaaLogErrorBrush}"
+                                                                   Margin="0,2,0,0" />
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                         <TextBlock Text="战斗配队方案"
                                                    FontSize="{StaticResource HaaFontBody}"
                                                    FontWeight="Medium"
                                                    Foreground="{DynamicResource HaaTextPrimaryBrush}"
                                                    VerticalAlignment="Center" />
-                                        <controls:HelpBadge HelpText="选用在顶部「战斗配队」页面保存的方案（含编队、助战规则与可选的 Python 自动战斗脚本）；选择「不使用」则沿用当前队伍。" />
+                                        <controls:HelpBadge HelpText="选用在顶部「战斗配队」页面保存的方案（会在选择队伍后重编角色、助战与 AR）；选择「不使用」则直接沿用上方所选队伍。" />
                                     </StackPanel>
                                     <ComboBox ItemsSource="{Binding CombatPresetChoices}"
                                               SelectedValue="{Binding SelectedCombatPresetFile, Mode=TwoWay}"

@@ -474,9 +474,6 @@
         },
         "next": [
             "Global.AutoCombat.Formation"
-        ],
-        "on_error": [
-            "Global.GoBackToHomePage"
         ]
     },
     "Global.AutoCombat.Formation": {

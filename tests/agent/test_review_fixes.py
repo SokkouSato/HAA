@@ -129,12 +129,13 @@ class BattleFailureTests(unittest.TestCase):
 
 class CommunityResultTests(unittest.TestCase):
     def setUp(self):
-        helper = load_agent_module("agent/utils/action_helpers.py")
+        self.shared = state()
+        helper = load_agent_module("agent/utils/action_helpers.py", info_share=self.shared)
         self.helper = helper.act_mgr
-        module = load_agent_module("agent/custom/action/formation.py", act_mgr=self.helper,
+        self.module = load_agent_module("agent/custom/action/formation.py", info_share=self.shared, act_mgr=self.helper,
                                    proj_path=NS(AUTO_COMBAT_DIR="unused", CHAR_FILE="unused",
                                                 CHAR_LOWSTAR_FILE="unused", AR_FILE="unused", UI_FILE="unused"))
-        self.action = module.Formation()
+        self.action = self.module.Formation()
         self.action._get_community_template_path = Mock(return_value="guild.png")
         self.ctx = context()
 
@@ -206,35 +207,70 @@ class CommunityResultTests(unittest.TestCase):
                 "5": {"name": "moritaka", "id": 4},
             }
         }
-        err_buf = io.StringIO()
-        logger_mod = load_agent_module("agent/utils/logger.py")
-        hid = logger_mod.logger.add(err_buf, level="ERROR")
-        try:
-            with patch.object(self.action, "_validate_team_resources", return_value=[]), \
-                 patch("utils.data_io.find_target_files", return_value=team_payload):
-                ok = self.action.run(self.ctx, NS(node_name="Global.AutoCombat.Formation", custom_action_param="bench.json"))
-        finally:
-            logger_mod.logger.remove(hid)
+        self.module.logger.error.reset_mock()
+        with patch.object(self.action, "_validate_team_resources", return_value=[]), \
+             patch.object(self.module.data_io, "find_target_files", return_value=team_payload):
+            ok = self.action.run(self.ctx, NS(node_name="Global.AutoCombat.Formation", custom_action_param="bench.json"))
 
         self.assertFalse(ok)
-        logged = err_buf.getvalue()
-        self.assertIn("ERROR", logged)
-        self.assertIn("替补位1(#5)", logged)
-        self.assertIn("未找到角色", logged)
+        self.module.logger.error.assert_called()
+        err_msg = self.module.logger.error.call_args.args[0]
+        self.assertIn("替补位1(#5)", err_msg)
+        self.assertIn("未找到角色", err_msg)
 
     def test_multiline_ok_log_prefixes_every_line_with_ok_level(self):
-        logger_mod = load_agent_module("agent/utils/logger.py")
-        buf = io.StringIO()
-        hid = logger_mod.logger.add(buf, level="DEBUG")
+        import importlib.util
+        import logging
+        import sys
+        agent_root = str(Path(__file__).resolve().parents[2] / "src" / "agent")
+        spec = importlib.util.spec_from_file_location("real_agent_logger", Path(agent_root) / "utils" / "logger.py")
+        saved_utils = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "utils" or k.startswith("utils.")}
+        sys.path.insert(0, agent_root)
         try:
-            logger_mod.logger.success("已选助战：戌孝 #04（FREE / 第1页）\nLv.80 / HP 11136 / ATK 3836 / AR 苦楽は汗と共に（评分 6756.0 / 命中 5/14）")
+            real_logger = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(real_logger)
+            fmt = real_logger._ConsoleFormatter()
+            rec = logging.LogRecord("haa.agent", real_logger.SUCCESS_LEVEL, "s.py", 1,
+                                    "已选助战：戌孝 #04（FREE / 第1页）\nLv.80 / HP 11136 / ATK 3836 / AR 苦楽は汗と共に（评分 6756.0 / 命中 5/14）",
+                                    (), None)
+            lines = fmt.format(rec).splitlines()
         finally:
-            logger_mod.logger.remove(hid)
+            if sys.path and sys.path[0] == agent_root:
+                sys.path.pop(0)
+            for k in list(sys.modules):
+                if k == "utils" or k.startswith("utils."):
+                    sys.modules.pop(k, None)
+            sys.modules.update(saved_utils)
 
-        lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
         self.assertEqual(len(lines), 2)
         self.assertIn("| OK    | 已选助战：", lines[0])
         self.assertIn("| OK    | Lv.80 / HP 11136", lines[1])
+
+    def test_team_select_ignores_card_stats_and_matches_team_n(self):
+        team_mod = load_agent_module("agent/custom/action/team_select.py")
+        act = team_mod.TeamSelect()
+        ctx = context()
+        # Simulate Team Select modal already open (close X visible) and OCR returning BOTH card stats and Team 3
+        x_hit = NS(hit=True, best_result=NS(box=[1200, 30, 40, 40]), filtered_results=[])
+        rows = [
+            NS(text="40/4", box=[80, 210, 40, 20]),
+            NS(text="625", box=[80, 250, 40, 20]),
+            NS(text="Team 3", box=[70, 360, 90, 26]),
+        ]
+        # Poll _is_team_modal_open + main loop scan + _close_team_select
+        ctx.run_recognition.side_effect = [
+            NS(hit=True),  # _is_team_modal_open -> Global.TeamSelectClose hit
+            NS(filtered_results=rows, all_results=rows, best_result=rows[-1]),
+            NS(hit=True, box=[1200, 30, 40, 40]),  # _close_team_select click X
+            NS(hit=False),  # _close_team_select modal closed
+            NS(best_result=NS(box=[10, 10, 50, 30])),  # Global.GoBackToHomePage visible
+        ]
+        with patch.object(team_mod.ActionContext, "sleep_probe", return_value=True):
+            ok = act.run(ctx, NS(node_name="Global.AutoCombat.TeamSelect", custom_action_param="3"))
+        self.assertTrue(ok)
+        # Must click Team 3's row (y around 360 + 13 = 373), NEVER 40/4 or 625!
+        first_click_target = ctx.run_action.call_args_list[0].kwargs["pipeline_override"]["UtilsClick"]["action"]["param"]["target"]
+        self.assertGreater(first_click_target[1], 350)
 
 
 class WeeklyStateTests(unittest.TestCase):
@@ -389,6 +425,22 @@ class DefaultSupportTests(unittest.TestCase):
         self.module.match_mgr.group_info.side_effect = [(["first"], [[45, 190, 400, 150]]), (["first"], [[45, 190, 400, 150]])]
         self.module.match_mgr.merge_res_dicts.side_effect = lambda old, new: {**old, **new}
         self.assertTrue(action._scan_and_select_support(ctx, None, [], "best", [45, 190, 400, 530]))
+
+    def test_empty_string_param_triggers_default_support_scan(self):
+        action = self.module.SelectSupport()
+        def fake_scan(*_a, **_kw):
+            action.raw_box = [730, 220, 220, 95]
+            return True
+        action._scan_and_select_support = Mock(side_effect=fake_scan)
+        with patch.object(self.module, "support_rules", None):
+            self.assertTrue(action.run(context(), NS(node_name="Global.AutoCombat.SelectSupport", custom_action_param='""')))
+        action._scan_and_select_support.assert_called_once()
+        # Formation with empty custom_action_param keeps current team cleanly
+        form_mod = load_agent_module("agent/custom/action/formation.py", act_mgr=self.helper.act_mgr,
+                                     proj_path=NS(AUTO_COMBAT_DIR="unused", CHAR_FILE="unused",
+                                                  CHAR_LOWSTAR_FILE="unused", AR_FILE="unused", UI_FILE="unused"))
+        form = form_mod.Formation()
+        self.assertTrue(form.run(context(), NS(node_name="Global.AutoCombat.Formation", custom_action_param='""')))
 
 
 if __name__ == "__main__":

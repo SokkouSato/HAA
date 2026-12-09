@@ -556,8 +556,7 @@ class Formation(CustomAction):
             param = param.strip('"')
         logger.debug(f"目标文件: {param}")
         if not param:
-            logger.debug("未指定要搜索的目标文件")
-            self._ensure_auto_combat_disabled(context)
+            logger.info("未指定配队方案，沿用当前所选队伍")
             return True
         try:
             raw_data = data_io.find_target_files(self.DATA_PATH, param)
@@ -588,7 +587,7 @@ class Formation(CustomAction):
         lang_mode = self._detect_lang_once(
             context,
             [1087, 88, 191, 633],
-            ignore=self._session(context).IGNORE_LIST,
+            ignore=getattr(self._session(context), "IGNORE_LIST", []),
         )
         markers = {
             "jp": ["編成解散", "OK", "OK"],
