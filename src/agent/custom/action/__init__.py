@@ -11,6 +11,7 @@ from .quest_select import QuestSelect
 from .go_back import GoBack
 from .counter import Counter
 from .special_daily_reward import SpecialDailyReward
+from .dungeon_fail import DungeonFail
 
 __all__ = [
     "Debug",
@@ -26,5 +27,6 @@ __all__ = [
     "QuestSelect",
     "GoBack",
     "Counter",
-    "SpecialDailyReward"
+    "SpecialDailyReward",
+    "DungeonFail"
 ]

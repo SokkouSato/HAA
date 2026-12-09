@@ -198,7 +198,7 @@ internal static class Program
         var move = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (options.PackageType == "full")
         {
-            foreach (var required in new[] { "HAA.exe", "HAA.dll", "HAA.runtimeconfig.json", "filelist.txt" })
+            foreach (var required in new[] { "HAA.exe", "filelist.txt" })
                 if (!names.Contains(required)) throw new InvalidDataException($"完整更新包缺少 {required}");
             foreach (var file in Directory.EnumerateFiles(options.RootDirectory, "*", SearchOption.AllDirectories))
             {
