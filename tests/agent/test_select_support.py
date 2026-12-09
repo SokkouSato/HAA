@@ -178,6 +178,7 @@ class SelectSupportTests(unittest.TestCase):
                 ],
             )
 
+        self.action._relocate_selected_box = lambda ctx: [730, 175, 250, 140]
         self.module.match_mgr.group_info.side_effect = [
             (["p0"], [[45, 175, 400, 150]]),
             (["p1"], [[45, 175, 400, 150]]),

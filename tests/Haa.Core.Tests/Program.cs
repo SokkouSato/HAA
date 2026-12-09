@@ -12,7 +12,7 @@ var runner = new TestRunner();
 runner.Add("CoreInfo.ProductName_IsHAA", () =>
 {
     Assert.Equal("HAA", HaaCoreInfo.ProductName);
-    Assert.Equal("2.1.0", HaaCoreInfo.ArchitectureVersion);
+    Assert.Equal("2.1.1", HaaCoreInfo.ArchitectureVersion);
 });
 
 InterfaceTests.Register(runner, repoRoot);

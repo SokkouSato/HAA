@@ -27,7 +27,7 @@ public static class HaaCoreInfo
         catch
         {
         }
-        return "2.1.0";
+        return "2.1.1";
     }
 
     private static string ReadBuildCommit()
