@@ -141,6 +141,7 @@ public sealed class OptionFieldViewModel : ObservableObject
 
     private static readonly HashSet<string> HelpOptionKeys = new(StringComparer.Ordinal)
     {
+        "play_times",
         "use_AP_potion",
         "use_DP_potion",
         "force_open_support",

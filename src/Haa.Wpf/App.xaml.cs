@@ -225,6 +225,13 @@ public partial class App : Application
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                 SaveWindowScreenshot(window, _captureUiDir, "03_task_queue_combat.png");
 
+                // Normal-settings capture: keep「挑战次数」question-mark help badge visible for visual review
+                vm.TaskQueue.ShowAdvancedOptions = false;
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+                SaveWindowScreenshot(window, _captureUiDir, "03a_task_queue_combat_normal.png");
+                vm.TaskQueue.ShowAdvancedOptions = true;
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+
                 var stageOpt = vm.TaskQueue.ActiveOptionFields.FirstOrDefault(f => f.OptionName == "choose_stage_AP");
                 if (stageOpt is not null)
                 {

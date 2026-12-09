@@ -165,6 +165,7 @@ def run_isolated_smoke(dist_root: Path, capture_dir: Path | None = None) -> dict
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         if py_check.returncode != 0 or "AGENT_OK" not in py_check.stdout:
@@ -190,6 +191,7 @@ def run_isolated_smoke(dist_root: Path, capture_dir: Path | None = None) -> dict
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         if res_check.returncode != 0 or "RESOURCE_OK" not in res_check.stdout:
@@ -211,6 +213,13 @@ def run_isolated_smoke(dist_root: Path, capture_dir: Path | None = None) -> dict
         report_text = report_file.read_text(encoding="utf-8") if report_file.is_file() else ""
         if ui_proc.returncode != 0 or "STATUS=OK" not in report_text or "UNHANDLED_EXCEPTIONS=0" not in report_text:
             raise RuntimeError(f"Portable HAA.exe --smoke-ui failed (rc={ui_proc.returncode}):\n{report_text}")
+
+        # 3. Surface captured screenshots (capture_dir is outside the temp stage, so it survives).
+        if capture_dir is not None and capture_dir.is_dir():
+            shots = sorted(p.name for p in capture_dir.glob("*.png"))
+            print(f"[CAPTURE] {len(shots)} screenshots -> {capture_dir}")
+            for name in shots:
+                print(f"  - {name}")
 
         metrics = {}
         for line in (py_check.stdout + "\n" + report_text).splitlines():
