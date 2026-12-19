@@ -19,7 +19,7 @@
 
 </div>
 
-[正式版下载](https://github.com/SokkouSato/HAA/releases/latest) · [更新日志](./CHANGELOG.md) · [发版规范](./docs/releasing.md)
+[更新日志](./CHANGELOG.md)
 
 ## 下载
 

@@ -29,5 +29,4 @@
 ### 长期公告
 
 - 本项目基于 [MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights)、[MaaFramework](https://github.com/MaaXYZ/MaaFramework) 与 [MAH](https://github.com/Quartewe/MAH) 进行二次开发。
-- 请务必在「战斗配队」中仅选择账号**已拥有**的角色，否则自动编队将报错并终止任务。
 - 切勿从非官方渠道下载来历不明的整合包，谨防恶意捆绑。
