@@ -337,45 +337,60 @@ class HaaBuildTests(unittest.TestCase):
             self.assertFalse(d2.bumped)
             self.assertEqual(d1.content_hash, d2.content_hash)
 
-    def test_tracked_release_baseline_and_current_assets_bump_to_v106(self):
-        baseline_path = haa_build.DEFAULT_BASELINE_MANIFEST
-        self.assertTrue(baseline_path.is_file(), f"Missing tracked baseline: {baseline_path}")
-        before_bytes = baseline_path.read_bytes()
-
-        baseline = haa_build.load_release_baseline(baseline_path)
+    def test_tracked_baseline_drives_current_asset_version_without_mutation(self):
+        path = haa_build.DEFAULT_BASELINE_MANIFEST
+        original = path.read_bytes()
+        baseline = haa_build.load_release_baseline(path)
         self.assertEqual(baseline.schema_version, 1)
-        self.assertEqual(baseline.software_version, "2.1.3")
-        self.assertEqual(baseline.resource_version, "v1.0.5")
-        self.assertEqual(baseline.file_count, 4554)
-        self.assertEqual(baseline.git_commit, "8f0dfcb")
-        self.assertEqual(
-            baseline.assets_content_hash,
-            "1f2469eae54abd5497e002434dd298fc52bd2f7a694fd08554a576032f91aff0",
-        )
+        self.assertGreater(baseline.file_count, 0)
+        self.assertRegex(baseline.assets_content_hash, r"^[0-9a-f]{64}$")
+        self.assertRegex(baseline.git_commit or "", r"^[0-9a-f]{7,40}$")
 
-        # Stage current repo assets into a temp directory (never mutating repo assets/)
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp) / "assets"
             haa_build.stage_assets(REPO_ROOT / "assets", staged)
+            current = json.loads((staged / "interface.json").read_text(encoding="utf-8"))["version"]
+            digest = haa_build.compute_assets_content_hash(staged)
+            changed = digest != baseline.assets_content_hash
             decision = haa_build.resolve_resource_version(
-                staged,
-                state_path=baseline_path,
-                update_interface_json=True,
-                write_state=False,
-                require_baseline=True,
+                staged, state_path=path, update_interface_json=True,
+                write_state=False, require_baseline=True,
             )
-            self.assertEqual(decision.version, "v1.0.6")
-            self.assertEqual(decision.previous_version, "v1.0.5")
-            self.assertTrue(decision.bumped)
-            self.assertEqual(decision.reason, "content_changed_auto_bump")
-            self.assertEqual(decision.file_count, 4556)
-            self.assertEqual(
-                json.loads((staged / "interface.json").read_text(encoding="utf-8"))["version"],
-                "v1.0.6",
+            previous = baseline.resource_version
+            expected = current if haa_build.compare_versions(current, previous) > 0 else (
+                haa_build.bump_resource_version(previous) if changed else previous
             )
+            self.assertEqual(decision.previous_version, previous)
+            self.assertEqual(decision.version, expected)
+            self.assertEqual(decision.bumped, changed)
+            self.assertEqual(decision.content_hash, digest)
+            self.assertEqual(decision.file_count, len(haa_build.build_assets_content_manifest(staged)))
+            self.assertEqual(json.loads((staged / "interface.json").read_text(encoding="utf-8"))["version"], expected)
+            if not changed:
+                self.assertEqual(decision.reason, "unchanged")
+                self.assertEqual(decision.file_count, baseline.file_count)
+        self.assertEqual(path.read_bytes(), original)
 
-        # Tracked baseline must remain byte-for-byte unchanged
-        self.assertEqual(baseline_path.read_bytes(), before_bytes)
+    def test_v105_text_change_bumps_to_v106_independent_of_latest_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / "assets"
+            staged.mkdir()
+            (staged / "interface.json").write_text('{"version":"v1.0.5"}', encoding="utf-8")
+            text = staged / "announcement.md"
+            text.write_text("before", encoding="utf-8")
+            baseline = Path(tmp) / "v213.json"
+            self.assertEqual(haa_build.main([
+                "record-baseline", "--software-version", "2.1.3", "--dist-assets", str(staged),
+                "--baseline-manifest", str(baseline), "--git-commit", "abc1234",
+            ]), 0)
+            text.write_text("after", encoding="utf-8")
+            decision = haa_build.resolve_resource_version(
+                staged, state_path=baseline, update_interface_json=True,
+                write_state=False, require_baseline=True,
+            )
+            self.assertTrue(decision.bumped)
+            self.assertEqual(decision.version, "v1.0.6")
+            self.assertEqual(decision.reason, "content_changed_auto_bump")
 
     def test_release_mode_rejects_missing_or_corrupt_baseline(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -445,12 +460,11 @@ class HaaBuildTests(unittest.TestCase):
     def test_release_mode_rejects_dirty_git_without_allow_dirty(self):
         from unittest.mock import patch
 
-        with patch.object(haa_build, "check_git_clean", return_value=(False, "M tools/haa_build.py")):
-            rc = haa_build.main([
-                "build",
-                "--mode", "release",
-                "--version", "2.1.4",
-            ])
+        baseline = haa_build.load_release_baseline(haa_build.DEFAULT_BASELINE_MANIFEST)
+        version = f"{int(baseline.software_version.split('.')[0]) + 1}.0.0"
+        with patch.object(haa_build, "check_git_clean", return_value=(False, "M tools/haa_build.py")) as check:
+            rc = haa_build.main(["build", "--mode", "release", "--version", version])
+            check.assert_called_once()
             self.assertNotEqual(rc, 0)
 
     def test_smoke_and_release_never_mutate_tracked_baseline(self):
@@ -472,21 +486,23 @@ class HaaBuildTests(unittest.TestCase):
         self.assertEqual(ver, haa_build.DEFAULT_SMOKE_VERSION)
         self.assertIsNone(baseline)
 
-        # Release prepare succeeds with explicit > 2.1.3 version + allow_dirty
+        # Select a higher version for either a stable or prerelease baseline.
+        previous = json.loads(before_bytes)["software_version"]
+        candidate = f"{int(previous.split('.')[0]) + 1}.0.0"
         rel_args = argparse.Namespace(
             mode="release",
-            version="2.1.4",
+            version=candidate,
             baseline_manifest=None,
             baseline_zip=None,
             allow_dirty=True,
         )
         mode, ver, baseline, bpath = haa_build.prepare_build_context(rel_args)
         self.assertEqual(mode, "release")
-        self.assertEqual(ver, "2.1.4")
+        self.assertEqual(ver, candidate)
         self.assertEqual(bpath, baseline_path)
         self.assertIsNotNone(baseline)
         assert baseline is not None
-        self.assertEqual(baseline.software_version, "2.1.3")
+        self.assertEqual(baseline.software_version, previous)
 
         # Direct write attempt to tracked baseline via resolve_resource_version is refused
         with tempfile.TemporaryDirectory() as tmp:
