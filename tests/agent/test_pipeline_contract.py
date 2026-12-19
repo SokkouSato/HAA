@@ -1,4 +1,4 @@
-"""Static contract gate for MAH interface, pipeline bundles, and agent overrides."""
+"""Static contract gate for HAA interface, pipeline bundles, and agent overrides."""
 
 import ast
 import json
@@ -9,9 +9,32 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_DIR = REPO_ROOT / "assets"
 INTERFACE_PATH = ASSETS_DIR / "interface.json"
-PIPELINE_SCHEMA_PATH = REPO_ROOT / "MAH" / "deps" / "tools" / "pipeline.schema.json"
 AGENT_DIR = REPO_ROOT / "src" / "agent"
 RESOURCE_BUNDLES = ("base", "resource_en", "resource_jp", "resource_tw")
+# Canonical MaaFramework Pipeline Node properties (self-contained for fresh checkouts).
+NODE_ALLOWED_FIELDS = frozenset({
+    "action",
+    "anchor",
+    "attach",
+    "enabled",
+    "focus",
+    "interrupt",
+    "inverse",
+    "is_sub",
+    "max_hit",
+    "next",
+    "on_error",
+    "post_delay",
+    "post_wait_freezes",
+    "pre_delay",
+    "pre_wait_freezes",
+    "rate_limit",
+    "recognition",
+    "repeat",
+    "repeat_delay",
+    "repeat_wait_freezes",
+    "timeout",
+})
 
 
 def _strip_jsonc(text: str) -> str:
@@ -118,8 +141,7 @@ class PipelineContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.interface = json.loads(INTERFACE_PATH.read_text(encoding="utf-8-sig"))
-        cls.schema = json.loads(PIPELINE_SCHEMA_PATH.read_text(encoding="utf-8-sig"))
-        cls.node_allowed_fields = set(cls.schema["$defs"]["Node"]["properties"].keys())
+        cls.node_allowed_fields = NODE_ALLOWED_FIELDS
         cls.actions, cls.recognitions = _collect_agent_registrations()
 
     def _load_bundle_nodes(self, bundle_name: str):

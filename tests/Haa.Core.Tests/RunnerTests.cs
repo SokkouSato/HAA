@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Xml.Linq;
 using Haa.Core.Config;
 using Haa.Core.Emulator;
 using Haa.Core.Interface;
@@ -13,11 +15,18 @@ public static class RunnerTests
         public string FrameworkVersion => "6.0.0-fake";
         public bool IsConnected { get; private set; }
         public bool IsAgentConnected { get; private set; }
+        public string RunId { get; set; } = "";
         public MaaConnectOptions? LastConnectOptions { get; private set; }
         public List<(string Entry, string OverrideJson)> ExecutedTasks { get; } = [];
         public Func<string, CancellationToken, Task<MaaTaskRunResult>>? OnRunTask { get; set; }
         public bool StopRequested { get; private set; }
+        public int CachedFrameCallCount { get; private set; }
+        public List<int> CachedFrameMaxWidths { get; } = [];
+        public MaaImageFrame? CachedFrameToReturn { get; set; }
         public event Action<MaaEventMessage>? TaskerEvent;
+        public event Action<StageTimingRecord>? StageTimingRecorded;
+        public void EmitTaskerEvent(string message, string detailsJson = "{}")
+            => TaskerEvent?.Invoke(new MaaEventMessage(message, detailsJson));
 
         public void ConfigureGlobal(string logDir, bool saveOnError, bool saveDraw) { }
 
@@ -53,7 +62,18 @@ public static class RunnerTests
 
         public void PostStop() => StopRequested = true;
         public Task<MaaImageFrame?> CaptureScreenAsync(CancellationToken ct = default) => Task.FromResult<MaaImageFrame?>(null);
-        public MaaImageFrame? TryGetCachedFrame(int maxWidth = 320) => null;
+        public MaaImageFrame? TryGetCachedFrame(int maxWidth = 320)
+        {
+            var startTs = Stopwatch.GetTimestamp();
+            CachedFrameCallCount++;
+            CachedFrameMaxWidths.Add(maxWidth);
+            var frame = CachedFrameToReturn is null
+                ? null
+                : (maxWidth > 0 ? CachedFrameToReturn.Downscale(maxWidth) : CachedFrameToReturn);
+            var ms = Math.Max(0.0, Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
+            StageTimingRecorded?.Invoke(new StageTimingRecord(RunId, "screenshot", ms, frame is not null, $"cached_frame:maxW={maxWidth}"));
+            return frame;
+        }
         public (int Width, int Height)? GetResolution() => (1280, 720);
         public void Dispose() { }
     }
@@ -75,9 +95,16 @@ public static class RunnerTests
         }
 
         public int StartCount { get; private set; }
+        public string? LastRunId { get; private set; }
+        public Action<string, bool>? LastOutputCallback { get; private set; }
         public IAgentProcessHandle Start(string pythonExe, string agentScriptPath, string identifier, string workingDirectory, Action<string, bool> onOutputLine)
+            => Start(pythonExe, agentScriptPath, identifier, workingDirectory, onOutputLine, runId: null);
+
+        public IAgentProcessHandle Start(string pythonExe, string agentScriptPath, string identifier, string workingDirectory, Action<string, bool> onOutputLine, string? runId)
         {
             StartCount++;
+            LastRunId = runId;
+            LastOutputCallback = onOutputLine;
             onOutputLine("16:00:00.000 | INFO  | AgentServer已启动", false);
             return new FakeHandle();
         }
@@ -288,5 +315,420 @@ public static class RunnerTests
             var nextDay = svc.EvaluateOnce();
             Assert.Equal(1, nextDay.Count);
         });
+
+        runner.AddAsync("Runner.Module12_HiddenDebugLogsNeverCaptureFramesAndLeaveZeroResidual", async () =>
+        {
+            var session = new FakeMaaSession
+            {
+                CachedFrameToReturn = new MaaImageFrame(1920, 1080, 3, new byte[1920 * 1080 * 3])
+            };
+            var agent = new FakeAgentLauncher();
+            var taskRunner = new TaskRunner(
+                repoRoot,
+                new FakeRuntimeFactory(session),
+                new EmulatorDiscovery(new EmptyEnv()),
+                agent,
+                new FakePostActionSystem());
+
+            var logs = new List<HaaLogEntry>();
+            taskRunner.LogEmitted += logs.Add;
+
+            int debugCaptureDelta = -1;
+            int debugEventCount = 0;
+            session.OnRunTask = (_, _) =>
+            {
+                var before = session.CachedFrameCallCount;
+                string[] debugEvents =
+                [
+                    "Node.Action.Starting",
+                    "Node.PipelineNode.Succeeded",
+                    "Node.Recognition.Succeeded",
+                    "Node.NextList.Starting"
+                ];
+                for (int round = 0; round < 5; round++)
+                {
+                    foreach (var evt in debugEvents)
+                    {
+                        session.EmitTaskerEvent(evt, $"{{\"name\":\"CombatStep_{round}\"}}");
+                        debugEventCount++;
+                    }
+                    agent.LastOutputCallback?.Invoke($"16:00:0{round}.000 | DEBUG | 隐藏调试跟踪 #{round}", false);
+                    debugEventCount++;
+                }
+                debugCaptureDelta = session.CachedFrameCallCount - before;
+                return Task.FromResult(new MaaTaskRunResult(true, MaaStatus.Succeeded));
+            };
+
+            var profile = HaaProfile.CreateDefault();
+            profile.Connection.AdbPath = @"C:\adb.exe";
+            profile.Connection.Address = "emulator-5554";
+            profile.Tasks.Add(new TaskEntryConfig { Name = "启动游戏", Entry = "Startup.Entry", Enabled = true });
+
+            var outcome = await taskRunner.RunAsync(profile, doc);
+            Assert.True(outcome.Succeeded, outcome.Summary);
+            Assert.Equal(0, debugCaptureDelta, $"Hidden Debug events must trigger 0 frame captures, got {debugCaptureDelta}.");
+
+            var residualDebugLogs = logs.Count(l => l.Level == LogLevel.Debug);
+            var residualDebugFrames = logs.Count(l => l.Level == LogLevel.Debug && l.Thumbnail is not null);
+            Assert.Equal(0, residualDebugLogs, $"Expected 0 hidden Debug log entries, got {residualDebugLogs}.");
+            Assert.Equal(0, residualDebugFrames, $"Expected 0 residual Debug frames, got {residualDebugFrames}.");
+
+            // Visible task completion still captures its bounded (<= 1280px) thumbnail normally
+            Assert.Equal(1, session.CachedFrameCallCount, $"Expected exactly 1 visible task-end frame capture, got {session.CachedFrameCallCount}.");
+            Assert.Equal(1280, session.CachedFrameMaxWidths[0]);
+            var completionEntry = logs.FirstOrDefault(l => l.Level == LogLevel.Success && l.Message.Contains("完成任务"));
+            Assert.NotNull(completionEntry);
+            Assert.NotNull(completionEntry!.Thumbnail);
+            Assert.Equal(1280, completionEntry.Thumbnail!.Width);
+            Assert.Equal(720, completionEntry.Thumbnail.Height);
+
+            Console.WriteLine($"    [Metric 1.2/Core] debugEvents={debugEventCount} debugFrameCaptures={debugCaptureDelta} residualDebugFrames={residualDebugFrames} visibleCaptures={session.CachedFrameCallCount} endThumb={completionEntry.Thumbnail.Width}x{completionEntry.Thumbnail.Height}");
+        });
+
+        runner.AddAsync("Runner.Module23_ScheduledTaskLoop_ContinuousExceptions_BoundedBackoffRateLimitedLogAndZeroBusyLoop", async () =>
+        {
+            int evalAttempts = 0;
+            var errorLogs = new List<string>();
+            var svc = new ScheduledTaskService(
+                getSchedule: () =>
+                {
+                    Interlocked.Increment(ref evalAttempts);
+                    throw new InvalidOperationException("Simulated continuous schedule failure");
+                },
+                clock: () => DateTime.UtcNow,
+                pollInterval: TimeSpan.FromMilliseconds(20),
+                initialErrorBackoff: TimeSpan.FromMilliseconds(30),
+                maxErrorBackoff: TimeSpan.FromMilliseconds(120),
+                errorLogMinInterval: TimeSpan.FromMilliseconds(160),
+                onError: (msg, _) =>
+                {
+                    lock (errorLogs) errorLogs.Add(msg);
+                });
+
+            // Deterministic exponential backoff cap verification: 30 -> 60 -> 120 -> 120 -> 120
+            Assert.Equal(30, (int)svc.ComputeErrorBackoff(1).TotalMilliseconds);
+            Assert.Equal(60, (int)svc.ComputeErrorBackoff(2).TotalMilliseconds);
+            Assert.Equal(120, (int)svc.ComputeErrorBackoff(3).TotalMilliseconds);
+            Assert.Equal(120, (int)svc.ComputeErrorBackoff(8).TotalMilliseconds);
+
+            var sw = Stopwatch.StartNew();
+            svc.Start();
+            await Task.Delay(420);
+            await svc.StopAsync();
+            sw.Stop();
+
+            var count = Volatile.Read(ref evalAttempts);
+            int logCount;
+            lock (errorLogs) logCount = errorLogs.Count;
+
+            // With 30+60+120+120+120=450ms backoff over ~420ms wall window, bounded to a handful of calls (zero busy-loop!)
+            Assert.True(count >= 2 && count <= 10, $"Expected bounded backoff attempts in {sw.ElapsedMilliseconds}ms window, got {count}.");
+            Assert.True(logCount >= 1 && logCount < count, $"Expected rate-limited error logs (1 <= logs < attempts), got logs={logCount}, attempts={count}.");
+
+            Console.WriteLine($"    [Metric 2.3/LoopBackoff] windowMs={sw.ElapsedMilliseconds} evalCount={count} errorLogs={logCount} maxBackoffMs=120 busyLoop=false");
+        });
+
+        runner.Add("Runner.Module23_BuildWakeTaskXml_ParsesCleanlyAndEnablesWakeToRun", () =>
+        {
+            const string exePath = @"C:\Program Files\HAA & Co\HAA.exe";
+            var xml = ScheduledTaskService.BuildWakeTaskXml(
+                hour: 4,
+                minute: 5,
+                exePath: exePath,
+                arguments: "--autorun --schedule-slot 1",
+                description: "HAA 定时启动任务 1",
+                startDate: new DateTime(2026, 12, 19));
+
+            var parsed = XDocument.Parse(xml);
+            var ns = ScheduledTaskService.TaskSchedulerNamespace;
+            var root = parsed.Root;
+            Assert.NotNull(root);
+            Assert.Equal("Task", root!.Name.LocalName);
+            Assert.Equal(ns, root.Name.Namespace);
+            Assert.Equal("1.2", root.Attribute("version")?.Value);
+
+            var settings = root.Element(ns + "Settings");
+            Assert.NotNull(settings);
+            Assert.Equal("true", settings!.Element(ns + "WakeToRun")?.Value);
+            Assert.Equal("false", settings.Element(ns + "DisallowStartIfOnBatteries")?.Value);
+            Assert.Equal("false", settings.Element(ns + "StopIfGoingOnBatteries")?.Value);
+            Assert.Equal("IgnoreNew", settings.Element(ns + "MultipleInstancesPolicy")?.Value);
+
+            var trigger = root.Element(ns + "Triggers")?.Element(ns + "CalendarTrigger");
+            Assert.NotNull(trigger);
+            Assert.Equal("2026-12-19T04:05:00", trigger!.Element(ns + "StartBoundary")?.Value);
+            Assert.Equal("1", trigger.Element(ns + "ScheduleByDay")?.Element(ns + "DaysInterval")?.Value);
+
+            var exec = root.Element(ns + "Actions")?.Element(ns + "Exec");
+            Assert.NotNull(exec);
+            Assert.Equal(exePath, exec!.Element(ns + "Command")?.Value);
+            Assert.Equal("--autorun --schedule-slot 1", exec.Element(ns + "Arguments")?.Value);
+            Assert.Equal(@"C:\Program Files\HAA & Co", exec.Element(ns + "WorkingDirectory")?.Value);
+
+            Console.WriteLine("    [Metric 2.3/WakeXml] parsed=true wakeToRun=true startBoundary=2026-12-19T04:05:00");
+        });
+
+        runner.AddAsync("Runner.Module23_SyncWindowsWakeTasksAsync_CreatesXmlDeletesDisabledAndValidatesExitCodes", async () =>
+        {
+            var calls = new List<(string FileName, IReadOnlyList<string> Args, string? XmlContent, string? TempXmlPath)>();
+            var fakeRunner = new FakeScheduledTaskCommandRunner((file, args) =>
+            {
+                string? xmlContent = null;
+                string? tempPath = null;
+                for (int i = 0; i < args.Count - 1; i++)
+                {
+                    if (args[i] == "/XML")
+                    {
+                        tempPath = args[i + 1];
+                        Assert.True(File.Exists(tempPath), $"Temp XML must exist during schtasks /Create: {tempPath}");
+                        xmlContent = File.ReadAllText(tempPath);
+                    }
+                }
+                calls.Add((file, args.ToArray(), xmlContent, tempPath));
+                return new ScheduledTaskCommandResult(0, "SUCCESS", "");
+            });
+
+            var cfg = new ScheduleConfig { WakeComputerAndLaunch = true };
+            cfg.EnsureSlotCount();
+            cfg.Slots[0].Enabled = true;
+            cfg.Slots[0].Hour = 4;
+            cfg.Slots[0].Minute = 5;
+            cfg.Slots[2].Enabled = true;
+            cfg.Slots[2].Hour = 18;
+            cfg.Slots[2].Minute = 30;
+
+            var createRes = await ScheduledTaskService.SyncWindowsWakeTasksAsync(cfg, @"C:\HAA\HAA.exe", fakeRunner);
+            Assert.True(createRes.Ok, createRes.Message);
+            Assert.Equal(2, createRes.CreatedTasks.Count);
+            Assert.Equal(6, createRes.DeletedTasks.Count);
+            Assert.Equal(8, calls.Count);
+
+            var createCalls = calls.Where(c => c.Args.Contains("/Create")).ToList();
+            Assert.Equal(2, createCalls.Count);
+            foreach (var cc in createCalls)
+            {
+                Assert.NotNull(cc.XmlContent);
+                var docXml = XDocument.Parse(cc.XmlContent!);
+                var wakeEl = docXml.Root?.Element(ScheduledTaskService.TaskSchedulerNamespace + "Settings")
+                    ?.Element(ScheduledTaskService.TaskSchedulerNamespace + "WakeToRun");
+                Assert.Equal("true", wakeEl?.Value);
+                Assert.False(File.Exists(cc.TempXmlPath!), "Temp XML must be cleaned up after schtasks /Create.");
+            }
+
+            // Disabling WakeComputerAndLaunch executes /Delete for all 8 slots
+            calls.Clear();
+            cfg.WakeComputerAndLaunch = false;
+            var delRes = await ScheduledTaskService.SyncWindowsWakeTasksAsync(cfg, @"C:\HAA\HAA.exe", fakeRunner);
+            Assert.True(delRes.Ok, delRes.Message);
+            Assert.Equal(0, delRes.CreatedTasks.Count);
+            Assert.Equal(8, delRes.DeletedTasks.Count);
+            Assert.True(calls.All(c => c.Args.Contains("/Delete")));
+
+            // Not-found on /Delete is idempotent (Ok=true), whereas Access Denied fails strictly (Ok=false)
+            var notFoundRunner = new FakeScheduledTaskCommandRunner((_, _) =>
+                new ScheduledTaskCommandResult(1, "", "ERROR: The system cannot find the file specified."));
+            var idempotentDel = await ScheduledTaskService.SyncWindowsWakeTasksAsync(cfg, @"C:\HAA\HAA.exe", notFoundRunner);
+            Assert.True(idempotentDel.Ok, idempotentDel.Message);
+
+            var deniedRunner = new FakeScheduledTaskCommandRunner((_, _) =>
+                new ScheduledTaskCommandResult(5, "", "ERROR: Access is denied."));
+            cfg.WakeComputerAndLaunch = true;
+            var deniedCreate = await ScheduledTaskService.SyncWindowsWakeTasksAsync(cfg, @"C:\HAA\HAA.exe", deniedRunner);
+            Assert.False(deniedCreate.Ok);
+            Assert.True(deniedCreate.Errors.Count >= 2);
+            Assert.Contains("Access is denied", deniedCreate.Message);
+
+            // Real async process runner check (no blocking WaitForExit)
+            var okProc = await ProcessScheduledTaskCommandRunner.Instance.RunAsync(
+                "cmd.exe", ["/c", "echo haa-async-ok"], TimeSpan.FromSeconds(5));
+            Assert.Equal(0, okProc.ExitCode);
+            Assert.Contains("haa-async-ok", okProc.StandardOutput);
+
+            var failProc = await ProcessScheduledTaskCommandRunner.Instance.RunAsync(
+                "cmd.exe", ["/c", "exit 7"], TimeSpan.FromSeconds(5));
+            Assert.Equal(7, failProc.ExitCode);
+
+            Console.WriteLine($"    [Metric 2.3/WakeSync] creates={createRes.CreatedTasks.Count} deletesOnDisable={delRes.DeletedTasks.Count} deniedErrors={deniedCreate.Errors.Count} asyncProcExitOk={okProc.ExitCode} asyncProcExitFail={failProc.ExitCode}");
+        });
+
+        runner.Add("Runner.Module23_AppLaunchOptionsAndSingleInstanceGuard_PreventsConcurrentDuplicates", () =>
+        {
+            var autoOpts = AppLaunchOptions.Parse(["--autorun", "--schedule-slot", "3"]);
+            Assert.True(autoOpts.AutoRun);
+            Assert.False(autoOpts.SmokeUi);
+            Assert.Equal(2, autoOpts.ScheduleSlotIndex);
+
+            var eqOpts = AppLaunchOptions.Parse(["--AUTORUN", "--schedule-slot=1"]);
+            Assert.True(eqOpts.AutoRun);
+            Assert.Equal(0, eqOpts.ScheduleSlotIndex);
+
+            var smokeOpts = AppLaunchOptions.Parse(["--capture-ui", @"C:\tmp\shots"]);
+            Assert.True(smokeOpts.SmokeUi);
+            Assert.Equal(@"C:\tmp\shots", smokeOpts.CaptureUiDir);
+            Assert.False(smokeOpts.AutoRun);
+
+            var emptyOpts = AppLaunchOptions.Parse([]);
+            Assert.False(emptyOpts.AutoRun);
+            Assert.False(emptyOpts.SmokeUi);
+            Assert.True(emptyOpts.ScheduleSlotIndex is null);
+
+            // Verify production Host <-> Updater cross-process mutex name contract
+            Assert.Equal(@"Global\HAA_INSTANCE_MUTEX", SingleInstanceGuard.DefaultMutexName);
+
+            var uniqueMutex = $@"Global\HAA_TEST_SINGLE_INSTANCE_{Guid.NewGuid():N}";
+            var activated = new ManualResetEventSlim(false);
+            using (var primary = SingleInstanceGuard.TryAcquire(uniqueMutex))
+            {
+                Assert.True(primary.IsPrimaryInstance, "First instance must acquire single-instance Global mutex.");
+                primary.StartActivationListener(() => activated.Set());
+
+                using var duplicate = SingleInstanceGuard.TryAcquire(uniqueMutex);
+                Assert.False(duplicate.IsPrimaryInstance, "Concurrent duplicate instance must be blocked.");
+                Assert.True(duplicate.TrySignalPrimaryInstance(), "Duplicate instance should signal primary activation event.");
+                Assert.True(activated.Wait(TimeSpan.FromSeconds(2)), "Primary instance must receive activation callback.");
+
+                bool crossThreadPrimary = true;
+                bool updaterWaitAcquiredWhileRunning = true;
+                var t = new Thread(() =>
+                {
+                    using var dup2 = SingleInstanceGuard.TryAcquire(uniqueMutex);
+                    crossThreadPrimary = dup2.IsPrimaryInstance;
+
+                    // Mirror Haa.Updater's WaitOne check on the same Global mutex
+                    using var updaterMutex = new Mutex(false, uniqueMutex);
+                    updaterWaitAcquiredWhileRunning = updaterMutex.WaitOne(0, exitContext: false);
+                    if (updaterWaitAcquiredWhileRunning)
+                        updaterMutex.ReleaseMutex();
+                });
+                t.Start();
+                t.Join();
+                Assert.False(crossThreadPrimary, "Cross-thread concurrent duplicate instance must also be blocked.");
+                Assert.False(updaterWaitAcquiredWhileRunning, "Updater mutex check must see Global mutex held while host is running.");
+            }
+
+            // After primary disposes, a fresh launch acquires cleanly
+            using var relaunched = SingleInstanceGuard.TryAcquire(uniqueMutex);
+            Assert.True(relaunched.IsPrimaryInstance, "Global mutex must be cleanly released when primary exits.");
+
+            Console.WriteLine("    [Metric 2.3/SingleInstance] defaultMutex=Global\\HAA_INSTANCE_MUTEX primaryAcquired=true duplicateBlocked=true updaterContractHeld=true activationSignaled=true relaunchAcquired=true");
+        });
+
+        runner.AddAsync("Runner.Module40_StageTelemetry_CorrelatesRunIdWithoutRegressingDebugOrInstanceId", async () =>
+        {
+            var session = new FakeMaaSession
+            {
+                CachedFrameToReturn = new MaaImageFrame(1920, 1080, 3, new byte[1920 * 1080 * 3])
+            };
+            var agent = new FakeAgentLauncher();
+            var taskRunner = new TaskRunner(
+                repoRoot,
+                new FakeRuntimeFactory(session),
+                new EmulatorDiscovery(new EmptyEnv()),
+                agent,
+                new FakePostActionSystem());
+
+            var recordedEvents = new List<StageTimingRecord>();
+            var eventsLock = new object();
+            taskRunner.StageTimingRecorded += rec =>
+            {
+                lock (eventsLock) recordedEvents.Add(rec);
+            };
+
+            var logs = new List<HaaLogEntry>();
+            taskRunner.LogEmitted += logs.Add;
+
+            int debugCaptureDelta = -1;
+            session.OnRunTask = (_, _) =>
+            {
+                var before = session.CachedFrameCallCount;
+                session.EmitTaskerEvent("Node.Recognition.Succeeded", "{\"name\":\"TelemetryProbe\"}");
+                agent.LastOutputCallback?.Invoke("16:00:00.100 | DEBUG | [Telemetry] runId=probe stage=ocr durationMs=1.23 ok=true", false);
+                debugCaptureDelta = session.CachedFrameCallCount - before;
+                return Task.FromResult(new MaaTaskRunResult(true, MaaStatus.Succeeded));
+            };
+
+            // Include duplicate InstanceId to confirm 1.3 uniqueness + writeback remains intact
+            var profile = HaaProfile.CreateDefault();
+            profile.Connection.AdbPath = @"C:\adb.exe";
+            profile.Connection.Address = "emulator-5554";
+            profile.Tasks.Add(new TaskEntryConfig { InstanceId = "dup-1", Name = "启动游戏", Entry = "Startup.Entry", Enabled = true });
+            profile.Tasks.Add(new TaskEntryConfig { InstanceId = "dup-1", Name = "领取奖励", Entry = "Reward.Entry", Enabled = true });
+
+            var outcome = await taskRunner.RunAsync(profile, doc);
+            Assert.True(outcome.Succeeded, outcome.Summary);
+            Assert.True(!string.IsNullOrWhiteSpace(outcome.RunId), "RunId must be minted and non-empty.");
+            Assert.Equal(outcome.RunId, session.RunId);
+            Assert.Equal(outcome.RunId, agent.LastRunId);
+
+            // Preserve 1.3 InstanceId uniqueness
+            Assert.True(profile.Tasks[0].InstanceId != profile.Tasks[1].InstanceId, "Duplicate InstanceId must be deduplicated.");
+            Assert.Equal(TaskRunState.Succeeded, outcome.TaskStates[profile.Tasks[0].InstanceId]);
+            Assert.Equal(TaskRunState.Succeeded, outcome.TaskStates[profile.Tasks[1].InstanceId]);
+
+            // Preserve 1.2 zero hidden Debug capture / residual frames
+            Assert.Equal(0, debugCaptureDelta, $"Hidden Debug events must trigger 0 captures, got {debugCaptureDelta}.");
+            Assert.Equal(0, logs.Count(l => l.Level == LogLevel.Debug));
+            Assert.Equal(0, logs.Count(l => l.Level == LogLevel.Debug && l.Thumbnail is not null));
+
+            // Verify telemetry records on both outcome and event stream
+            Assert.NotNull(outcome.StageTimings);
+            var timings = outcome.StageTimings!;
+            List<StageTimingRecord> eventsSnapshot;
+            lock (eventsLock) eventsSnapshot = recordedEvents.ToList();
+
+            Assert.Equal(timings.Count, eventsSnapshot.Count);
+            Assert.True(timings.All(t => t.RunId == outcome.RunId), "All stage timings must correlate to outcome.RunId.");
+            Assert.True(timings.All(t => t.DurationMs >= 0.0), "All stage timings must have non-negative durationMs.");
+            Assert.True(timings.Any(t => t.Stage == "startup" && t.Ok), "Missing startup stage timing.");
+            Assert.True(timings.Any(t => t.Stage == "screenshot" && t.Ok), "Missing screenshot stage timing.");
+            Assert.True(timings.Any(t => t.Stage == "summary" && t.Ok), "Missing summary stage timing.");
+            Assert.True(timings.Any(t => t.Stage == "stop" && t.Ok), "Missing stop stage timing.");
+
+            foreach (var rec in timings)
+            {
+                var line = rec.ToTelemetryLine();
+                Assert.Contains($"[Telemetry] runId={outcome.RunId} stage={rec.Stage} durationMs=", line);
+            }
+
+            // Second run must mint a distinct runId
+            var outcome2 = await taskRunner.RunAsync(profile, doc);
+            Assert.True(outcome2.Succeeded, outcome2.Summary);
+            Assert.True(!string.IsNullOrWhiteSpace(outcome2.RunId));
+            Assert.True(outcome2.RunId != outcome.RunId, "Each run must mint a unique runId.");
+
+            // Direct NativeMaaSession telemetry check (constructor/TryGetCachedFrame/Dispose, zero duplicate stop)
+            var nativeDir = Path.Combine(repoRoot, "runtime", "maafw");
+            if (Directory.Exists(nativeDir))
+            {
+                MaaNative.RegisterNativeSearchPaths(nativeDir);
+                var nativeEvents = new List<StageTimingRecord>();
+                using (var native = new NativeMaaSession())
+                {
+                    native.RunId = "native-test-1";
+                    native.StageTimingRecorded += nativeEvents.Add;
+                    Assert.True(native.TryGetCachedFrame() is null);
+                    native.Dispose();
+                    native.Dispose(); // idempotent: must not emit duplicate stop record
+                }
+                Assert.Equal(1, nativeEvents.Count(e => e.Stage == "stop" && e.Detail == "dispose"));
+                Assert.True(nativeEvents.All(e => e.RunId == "native-test-1" && e.DurationMs >= 0.0));
+            }
+
+            var startupMs = timings.First(t => t.Stage == "startup").DurationMs;
+            var shotMs = timings.First(t => t.Stage == "screenshot").DurationMs;
+            var stopMs = timings.First(t => t.Stage == "stop").DurationMs;
+            Console.WriteLine($"    [Metric 4.0/Telemetry] runId={outcome.RunId} stages={timings.Count} startupMs={startupMs:0.00} screenshotMs={shotMs:0.00} stopMs={stopMs:0.00} debugCaptures={debugCaptureDelta} uniqueRunId=true");
+        });
+    }
+
+    private sealed class FakeScheduledTaskCommandRunner(Func<string, IReadOnlyList<string>, ScheduledTaskCommandResult> handler)
+        : IScheduledTaskCommandRunner
+    {
+        public Task<ScheduledTaskCommandResult> RunAsync(
+            string fileName,
+            IReadOnlyList<string> arguments,
+            TimeSpan timeout,
+            CancellationToken ct = default)
+            => Task.FromResult(handler(fileName, arguments));
     }
 }

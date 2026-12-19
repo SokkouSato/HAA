@@ -52,6 +52,19 @@ class WaitController(ScreenController):
         return True
 
 
+def _team_list_roi():
+    tree = ast.parse((ROOT / "src/agent/custom/action/team_select.py").read_text(encoding="utf-8-sig"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "TeamSelect":
+            for stmt in node.body:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "TEAM_LIST_ROI" for t in stmt.targets)
+                ):
+                    return ast.literal_eval(stmt.value)
+    raise AssertionError("TeamSelect.TEAM_LIST_ROI not found")
+
+
 class RunCall(CustomAction):
     def __init__(self, call, controller):
         super().__init__()
@@ -60,8 +73,13 @@ class RunCall(CustomAction):
 
     def run(self, context, argv):
         self.controller.captures = 0
-        result = eval(self.code, {"context": context, "back_res": SimpleNamespace(
-            best_result=SimpleNamespace(box=[32, 45, 64, 36]))})
+        result = eval(self.code, {
+            "context": context,
+            "self": SimpleNamespace(TEAM_LIST_ROI=_team_list_roi()),
+            "begin": [450, 560, 10, 10],
+            "end": [450, 220, 10, 10],
+            "back_res": SimpleNamespace(best_result=SimpleNamespace(box=[32, 45, 64, 36])),
+        })
         return result is not None and result.success
 
 

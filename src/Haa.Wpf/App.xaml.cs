@@ -17,10 +17,9 @@ namespace Haa.Wpf;
 
 public partial class App : Application
 {
-    private const string InstanceMutexName = @"Global\HAA_INSTANCE_MUTEX";
-
-    private Mutex? _instanceMutex;
+    private SingleInstanceGuard? _singleInstanceGuard;
     private MainViewModel? _mainViewModel;
+    private AppLaunchOptions _launchOptions = AppLaunchOptions.Default;
     private string _currentTheme = "Light";
     private string _currentAccentColor = "#F0A020";
     private bool _smokeUiMode;
@@ -32,15 +31,9 @@ public partial class App : Application
         var swStartup = Stopwatch.StartNew();
         base.OnStartup(e);
 
-        _smokeUiMode = e.Args.Any(a => a.Equals("--smoke-ui", StringComparison.OrdinalIgnoreCase));
-        for (int i = 0; i < e.Args.Length - 1; i++)
-        {
-            if (e.Args[i].Equals("--capture-ui", StringComparison.OrdinalIgnoreCase))
-            {
-                _captureUiDir = e.Args[i + 1];
-                _smokeUiMode = true;
-            }
-        }
+        _launchOptions = AppLaunchOptions.Parse(e.Args);
+        _smokeUiMode = _launchOptions.SmokeUi;
+        _captureUiDir = _launchOptions.CaptureUiDir;
         AppDomain.CurrentDomain.UnhandledException += (_, ue) =>
         {
             var rp = Environment.GetEnvironmentVariable("HAA_SMOKE_REPORT");
@@ -52,10 +45,16 @@ public partial class App : Application
         // 1. Single-instance guard (skip in smoke-ui mode if another instance exists)
         if (!_smokeUiMode)
         {
-            _instanceMutex = new Mutex(initiallyOwned: true, InstanceMutexName, out var createdNew);
-            if (!createdNew)
+            _singleInstanceGuard = SingleInstanceGuard.TryAcquire();
+            if (!_singleInstanceGuard.IsPrimaryInstance)
             {
-                MessageBox.Show("HAA 已在运行中，请勿重复启动。", "HAA", MessageBoxButton.OK, MessageBoxImage.Information);
+                if (!_launchOptions.AutoRun)
+                {
+                    if (!_singleInstanceGuard.TrySignalPrimaryInstance())
+                        MessageBox.Show("HAA 已在运行中，请勿重复启动。", "HAA", MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+                _singleInstanceGuard.Dispose();
+                _singleInstanceGuard = null;
                 Shutdown(0);
                 return;
             }
@@ -63,7 +62,6 @@ public partial class App : Application
 
         // 2. Locate appRoot (supports both packaged layout and dev bin/Release output!)
         var appRoot = ResolveAppRoot();
-        var assetsDir = Path.Combine(appRoot, "assets");
 
         // Register native MaaFramework search dirs (packaged appRoot or dev .venv)
         MaaNative.RegisterNativeSearchPaths(
@@ -71,31 +69,19 @@ public partial class App : Application
             AppContext.BaseDirectory,
             Path.Combine(appRoot, ".venv", "Lib", "site-packages", "maa", "bin"));
 
-        // 3. Fast local load (< 10ms total): peek saved Ui.Language, then load interface.json + config/haa.json
-        var savedLanguage = PeekSavedUiLanguage(appRoot);
-        var interfaceLoader = new InterfaceLoader();
-        var interfaceDoc = interfaceLoader.Load(assetsDir, savedLanguage);
+        // 3. Early pending update recovery BEFORE InterfaceLoader.Load() (never in smoke-ui mode).
+        //    Corrupted or missing assets/interface.json MUST NOT block pending update handoff.
+        var updateService = new UpdateService(appRoot, HaaCoreInfo.ArchitectureVersion);
+        if (ExecutePendingUpdateOrLoadInterface(appRoot, _smokeUiMode, updateService, out var loadedInterfaceDoc))
+        {
+            Shutdown(0);
+            return;
+        }
+
+        // 4. Fast local load (< 10ms total): initialize ConfigStore with loaded interface.json
+        var interfaceDoc = loadedInterfaceDoc!;
         var configStore = new ConfigStore(appRoot, interfaceDoc);
         var tLoadMs = swStartup.ElapsedMilliseconds;
-
-        // 4. Early pending update handoff (never in smoke-ui mode)
-        var updateService = new UpdateService(appRoot, HaaCoreInfo.ArchitectureVersion);
-        if (!_smokeUiMode && configStore.Current.Update.AutoInstall && updateService.Pending is not null)
-        {
-            try
-            {
-                if (updateService.LaunchPendingUpdate())
-                {
-                    configStore.Dispose();
-                    Shutdown(0);
-                    return;
-                }
-            }
-            catch
-            {
-                // Fall through to normal launch if updater launch fails; user can retry in Settings.
-            }
-        }
 
         // 5. Apply saved theme, custom accent color & transition speed instantly
         TransitionHelper.SetSpeed(configStore.Current.Ui.TransitionSpeed);
@@ -122,12 +108,16 @@ public partial class App : Application
             dispatcher,
             dialogs,
             theme => ApplyTheme(theme, _currentAccentColor),
-            accent => ApplyTheme(_currentTheme, accent));
+            accent => ApplyTheme(_currentTheme, accent),
+            launchOptions: _launchOptions);
         var tVmMs = swStartup.ElapsedMilliseconds;
 
         var window = new MainWindow(_mainViewModel);
         var tWinMs = swStartup.ElapsedMilliseconds;
         MainWindow = window;
+
+        _singleInstanceGuard?.StartActivationListener(() =>
+            Dispatcher.BeginInvoke(() => _mainViewModel?.RequestBringToFront()));
 
         window.ContentRendered += async (_, _) =>
         {
@@ -141,7 +131,8 @@ public partial class App : Application
                 return;
             }
 
-            _mainViewModel.ShowAnnouncementIfNeeded();
+            if (!_launchOptions.AutoRun)
+                _mainViewModel.ShowAnnouncementIfNeeded();
             _ = _mainViewModel.RunPostStartupTasksAsync();
         };
 
@@ -518,16 +509,120 @@ public partial class App : Application
         return "Light";
     }
 
-    public static string ResolveAppRoot()
+    public static string ResolveAppRoot(string? baseDirectory = null)
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        var startDir = string.IsNullOrWhiteSpace(baseDirectory) ? AppContext.BaseDirectory : baseDirectory;
+        var dir = new DirectoryInfo(startDir);
         for (int i = 0; i < 7 && dir is not null; i++)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "assets", "interface.json")))
+            if (File.Exists(Path.Combine(dir.FullName, "assets", "interface.json")) ||
+                File.Exists(Path.Combine(dir.FullName, "config", "update-pending.json")))
                 return dir.FullName;
             dir = dir.Parent;
         }
-        return AppContext.BaseDirectory;
+        return startDir;
+    }
+
+    internal static bool ExecutePendingUpdateOrLoadInterface(
+        string appRoot,
+        bool smokeUiMode,
+        UpdateService updateService,
+        out InterfaceDocument? interfaceDoc,
+        bool dryRunNoStart = false)
+    {
+        if (TryRunPendingUpdateRecovery(appRoot, smokeUiMode, updateService, dryRunNoStart))
+        {
+            interfaceDoc = null;
+            return true;
+        }
+
+        var assetsDir = Path.Combine(appRoot, "assets");
+        var savedLanguage = PeekSavedUiLanguage(appRoot);
+        var interfaceLoader = new InterfaceLoader();
+        var rollbackStore = updateService.RollbackStore;
+
+        try
+        {
+            interfaceDoc = interfaceLoader.Load(assetsDir, savedLanguage, bypassCache: true);
+            if (!smokeUiMode && rollbackStore.HasUnconfirmedUpdate)
+            {
+                ResourceEntryValidator.ValidateDirectory(assetsDir);
+                rollbackStore.ConfirmAndCleanup();
+            }
+            return false;
+        }
+        catch (Exception loadEx) when (!smokeUiMode && rollbackStore.HasUnconfirmedUpdate)
+        {
+            var rollback = rollbackStore.RollbackUnconfirmed(loadEx.Message, updateService.PendingStore);
+            if (!rollback.RolledBack)
+                throw;
+
+            Trace.WriteLine($"[HAA] {rollback.Message}");
+            interfaceLoader.ClearCache();
+            interfaceDoc = interfaceLoader.Load(assetsDir, savedLanguage, bypassCache: true);
+            return false;
+        }
+    }
+
+    internal static bool TryRunPendingUpdateRecovery(
+        string appRoot,
+        bool smokeUiMode,
+        UpdateService updateService,
+        bool dryRunNoStart = false)
+    {
+        if (smokeUiMode)
+            return false;
+
+        if (updateService.Pending is null)
+            return false;
+
+        if (!PeekAutoInstallUpdates(appRoot))
+            return false;
+
+        try
+        {
+            return updateService.LaunchPendingUpdate(dryRunNoStart: dryRunNoStart);
+        }
+        catch
+        {
+            // Fall through to normal launch if updater launch fails; user can retry in Settings.
+            return false;
+        }
+    }
+
+    internal static bool PeekAutoInstallUpdates(string appRoot)
+    {
+        try
+        {
+            var cfgPath = Path.Combine(appRoot, "config", "haa.json");
+            if (!File.Exists(cfgPath))
+                return true;
+
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(cfgPath));
+            if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.Name.Equals("update", StringComparison.OrdinalIgnoreCase) &&
+                        prop.Value.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    {
+                        foreach (var up in prop.Value.EnumerateObject())
+                        {
+                            if (up.Name.Equals("autoInstall", StringComparison.OrdinalIgnoreCase) &&
+                                up.Value.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
+                            {
+                                return up.Value.GetBoolean();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Malformed config must never prevent pending update recovery.
+        }
+        return true;
     }
 
     private static string PeekSavedUiLanguage(string appRoot)
@@ -579,8 +674,8 @@ public partial class App : Application
         catch { }
 
         _mainViewModel?.Dispose();
-        try { _instanceMutex?.ReleaseMutex(); } catch { }
-        _instanceMutex?.Dispose();
+        _singleInstanceGuard?.Dispose();
+        _singleInstanceGuard = null;
         base.OnExit(e);
     }
 }

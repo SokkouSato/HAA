@@ -138,6 +138,9 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly Action<string>? _onAccentColorChanged;
     private readonly Action<string> _onUpdateBannerChanged;
     private readonly Action? _onUiPreferencesChanged;
+    private readonly IScheduledTaskCommandRunner? _scheduledTaskCommandRunner;
+    private readonly Func<string>? _exePathProvider;
+    private readonly SemaphoreSlim _scheduleSyncGate = new(1, 1);
 
     private string _searchQuery = "";
     private string _accentColorInput = "#F0A020";
@@ -150,9 +153,12 @@ public sealed class SettingsViewModel : ObservableObject
     private double _downloadProgress;
     private string _updateStatus = "";
     private string _feedbackStatus = "";
+    private string _scheduleSyncStatus = "";
+    private Task<WakeTaskSyncResult>? _lastScheduleSyncTask;
     private string _resourceVersionOverride = "";
     private UpdateCheckResult? _lastCheckResult;
     private UpdateCheckResult? _lastResourceCheckResult;
+    private CombinedUpdateCheckResult? _lastCombinedCheckResult;
 
     public ConnectionViewModel Connection { get; }
     public ObservableCollection<SettingsCategoryItem> Categories { get; } = [];
@@ -245,7 +251,9 @@ public sealed class SettingsViewModel : ObservableObject
         Action<string> onThemeChanged,
         Action<string> onUpdateBannerChanged,
         Action? onUiPreferencesChanged = null,
-        Action<string>? onAccentColorChanged = null)
+        Action<string>? onAccentColorChanged = null,
+        IScheduledTaskCommandRunner? scheduledTaskCommandRunner = null,
+        Func<string>? exePathProvider = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
         _configStore = configStore;
@@ -259,6 +267,8 @@ public sealed class SettingsViewModel : ObservableObject
         _onAccentColorChanged = onAccentColorChanged;
         _onUpdateBannerChanged = onUpdateBannerChanged;
         _onUiPreferencesChanged = onUiPreferencesChanged;
+        _scheduledTaskCommandRunner = scheduledTaskCommandRunner;
+        _exePathProvider = exePathProvider;
         _activeProfile = configStore.Current.GetActiveProfile();
         _showAdvancedSettings = configStore.Current.Ui.ShowAdvancedSettings;
         _accentColorInput = App.NormalizeHexColor(configStore.Current.Ui.AccentColor);
@@ -279,7 +289,7 @@ public sealed class SettingsViewModel : ObservableObject
 
         configStore.Current.Schedule.EnsureSlotCount();
         for (int i = 0; i < configStore.Current.Schedule.Slots.Count; i++)
-            ScheduleSlots.Add(new ScheduleSlotViewModel(i, configStore.Current.Schedule.Slots[i], OnScheduleChanged));
+            ScheduleSlots.Add(new ScheduleSlotViewModel(i, configStore.Current.Schedule.Slots[i], () => OnScheduleChanged(forceSync: false)));
 
         _selectedCategory = Categories[0];
 
@@ -548,6 +558,14 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     // ---- Schedule Preferences ----
+    public string ScheduleSyncStatus
+    {
+        get => _scheduleSyncStatus;
+        private set => SetProperty(ref _scheduleSyncStatus, value);
+    }
+
+    public Task<WakeTaskSyncResult>? LastScheduleSyncTask => _lastScheduleSyncTask;
+
     public bool ScheduleWakeComputerAndLaunch
     {
         get => _configStore.Current.Schedule.WakeComputerAndLaunch;
@@ -556,7 +574,7 @@ public sealed class SettingsViewModel : ObservableObject
             if (_configStore.Current.Schedule.WakeComputerAndLaunch == value) return;
             _configStore.Current.Schedule.WakeComputerAndLaunch = value;
             OnPropertyChanged(nameof(ScheduleWakeComputerAndLaunch));
-            OnScheduleChanged();
+            OnScheduleChanged(forceSync: true);
         }
     }
 
@@ -608,11 +626,60 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    private void OnScheduleChanged()
+    private void OnScheduleChanged(bool forceSync = false)
     {
         _configStore.ScheduleSave();
-        if (_configStore.Current.Schedule.WakeComputerAndLaunch)
-            ScheduledTaskService.SyncWindowsWakeTasks(_configStore.Current.Schedule, Environment.ProcessPath ?? "");
+        // Always sync when WakeComputerAndLaunch is toggled (including true -> false deletion!)
+        // or when slot settings change while system wake tasks are enabled.
+        if (forceSync || _configStore.Current.Schedule.WakeComputerAndLaunch)
+        {
+            _lastScheduleSyncTask = SyncScheduleTasksAsync();
+        }
+    }
+
+    public async Task<WakeTaskSyncResult> SyncScheduleTasksAsync(CancellationToken ct = default)
+    {
+        await _scheduleSyncGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var src = _configStore.Current.Schedule;
+            src.EnsureSlotCount();
+            var snapshot = new ScheduleConfig
+            {
+                WakeComputerAndLaunch = src.WakeComputerAndLaunch,
+                ForceStart = src.ForceStart,
+                ShowWindowBeforeForceStart = src.ShowWindowBeforeForceStart,
+                NotifyBeforeRun = src.NotifyBeforeRun,
+                UseCustomProfilePerSlot = src.UseCustomProfilePerSlot,
+                Slots = src.Slots.Select(s => new ScheduleSlotConfig
+                {
+                    Enabled = s.Enabled,
+                    Hour = s.Hour,
+                    Minute = s.Minute,
+                    ProfileId = s.ProfileId,
+                }).ToList()
+            };
+
+            var exePath = _exePathProvider?.Invoke() ?? Environment.ProcessPath ?? "";
+            var result = await ScheduledTaskService.SyncWindowsWakeTasksAsync(
+                snapshot,
+                exePath,
+                _scheduledTaskCommandRunner,
+                ct).ConfigureAwait(false);
+
+            _dispatcher.BeginInvoke(() =>
+            {
+                ScheduleSyncStatus = result.Message;
+                if (!result.Ok)
+                    _dialogs.ShowToast("计划任务同步失败", result.Message, isError: true, systemNotify: false);
+            });
+
+            return result;
+        }
+        finally
+        {
+            _scheduleSyncGate.Release();
+        }
     }
 
     // ---- Runtime Preferences ----
@@ -1232,34 +1299,49 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     public bool HasPendingUpdate => _updateService.Pending is not null;
+    public bool LastResourceCoveredBySoftwareFullPackage => _lastCombinedCheckResult?.ResourceCoveredBySoftwareFullPackage == true;
+    public long LastSavedResourceBytes => _lastCombinedCheckResult?.SavedResourceBytes ?? 0;
 
     public async Task CheckUpdateAsync(bool silentIfLatest = false)
     {
         var softFeed = UpdateFeedUrl;
-        var resFeed = string.IsNullOrWhiteSpace(ResourceUpdateFeedUrl) ? softFeed : ResourceUpdateFeedUrl;
 
         IsCheckingUpdate = true;
         UpdateStatus = "正在检查软件与资源更新...";
         try
         {
-            var softTask = _updateService.CheckForUpdateAsync(softFeed, UpdateChannel, httpProxy: HttpProxy);
-            var resTask = _updateService.CheckForResourceUpdateAsync(resFeed, ResourceVersion, UpdateChannel, httpProxy: HttpProxy);
-            await Task.WhenAll(softTask, resTask);
+            var combined = await _updateService.CheckForUpdatesAsync(
+                softFeed,
+                ResourceUpdateFeedUrl,
+                ResourceVersion,
+                UpdateChannel,
+                httpProxy: HttpProxy);
 
-            var soft = softTask.Result;
-            var res = resTask.Result;
+            var soft = combined.Software;
+            var res = combined.Resource;
 
             _dispatcher.Invoke(() =>
             {
+                _lastCombinedCheckResult = combined;
                 _lastCheckResult = soft;
                 _lastResourceCheckResult = res;
+                OnPropertyChanged(nameof(LastResourceCoveredBySoftwareFullPackage));
+                OnPropertyChanged(nameof(LastSavedResourceBytes));
                 DownloadUpdateCommand.RaiseCanExecuteChanged();
                 DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
 
                 if (soft.HasUpdate && res.HasUpdate)
                 {
-                    UpdateStatus = $"软件有更新 v{soft.LatestVersion.TrimStart('v', 'V')} / 资源有更新 {res.LatestVersion}";
-                    _onUpdateBannerChanged($"检测到更新：软件 v{soft.LatestVersion.TrimStart('v', 'V')} / 资源 {res.LatestVersion}");
+                    if (combined.ResourceCoveredBySoftwareFullPackage)
+                    {
+                        UpdateStatus = $"软件有更新 v{soft.LatestVersion.TrimStart('v', 'V')}（完整包已包含资源 {res.LatestVersion}，自动下载将跳过重复资源包）";
+                        _onUpdateBannerChanged($"检测到软件更新：v{soft.LatestVersion.TrimStart('v', 'V')}（已含资源 {res.LatestVersion}）");
+                    }
+                    else
+                    {
+                        UpdateStatus = $"软件有更新 v{soft.LatestVersion.TrimStart('v', 'V')} / 资源有更新 {res.LatestVersion}";
+                        _onUpdateBannerChanged($"检测到更新：软件 v{soft.LatestVersion.TrimStart('v', 'V')} / 资源 {res.LatestVersion}");
+                    }
                     _dialogs.ShowToast("HAA", UpdateStatus, systemNotify: false, durationSeconds: 4.5);
                 }
                 else if (soft.HasUpdate)
@@ -1285,10 +1367,19 @@ public sealed class SettingsViewModel : ObservableObject
 
             if (AutoDownloadUpdates)
             {
-                if (res.HasUpdate && res.SelectedAsset is not null)
-                    await DownloadResourceUpdateAsync();
                 if (soft.HasUpdate && soft.SelectedAsset is not null)
+                {
                     await DownloadUpdateAsync();
+                    // Skip downloading the separate resource package when the full software package already covers the target resource version.
+                    if (res.HasUpdate && res.SelectedAsset is not null && !combined.ResourceCoveredBySoftwareFullPackage)
+                    {
+                        await DownloadResourceUpdateAsync();
+                    }
+                }
+                else if (res.HasUpdate && res.SelectedAsset is not null)
+                {
+                    await DownloadResourceUpdateAsync();
+                }
             }
         }
         catch (Exception ex)
@@ -1356,7 +1447,7 @@ public sealed class SettingsViewModel : ObservableObject
         {
             var resFeed = string.IsNullOrWhiteSpace(ResourceUpdateFeedUrl) ? UpdateFeedUrl : ResourceUpdateFeedUrl;
             var progress = new Progress<double>(p => _dispatcher.BeginInvoke(() => DownloadProgress = p * 100.0));
-            var newVer = await _updateService.DownloadAndApplyResourceAsync(
+            var result = await _updateService.DownloadAndPrepareResourceUpdateAsync(
                 resFeed,
                 _lastResourceCheckResult.SelectedAsset,
                 _lastResourceCheckResult.LatestVersion,
@@ -1365,15 +1456,35 @@ public sealed class SettingsViewModel : ObservableObject
 
             _dispatcher.Invoke(() =>
             {
-                _resourceVersionOverride = newVer;
-                _lastResourceCheckResult = _lastResourceCheckResult with { HasUpdate = false };
-                OnPropertyChanged(nameof(ResourceVersion));
-                DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
-                UpdateStatus = $"资源已更新至 {newVer}（无需重启）。";
-                _onUpdateBannerChanged(_lastCheckResult?.HasUpdate == true
-                    ? $"检测到软件更新：v{_lastCheckResult.LatestVersion.TrimStart('v', 'V')}"
-                    : "");
-                _dialogs.ShowToast("HAA", $"资源已更新至 {newVer}", systemNotify: false, durationSeconds: 4.5);
+                if (result.Mode == ResourceUpdateApplyMode.StagedForRestart)
+                {
+                    _lastResourceCheckResult = _lastResourceCheckResult with { HasUpdate = false };
+                    DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
+                    OnPropertyChanged(nameof(HasPendingUpdate));
+                    InstallPendingUpdateCommand.RaiseCanExecuteChanged();
+                    UpdateStatus = result.Message;
+                    _onUpdateBannerChanged($"资源更新 {result.TargetVersion} 已就绪，重启生效");
+                    _dialogs.ShowToast("HAA", $"资源更新 {result.TargetVersion} 已下载就绪，重启生效", systemNotify: false, durationSeconds: 5.0);
+                }
+                else if (result.Mode == ResourceUpdateApplyMode.SkippedHigherPrecedencePending)
+                {
+                    OnPropertyChanged(nameof(HasPendingUpdate));
+                    InstallPendingUpdateCommand.RaiseCanExecuteChanged();
+                    UpdateStatus = result.Message;
+                    _dialogs.ShowToast("HAA", result.Message, systemNotify: false, durationSeconds: 5.0);
+                }
+                else
+                {
+                    _resourceVersionOverride = result.TargetVersion;
+                    _lastResourceCheckResult = _lastResourceCheckResult with { HasUpdate = false };
+                    OnPropertyChanged(nameof(ResourceVersion));
+                    DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
+                    UpdateStatus = result.Message;
+                    _onUpdateBannerChanged(_lastCheckResult?.HasUpdate == true
+                        ? $"检测到软件更新：v{_lastCheckResult.LatestVersion.TrimStart('v', 'V')}"
+                        : "");
+                    _dialogs.ShowToast("HAA", $"资源已更新至 {result.TargetVersion}", systemNotify: false, durationSeconds: 4.5);
+                }
             });
         }
         catch (Exception ex)

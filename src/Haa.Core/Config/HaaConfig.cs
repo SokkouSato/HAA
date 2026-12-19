@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Haa.Core.Primitives;
 
 namespace Haa.Core.Config;
 
@@ -130,25 +131,91 @@ public sealed class ConnectionConfig
 
 public sealed class TaskEntryConfig
 {
-    public string Name { get; set; } = "";
-    public string Entry { get; set; } = "";
+    private string _instanceId = "";
+    private string _taskTypeId = "";
+    private string _displayName = "";
+    private string _entry = "";
+
+    /// <summary>Stable unique instance identifier distinguishing sibling copies of the same Entry.</summary>
+    public string InstanceId
+    {
+        get => _instanceId;
+        set => _instanceId = value ?? "";
+    }
+
+    /// <summary>Canonical interface.json template identity (Entry key, e.g. "Combat.Entry").</summary>
+    public string TaskTypeId
+    {
+        get => _taskTypeId;
+        set
+        {
+            _taskTypeId = value ?? "";
+            if (string.IsNullOrWhiteSpace(_entry) && !string.IsNullOrWhiteSpace(_taskTypeId))
+                _entry = _taskTypeId;
+        }
+    }
+
+    /// <summary>User-facing, renamable task display name.</summary>
+    public string DisplayName
+    {
+        get => _displayName;
+        set => _displayName = value ?? "";
+    }
+
+    /// <summary>Pipeline entry point executed by MaaFramework (canonicalized from interface.json).</summary>
+    public string Entry
+    {
+        get => !string.IsNullOrWhiteSpace(_entry) ? _entry : _taskTypeId;
+        set
+        {
+            _entry = value ?? "";
+            if (string.IsNullOrWhiteSpace(_taskTypeId) && !string.IsNullOrWhiteSpace(_entry))
+                _taskTypeId = _entry;
+        }
+    }
+
     public bool Enabled { get; set; } = true;
     public Dictionary<string, OptionValue> Options { get; set; } = new(StringComparer.Ordinal);
-}
 
-public sealed class OptionValue
-{
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Value { get; set; }
+    /// <summary>C# compatibility alias for DisplayName; new JSON serializes "displayName" instead of "name".</summary>
+    [JsonIgnore]
+    public string Name
+    {
+        get => _displayName;
+        set => _displayName = value ?? "";
+    }
 
+    /// <summary>Backward-compatible JSON deserializer hook for legacy haa.json "name" property.</summary>
+    [JsonPropertyName("name")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? SelectedCases { get; set; }
+    public string? LegacyName
+    {
+        get => null;
+        set
+        {
+            if (string.IsNullOrWhiteSpace(_displayName) && !string.IsNullOrWhiteSpace(value))
+                _displayName = value;
+        }
+    }
 
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public Dictionary<string, string>? Inputs { get; set; }
+    [JsonIgnore]
+    public string EffectiveTaskTypeId => !string.IsNullOrWhiteSpace(_taskTypeId) ? _taskTypeId : _entry;
 
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public Dictionary<string, OptionValue>? Children { get; set; }
+    /// <summary>
+    /// Runtime-only indicator that this task's template entry is currently absent from the loaded interface.json.
+    /// Never serialized to disk and never overwrites the user's persisted <see cref="Enabled"/> setting.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsTemplateMissing { get; set; }
+
+    public static string CreateInstanceId() => Guid.NewGuid().ToString("D");
+
+    public string EnsureInstanceId()
+    {
+        if (string.IsNullOrWhiteSpace(_instanceId))
+            _instanceId = CreateInstanceId();
+        return _instanceId;
+    }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]

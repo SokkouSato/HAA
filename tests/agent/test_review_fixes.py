@@ -185,6 +185,9 @@ class CommunityResultTests(unittest.TestCase):
         self.action._read_team_cost = Mock(return_value=(0, 98))
         self.action. _detect_lang_once = Mock(return_value="cn")
         self.helper.choose_filter = Mock(return_value=True)
+        self.module.match_mgr.fuzzy_match.side_effect = (
+            lambda text, target, *args, **kwargs: str(target).upper() in str(text).upper()
+        )
 
         # Only 4 slot titles recognized initially (SUB headers on slots 5-6 missed by OCR -> must auto-infer slot 5!)
         titles = [

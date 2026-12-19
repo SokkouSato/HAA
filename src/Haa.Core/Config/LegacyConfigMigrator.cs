@@ -1,6 +1,9 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Haa.Core.Interface;
+using Haa.Core.Primitives;
 
 namespace Haa.Core.Config;
 
@@ -10,7 +13,18 @@ namespace Haa.Core.Config;
 /// </summary>
 public static class LegacyConfigMigrator
 {
-    public static HaaConfig? TryMigrate(string appRoot, InterfaceDocument? interfaceDoc = null)
+    /// <summary>
+    /// Default built-in migration map for deliberate upstream interface.json task Entry renames
+    /// (<c>oldEntry -&gt; newEntry</c>). Callers may also pass an explicit override map to
+    /// <see cref="EnsureProfileTasksMatchInterface"/>, <see cref="FindTaskSpec"/>, or <see cref="TryMigrate"/>.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> DefaultEntryRenameMap { get; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+
+    public static HaaConfig? TryMigrate(
+        string appRoot,
+        InterfaceDocument? interfaceDoc = null,
+        IReadOnlyDictionary<string, string>? entryRenameMap = null)
     {
         var configDir = Path.Combine(appRoot, "config");
         var uiSettingsPath = Path.Combine(configDir, "ui-settings.json");
@@ -77,14 +91,18 @@ public static class LegacyConfigMigrator
 
         if (legacyProfilePath is not null)
         {
-            MigrateLegacyMfwProfile(legacyProfilePath, profile, interfaceDoc);
+            MigrateLegacyMfwProfile(legacyProfilePath, profile, interfaceDoc, entryRenameMap);
         }
 
-        EnsureProfileTasksMatchInterface(profile, interfaceDoc);
+        EnsureProfileTasksMatchInterface(profile, interfaceDoc, entryRenameMap);
         return cfg;
     }
 
-    private static void MigrateLegacyMfwProfile(string legacyPath, HaaProfile profile, InterfaceDocument? doc)
+    private static void MigrateLegacyMfwProfile(
+        string legacyPath,
+        HaaProfile profile,
+        InterfaceDocument? doc,
+        IReadOnlyDictionary<string, string>? entryRenameMap = null)
     {
         try
         {
@@ -101,32 +119,57 @@ public static class LegacyConfigMigrator
             if (TryFindNestedString(root, "resource", out var resName) && !string.IsNullOrWhiteSpace(resName))
                 profile.Resource = resName;
 
-            // Checked tasks
-            var enabledNames = new HashSet<string>(StringComparer.Ordinal);
+            // Checked tasks: prioritize Entry match, preserve custom names, order, options & duplicates
             if (root["tasks"] is JsonArray taskArr)
             {
+                var migratedTasks = new List<TaskEntryConfig>();
                 foreach (var item in taskArr.OfType<JsonObject>())
                 {
-                    if (TryGetString(item, "name", out var tName))
-                    {
-                        var enabled = !TryGetBool(item, "enabled", out var en) || en;
-                        if (enabled)
-                            enabledNames.Add(tName);
-                    }
-                }
-            }
+                    TryGetString(item, "instanceId", out var tInstanceId);
+                    TryGetString(item, "taskTypeId", out var tTypeId);
+                    TryGetString(item, "entry", out var tEntry);
+                    TryGetString(item, "displayName", out var tDisplayName);
+                    if (string.IsNullOrWhiteSpace(tDisplayName))
+                        TryGetString(item, "name", out tDisplayName);
 
-            if (doc is not null && enabledNames.Count > 0)
-            {
-                foreach (var t in doc.Tasks)
-                {
-                    profile.Tasks.Add(new TaskEntryConfig
+                    if (string.IsNullOrWhiteSpace(tTypeId) && string.IsNullOrWhiteSpace(tEntry) && string.IsNullOrWhiteSpace(tDisplayName))
+                        continue;
+
+                    var enabled = !TryGetBool(item, "enabled", out var en) || en;
+                    var spec = doc is not null ? FindTaskSpec(doc, tTypeId, tEntry, tDisplayName, entryRenameMap) : null;
+
+                    var fallbackKey = !string.IsNullOrWhiteSpace(tTypeId)
+                        ? tTypeId
+                        : (!string.IsNullOrWhiteSpace(tEntry) ? tEntry : tDisplayName);
+                    var resolvedTypeId = spec?.Entry ?? fallbackKey;
+                    var resolvedEntry = spec?.Entry
+                        ?? (!string.IsNullOrWhiteSpace(tEntry) ? tEntry : resolvedTypeId);
+                    var resolvedDisplayName = !string.IsNullOrWhiteSpace(tDisplayName)
+                        ? tDisplayName
+                        : (spec?.Name ?? resolvedTypeId);
+
+                    var migratedEntry = new TaskEntryConfig
                     {
-                        Name = t.Name,
-                        Entry = t.Entry,
-                        Enabled = enabledNames.Contains(t.Name)
-                    });
+                        InstanceId = tInstanceId,
+                        TaskTypeId = resolvedTypeId,
+                        Entry = resolvedEntry,
+                        DisplayName = resolvedDisplayName,
+                        Enabled = enabled,
+                        IsTemplateMissing = doc is not null && spec is null
+                    };
+
+                    if (item["options"] is JsonObject optionsObj)
+                    {
+                        var parsedOpts = optionsObj.Deserialize<Dictionary<string, OptionValue>>(ConfigStore.SerializerOptions);
+                        if (parsedOpts is not null)
+                            migratedEntry.Options = new Dictionary<string, OptionValue>(parsedOpts, StringComparer.Ordinal);
+                    }
+
+                    migratedTasks.Add(migratedEntry);
                 }
+
+                if (migratedTasks.Count > 0)
+                    profile.Tasks = migratedTasks;
             }
         }
         catch (Exception)
@@ -135,37 +178,219 @@ public static class LegacyConfigMigrator
         }
     }
 
-    public static void EnsureProfileTasksMatchInterface(HaaProfile profile, InterfaceDocument? doc)
+    /// <summary>
+    /// Generates a deterministic internal SHA-256-derived 128-bit ID (formatted as a standard lowercase hyphenated
+    /// GUID string <c>"D"</c>) from the UTF-8 seed
+    /// <c>haa:task-instance:v1|{profileId}|{taskTypeKey}|{occurrenceIndex}</c>
+    /// (with <c>|dup:{collisionSalt}</c> appended when <paramref name="collisionSalt"/> is non-zero).
+    /// </summary>
+    /// <remarks>
+    /// This is a deterministic internal SHA-256-derived identifier rather than an RFC 4122 / RFC 9562 UUIDv5
+    /// (which hashes with SHA-1 in big-endian network byte order). The first 16 bytes of the SHA-256 digest have
+    /// version/variant bits stamped at offsets 6 and 8 and are passed directly to <see cref="Guid(ReadOnlySpan{byte})"/>
+    /// (equivalent to .NET <c>new Guid(byte[])</c>), which interprets <c>Data1</c>/<c>Data2</c>/<c>Data3</c> in
+    /// little-endian byte order. Never change this hash format or byte layout, and always preserve existing
+    /// persisted <see cref="TaskEntryConfig.InstanceId"/> values unchanged across loads and upgrades.
+    /// </remarks>
+    public static string CreateDeterministicInstanceId(string? profileId, string taskTypeKey, int occurrenceIndex, int collisionSalt = 0)
     {
-        if (doc is null) return;
+        var normProfile = string.IsNullOrWhiteSpace(profileId) ? "default" : profileId.Trim();
+        var normType = string.IsNullOrWhiteSpace(taskTypeKey) ? "unknown" : taskTypeKey.Trim();
+        var seed = collisionSalt == 0
+            ? $"haa:task-instance:v1|{normProfile}|{normType}|{occurrenceIndex}"
+            : $"haa:task-instance:v1|{normProfile}|{normType}|{occurrenceIndex}|dup:{collisionSalt}";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed));
+        Span<byte> guidBytes = stackalloc byte[16];
+        hash.AsSpan(0, 16).CopyTo(guidBytes);
+        guidBytes[6] = (byte)((guidBytes[6] & 0x0F) | 0x50);
+        guidBytes[8] = (byte)((guidBytes[8] & 0x3F) | 0x80);
+        return new Guid(guidBytes).ToString("D");
+    }
 
-        var existingByName = profile.Tasks
-            .Where(t => !string.IsNullOrWhiteSpace(t.Name))
-            .GroupBy(t => t.Name, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+    private static string? ResolveRenamedEntry(string? entryKey, IReadOnlyDictionary<string, string>? entryRenameMap)
+    {
+        if (string.IsNullOrWhiteSpace(entryKey))
+            return null;
 
-        var synced = new List<TaskEntryConfig>();
-        // Keep user's existing task order for known interface tasks
-        foreach (var existing in profile.Tasks)
+        var current = entryKey.Trim();
+        var visited = new HashSet<string>(StringComparer.Ordinal) { current };
+        var mapped = false;
+
+        for (int hop = 0; hop < 8; hop++)
         {
-            var spec = doc.Tasks.FirstOrDefault(t => string.Equals(t.Name, existing.Name, StringComparison.Ordinal));
-            if (spec is not null)
+            string? next = null;
+            if (entryRenameMap is not null &&
+                entryRenameMap.TryGetValue(current, out var explicitTarget) &&
+                !string.IsNullOrWhiteSpace(explicitTarget))
             {
-                existing.Entry = spec.Entry;
-                synced.Add(existing);
+                next = explicitTarget.Trim();
+            }
+            else if (DefaultEntryRenameMap.TryGetValue(current, out var defaultTarget) &&
+                     !string.IsNullOrWhiteSpace(defaultTarget))
+            {
+                next = defaultTarget.Trim();
+            }
+
+            if (next is null || !visited.Add(next))
+                break;
+
+            current = next;
+            mapped = true;
+        }
+
+        return mapped ? current : null;
+    }
+
+    public static InterfaceTaskConfig? FindTaskSpec(
+        InterfaceDocument doc,
+        string? taskTypeId,
+        string? entry,
+        string? displayName,
+        IReadOnlyDictionary<string, string>? entryRenameMap = null)
+    {
+        if (!string.IsNullOrWhiteSpace(taskTypeId))
+        {
+            var byType = doc.Tasks.FirstOrDefault(t => string.Equals(t.Entry, taskTypeId, StringComparison.Ordinal));
+            if (byType is not null) return byType;
+
+            var renamedType = ResolveRenamedEntry(taskTypeId, entryRenameMap);
+            if (renamedType is not null)
+            {
+                var byRenamedType = doc.Tasks.FirstOrDefault(t => string.Equals(t.Entry, renamedType, StringComparison.Ordinal));
+                if (byRenamedType is not null) return byRenamedType;
             }
         }
 
-        // Append any newly added tasks from interface.json
+        if (!string.IsNullOrWhiteSpace(entry))
+        {
+            var byEntry = doc.Tasks.FirstOrDefault(t => string.Equals(t.Entry, entry, StringComparison.Ordinal));
+            if (byEntry is not null) return byEntry;
+
+            var renamedEntry = ResolveRenamedEntry(entry, entryRenameMap);
+            if (renamedEntry is not null)
+            {
+                var byRenamedEntry = doc.Tasks.FirstOrDefault(t => string.Equals(t.Entry, renamedEntry, StringComparison.Ordinal));
+                if (byRenamedEntry is not null) return byRenamedEntry;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(entry) && !string.IsNullOrWhiteSpace(taskTypeId))
+        {
+            var byTypeName = doc.Tasks.FirstOrDefault(t => string.Equals(t.Name, taskTypeId, StringComparison.Ordinal));
+            if (byTypeName is not null) return byTypeName;
+        }
+
+        // Fall back to DisplayName only for legacy records that did not record TaskTypeId/Entry;
+        // never re-bind an explicit but temporarily missing Entry onto a different task sharing a user DisplayName.
+        if (string.IsNullOrWhiteSpace(taskTypeId) && string.IsNullOrWhiteSpace(entry) && !string.IsNullOrWhiteSpace(displayName))
+        {
+            var byName = doc.Tasks.FirstOrDefault(t => string.Equals(t.Name, displayName, StringComparison.Ordinal));
+            if (byName is not null) return byName;
+
+            var byLabel = doc.Tasks.FirstOrDefault(t => string.Equals(t.Label, displayName, StringComparison.Ordinal));
+            if (byLabel is not null) return byLabel;
+        }
+
+        return null;
+    }
+
+    public static void EnsureProfileTasksMatchInterface(
+        HaaProfile profile,
+        InterfaceDocument? doc,
+        IReadOnlyDictionary<string, string>? entryRenameMap = null)
+    {
+        profile.Tasks ??= [];
+
+        var seenInstanceIds = new HashSet<string>(StringComparer.Ordinal);
+        var occurrenceByType = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        string AllocateUniqueInstanceId(string? existingId, string typeKey)
+        {
+            var occ = occurrenceByType.TryGetValue(typeKey, out var count) ? count : 0;
+            occurrenceByType[typeKey] = occ + 1;
+
+            if (!string.IsNullOrWhiteSpace(existingId) && seenInstanceIds.Add(existingId))
+                return existingId;
+
+            for (int salt = 0; ; salt++)
+            {
+                var candidate = CreateDeterministicInstanceId(profile.Id, typeKey, occ, salt);
+                if (seenInstanceIds.Add(candidate))
+                    return candidate;
+            }
+        }
+
+        if (doc is null)
+        {
+            foreach (var existing in profile.Tasks)
+            {
+                existing.Options ??= new Dictionary<string, OptionValue>(StringComparer.Ordinal);
+                var typeKey = !string.IsNullOrWhiteSpace(existing.EffectiveTaskTypeId)
+                    ? existing.EffectiveTaskTypeId
+                    : existing.DisplayName;
+                if (string.IsNullOrWhiteSpace(existing.TaskTypeId) && !string.IsNullOrWhiteSpace(typeKey))
+                    existing.TaskTypeId = typeKey;
+                if (string.IsNullOrWhiteSpace(existing.Entry) && !string.IsNullOrWhiteSpace(existing.TaskTypeId))
+                    existing.Entry = existing.TaskTypeId;
+                if (string.IsNullOrWhiteSpace(existing.DisplayName))
+                    existing.DisplayName = typeKey;
+                existing.IsTemplateMissing = false;
+                existing.InstanceId = AllocateUniqueInstanceId(existing.InstanceId, typeKey);
+            }
+            return;
+        }
+
+        var matchedTypeIds = new HashSet<string>(StringComparer.Ordinal);
+        var synced = new List<TaskEntryConfig>(profile.Tasks.Count + doc.Tasks.Count);
+
+        // Keep user's existing task order, InstanceId, DisplayName, Enabled state, Options, ALL duplicate same-Entry
+        // copies, and any task whose template is temporarily absent from interface.json (marked IsTemplateMissing=true).
+        foreach (var existing in profile.Tasks)
+        {
+            existing.Options ??= new Dictionary<string, OptionValue>(StringComparer.Ordinal);
+
+            var spec = FindTaskSpec(doc, existing.TaskTypeId, existing.Entry, existing.DisplayName, entryRenameMap);
+            if (spec is null)
+            {
+                var missingTypeKey = !string.IsNullOrWhiteSpace(existing.EffectiveTaskTypeId)
+                    ? existing.EffectiveTaskTypeId
+                    : existing.DisplayName;
+                if (string.IsNullOrWhiteSpace(existing.TaskTypeId) && !string.IsNullOrWhiteSpace(missingTypeKey))
+                    existing.TaskTypeId = missingTypeKey;
+                if (string.IsNullOrWhiteSpace(existing.Entry) && !string.IsNullOrWhiteSpace(existing.TaskTypeId))
+                    existing.Entry = existing.TaskTypeId;
+                if (string.IsNullOrWhiteSpace(existing.DisplayName))
+                    existing.DisplayName = missingTypeKey;
+                existing.InstanceId = AllocateUniqueInstanceId(existing.InstanceId, missingTypeKey);
+                existing.IsTemplateMissing = true;
+                synced.Add(existing);
+                continue;
+            }
+
+            existing.TaskTypeId = spec.Entry;
+            existing.Entry = spec.Entry;
+            if (string.IsNullOrWhiteSpace(existing.DisplayName))
+                existing.DisplayName = spec.Name;
+            existing.InstanceId = AllocateUniqueInstanceId(existing.InstanceId, spec.Entry);
+            existing.IsTemplateMissing = false;
+
+            matchedTypeIds.Add(spec.Entry);
+            synced.Add(existing);
+        }
+
+        // Append any newly added tasks from interface.json that have no instance yet
         foreach (var spec in doc.Tasks)
         {
-            if (!existingByName.ContainsKey(spec.Name))
+            if (!matchedTypeIds.Contains(spec.Entry))
             {
                 synced.Add(new TaskEntryConfig
                 {
-                    Name = spec.Name,
+                    InstanceId = AllocateUniqueInstanceId(null, spec.Entry),
+                    TaskTypeId = spec.Entry,
                     Entry = spec.Entry,
-                    Enabled = spec.DefaultCheck
+                    DisplayName = spec.Name,
+                    Enabled = spec.DefaultCheck,
+                    IsTemplateMissing = false
                 });
             }
         }

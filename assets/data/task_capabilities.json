@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "tasks": {
+    "Startup.Entry": {
+      "isStartupPanel": true
+    },
+    "Dungeon.Entry": {
+      "supportsFormation": true,
+      "supportsCombatScript": true,
+      "combatScriptTargetNode": "Global.AutoCombat",
+      "teamOption": "select_team",
+      "replacedHiddenOptions": [
+        "json_load",
+        "select_json",
+        "select_support",
+        "select_json_support",
+        "select_support_notlist_basic_info",
+        "select_support_notlist",
+        "A",
+        "B",
+        "select_formation",
+        "select_combat_list"
+      ]
+    },
+    "Combat.Entry": {
+      "supportsFormation": true,
+      "supportsCombatScript": true,
+      "combatScriptTargetNode": "Global.AutoCombat",
+      "teamOption": "select_team",
+      "replacedHiddenOptions": [
+        "json_load",
+        "select_json",
+        "select_support",
+        "select_json_support",
+        "select_support_notlist_basic_info",
+        "select_support_notlist",
+        "A",
+        "B",
+        "select_formation",
+        "select_combat_list"
+      ]
+    },
+    "CheckWeeklyMissions.Entry": {
+      "advancedOptions": [
+        "force_open_support"
+      ]
+    },
+    "Reward.Entry": {}
+  }
+}

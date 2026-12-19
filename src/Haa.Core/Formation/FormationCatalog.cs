@@ -1,6 +1,13 @@
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace Haa.Core.Formation;
+
+public sealed record FormationCatalogLoadStats(
+    bool UsedIconIndex,
+    int IndexHits,
+    int FallbackScans,
+    double ElapsedMs);
 
 public sealed record CharacterCardEntry(
     string Key,
@@ -64,6 +71,15 @@ public sealed record ElementDescriptor(
 
 public sealed class FormationCatalog
 {
+    public const string IconIndexFileName = "catalog_icons.json";
+    private const int SupportedIconIndexSchemaVersion = 1;
+
+    private static long _totalLoadCount;
+    private static long _totalCardPathScanCount;
+
+    public static long TotalLoadCount => Volatile.Read(ref _totalLoadCount);
+    public static long TotalCardPathScanCount => Volatile.Read(ref _totalCardPathScanCount);
+
     private static readonly (string Key, string Zh)[] OrderedElements =
     [
         ("default", "FREE / 全自由"),
@@ -163,6 +179,7 @@ public sealed class FormationCatalog
     public IReadOnlyList<CommunityEntry> Communities { get; }
     public IReadOnlyList<ElementDescriptor> SupportElements { get; }
     public IReadOnlyDictionary<string, string> ArEffectLabels { get; }
+    public FormationCatalogLoadStats LoadStats { get; }
 
     private FormationCatalog(
         string appRoot,
@@ -172,7 +189,8 @@ public sealed class FormationCatalog
         List<ArCardEntry> arCards,
         List<CommunityEntry> communities,
         List<ElementDescriptor> supportElements,
-        Dictionary<string, string> arEffectLabels)
+        Dictionary<string, string> arEffectLabels,
+        FormationCatalogLoadStats loadStats)
     {
         AppRoot = appRoot;
         ImageRoot = imageRoot;
@@ -182,6 +200,7 @@ public sealed class FormationCatalog
         Communities = communities;
         SupportElements = supportElements;
         ArEffectLabels = arEffectLabels;
+        LoadStats = loadStats;
 
         foreach (var c in characters)
         {
@@ -252,8 +271,13 @@ public sealed class FormationCatalog
     public CommunityEntry? FindCommunity(string? communityId)
         => string.IsNullOrWhiteSpace(communityId) ? null : _communityById.GetValueOrDefault(communityId.Trim());
 
-    public static FormationCatalog Load(string appRoot)
+    public static FormationCatalog Load(string appRoot) => Load(appRoot, useIconIndex: true);
+
+    public static FormationCatalog Load(string appRoot, bool useIconIndex)
     {
+        Interlocked.Increment(ref _totalLoadCount);
+        var sw = Stopwatch.StartNew();
+
         var fullRoot = Path.GetFullPath(appRoot);
         var imageRoot = PickExistingDir(
             Path.Combine(fullRoot, "assets", "resource", "base", "image"),
@@ -264,15 +288,21 @@ public sealed class FormationCatalog
             Path.Combine(fullRoot, "resource", "index"),
             Path.Combine(fullRoot, "assets", "resource", "index"));
 
+        var iconIndex = useIconIndex
+            ? TryLoadIconIndex(Path.Combine(indexRoot, IconIndexFileName))
+            : null;
+        int indexHits = 0;
+        int fallbackScans = 0;
+
         var (nameMap, communityNameMap, effectLabels) = LoadNamesFile(Path.Combine(indexRoot, "character_names.json"));
 
-        var characters = new List<CharacterCardEntry>(900);
-        LoadHighStarCharacters(Path.Combine(indexRoot, "characters.json"), imageRoot, nameMap, characters);
-        LoadLowStarCharacters(Path.Combine(indexRoot, "characters_lowstar.json"), imageRoot, nameMap, characters);
+        var characters = new List<CharacterCardEntry>(1100);
+        LoadHighStarCharacters(Path.Combine(indexRoot, "characters.json"), imageRoot, nameMap, iconIndex, characters, ref indexHits, ref fallbackScans);
+        LoadLowStarCharacters(Path.Combine(indexRoot, "characters_lowstar.json"), imageRoot, nameMap, iconIndex, characters, ref indexHits, ref fallbackScans);
 
         // Fallback if characters.json was absent: scan character folders
         if (characters.Count == 0)
-            ScanCharactersFromDisk(imageRoot, nameMap, characters);
+            ScanCharactersFromDisk(imageRoot, nameMap, characters, ref fallbackScans);
 
         characters.Sort((a, b) =>
         {
@@ -284,9 +314,9 @@ public sealed class FormationCatalog
         });
 
         var arCards = new List<ArCardEntry>(320);
-        LoadArCards(Path.Combine(indexRoot, "ar.json"), imageRoot, arCards);
+        LoadArCards(Path.Combine(indexRoot, "ar.json"), imageRoot, iconIndex, arCards, ref indexHits, ref fallbackScans);
         if (arCards.Count == 0)
-            ScanArCardsFromDisk(imageRoot, arCards);
+            ScanArCardsFromDisk(imageRoot, arCards, ref fallbackScans);
         arCards.Sort((a, b) =>
         {
             var boostCmp = b.HasDropBoost.CompareTo(a.HasDropBoost);
@@ -296,10 +326,148 @@ public sealed class FormationCatalog
             return string.Compare(a.Id, b.Id, StringComparison.OrdinalIgnoreCase);
         });
 
-        var communities = LoadCommunities(Path.Combine(indexRoot, "ui.json"), imageRoot, communityNameMap);
-        var supportElements = BuildSupportElements(imageRoot);
+        var communities = LoadCommunities(Path.Combine(indexRoot, "ui.json"), imageRoot, communityNameMap, iconIndex, ref indexHits, ref fallbackScans);
+        var supportElements = BuildSupportElements(imageRoot, iconIndex, ref indexHits, ref fallbackScans);
 
-        return new FormationCatalog(fullRoot, imageRoot, indexRoot, characters, arCards, communities, supportElements, effectLabels);
+        sw.Stop();
+        var stats = new FormationCatalogLoadStats(
+            UsedIconIndex: iconIndex is not null,
+            IndexHits: indexHits,
+            FallbackScans: fallbackScans,
+            ElapsedMs: sw.Elapsed.TotalMilliseconds);
+
+        return new FormationCatalog(fullRoot, imageRoot, indexRoot, characters, arCards, communities, supportElements, effectLabels, stats);
+    }
+
+    private sealed class CatalogIconIndex
+    {
+        public Dictionary<string, string>? Characters { get; init; }
+        public Dictionary<string, string>? ArCards { get; init; }
+        public Dictionary<string, string>? Communities { get; init; }
+        public Dictionary<string, (string Element, string Support)>? SupportElements { get; init; }
+    }
+
+    private static CatalogIconIndex? TryLoadIconIndex(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+
+        try
+        {
+            using var fs = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(fs);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return null;
+
+            if (root.TryGetProperty("schema_version", out var verEl) &&
+                (!verEl.TryGetInt32(out var ver) || ver != SupportedIconIndexSchemaVersion))
+            {
+                return null;
+            }
+
+            Dictionary<string, string>? chars = null;
+            if (root.TryGetProperty("characters", out var charsEl) && charsEl.ValueKind == JsonValueKind.Object)
+            {
+                chars = new Dictionary<string, string>(1100, StringComparer.OrdinalIgnoreCase);
+                foreach (var prop in charsEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                        chars[prop.Name] = prop.Value.GetString() ?? "";
+                }
+            }
+
+            Dictionary<string, string>? ar = null;
+            if (root.TryGetProperty("ar", out var arEl) && arEl.ValueKind == JsonValueKind.Object)
+            {
+                ar = new Dictionary<string, string>(320, StringComparer.OrdinalIgnoreCase);
+                foreach (var prop in arEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                        ar[prop.Name] = prop.Value.GetString() ?? "";
+                }
+            }
+
+            Dictionary<string, string>? comms = null;
+            if (root.TryGetProperty("communities", out var commsEl) && commsEl.ValueKind == JsonValueKind.Object)
+            {
+                comms = new Dictionary<string, string>(32, StringComparer.OrdinalIgnoreCase);
+                foreach (var prop in commsEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                        comms[prop.Name] = prop.Value.GetString() ?? "";
+                }
+            }
+
+            Dictionary<string, (string Element, string Support)>? support = null;
+            if (root.TryGetProperty("support_elements", out var supEl) && supEl.ValueKind == JsonValueKind.Object)
+            {
+                support = new Dictionary<string, (string Element, string Support)>(16, StringComparer.OrdinalIgnoreCase);
+                foreach (var prop in supEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.Object)
+                        continue;
+                    if (!prop.Value.TryGetProperty("element", out var eEl) || eEl.ValueKind != JsonValueKind.String)
+                        continue;
+                    if (!prop.Value.TryGetProperty("support", out var sEl) || sEl.ValueKind != JsonValueKind.String)
+                        continue;
+                    support[prop.Name] = (eEl.GetString() ?? "", sEl.GetString() ?? "");
+                }
+            }
+
+            if (chars is null && ar is null && comms is null && support is null)
+                return null;
+
+            return new CatalogIconIndex
+            {
+                Characters = chars,
+                ArCards = ar,
+                Communities = comms,
+                SupportElements = support,
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool TryResolveIndexedIconPath(string imageRoot, string? relPath, out string fullPath)
+    {
+        fullPath = "";
+        if (relPath is null)
+            return false;
+        if (relPath.Length == 0)
+            return true;
+
+        if (relPath.IndexOf('\\') >= 0 ||
+            relPath.IndexOf(':') >= 0 ||
+            relPath[0] == '/' ||
+            Path.IsPathRooted(relPath))
+        {
+            return false;
+        }
+
+        int start = 0;
+        while (start <= relPath.Length)
+        {
+            int slash = relPath.IndexOf('/', start);
+            int len = (slash < 0 ? relPath.Length : slash) - start;
+            if (len == 0 ||
+                (len == 1 && relPath[start] == '.') ||
+                (len == 2 && relPath[start] == '.' && relPath[start + 1] == '.'))
+            {
+                return false;
+            }
+            if (slash < 0)
+                break;
+            start = slash + 1;
+        }
+
+        fullPath = Path.Combine(
+            imageRoot,
+            Path.DirectorySeparatorChar == '/' ? relPath : relPath.Replace('/', Path.DirectorySeparatorChar));
+        return true;
     }
 
     private static string PickExistingDir(params string[] candidates)
@@ -334,7 +502,8 @@ public sealed class FormationCatalog
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            using var fs = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(fs);
             var root = doc.RootElement;
             if (root.TryGetProperty("characters", out var chObj) && chObj.ValueKind == JsonValueKind.Object)
             {
@@ -433,16 +602,21 @@ public sealed class FormationCatalog
         string jsonPath,
         string imageRoot,
         Dictionary<string, NameEntry> names,
-        List<CharacterCardEntry> target)
+        CatalogIconIndex? iconIndex,
+        List<CharacterCardEntry> target,
+        ref int indexHits,
+        ref int fallbackScans)
     {
         if (!File.Exists(jsonPath))
             return;
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+            using var fs = File.OpenRead(jsonPath);
+            using var doc = JsonDocument.Parse(fs);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
 
+            var charIcons = iconIndex?.Characters;
             foreach (var charProp in doc.RootElement.EnumerateObject())
             {
                 if (charProp.Value.ValueKind != JsonValueKind.Object) continue;
@@ -462,8 +636,22 @@ public sealed class FormationCatalog
                     var rarity = v.TryGetProperty("rarity", out var r) && r.TryGetInt32(out var rv) ? rv : 3;
                     var element = v.TryGetProperty("element", out var e) ? e.GetString() ?? "" : "";
                     var weapon = v.TryGetProperty("weapon", out var w) ? w.GetString() ?? "" : "";
-                    var relPath = v.TryGetProperty("path", out var p) ? p.GetString() ?? $"character/{key}/{vid:D2}" : $"character/{key}/{vid:D2}";
-                    var icon = ResolveCharacterIcon(imageRoot, relPath);
+                    var uniqueId = $"{key}:{vid:D2}";
+                    string icon;
+                    if (charIcons is not null &&
+                        charIcons.TryGetValue(uniqueId, out var indexedRel) &&
+                        TryResolveIndexedIconPath(imageRoot, indexedRel, out var indexedIcon))
+                    {
+                        icon = indexedIcon;
+                        indexHits++;
+                    }
+                    else
+                    {
+                        var relPath = v.TryGetProperty("path", out var p) ? p.GetString() ?? $"character/{key}/{vid:D2}" : $"character/{key}/{vid:D2}";
+                        icon = ResolveCharacterIcon(imageRoot, relPath);
+                        fallbackScans++;
+                        Interlocked.Increment(ref _totalCardPathScanCount);
+                    }
 
                     target.Add(new CharacterCardEntry(
                         Key: key,
@@ -491,16 +679,21 @@ public sealed class FormationCatalog
         string jsonPath,
         string imageRoot,
         Dictionary<string, NameEntry> names,
-        List<CharacterCardEntry> target)
+        CatalogIconIndex? iconIndex,
+        List<CharacterCardEntry> target,
+        ref int indexHits,
+        ref int fallbackScans)
     {
         if (!File.Exists(jsonPath))
             return;
 
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+            using var fs = File.OpenRead(jsonPath);
+            using var doc = JsonDocument.Parse(fs);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
 
+            var charIcons = iconIndex?.Characters;
             foreach (var charProp in doc.RootElement.EnumerateObject())
             {
                 if (charProp.Value.ValueKind != JsonValueKind.Object) continue;
@@ -522,8 +715,22 @@ public sealed class FormationCatalog
                     var weapon = string.Equals(baseWeapon, "varies", StringComparison.OrdinalIgnoreCase)
                         ? (v.TryGetProperty("weapon", out var vw) ? vw.GetString() ?? "" : "")
                         : baseWeapon;
-                    var relPath = v.TryGetProperty("path", out var p) ? p.GetString() ?? $"character/{key}/{elemKey}" : $"character/{key}/{elemKey}";
-                    var icon = ResolveCharacterIcon(imageRoot, relPath);
+                    var uniqueId = $"{key}:{elemKey}";
+                    string icon;
+                    if (charIcons is not null &&
+                        charIcons.TryGetValue(uniqueId, out var indexedRel) &&
+                        TryResolveIndexedIconPath(imageRoot, indexedRel, out var indexedIcon))
+                    {
+                        icon = indexedIcon;
+                        indexHits++;
+                    }
+                    else
+                    {
+                        var relPath = v.TryGetProperty("path", out var p) ? p.GetString() ?? $"character/{key}/{elemKey}" : $"character/{key}/{elemKey}";
+                        icon = ResolveCharacterIcon(imageRoot, relPath);
+                        fallbackScans++;
+                        Interlocked.Increment(ref _totalCardPathScanCount);
+                    }
 
                     target.Add(new CharacterCardEntry(
                         Key: key,
@@ -547,7 +754,11 @@ public sealed class FormationCatalog
         }
     }
 
-    private static void ScanCharactersFromDisk(string imageRoot, Dictionary<string, NameEntry> names, List<CharacterCardEntry> target)
+    private static void ScanCharactersFromDisk(
+        string imageRoot,
+        Dictionary<string, NameEntry> names,
+        List<CharacterCardEntry> target,
+        ref int fallbackScans)
     {
         var charRoot = Path.Combine(imageRoot, "character");
         if (!Directory.Exists(charRoot)) return;
@@ -561,6 +772,8 @@ public sealed class FormationCatalog
             {
                 var subName = Path.GetFileName(sub);
                 var icon = ResolveCharacterIcon(imageRoot, $"character/{key}/{subName}");
+                fallbackScans++;
+                Interlocked.Increment(ref _totalCardPathScanCount);
                 if (int.TryParse(subName, out var vid) && vid > 0)
                 {
                     target.Add(new CharacterCardEntry(key, vid, "", false, 4, "", "", zh, ne?.Jp ?? "", en, ne?.Aliases ?? [], icon));
@@ -573,14 +786,22 @@ public sealed class FormationCatalog
         }
     }
 
-    private static void LoadArCards(string jsonPath, string imageRoot, List<ArCardEntry> target)
+    private static void LoadArCards(
+        string jsonPath,
+        string imageRoot,
+        CatalogIconIndex? iconIndex,
+        List<ArCardEntry> target,
+        ref int indexHits,
+        ref int fallbackScans)
     {
         if (!File.Exists(jsonPath))
             return;
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+            using var fs = File.OpenRead(jsonPath);
+            using var doc = JsonDocument.Parse(fs);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+            var arIcons = iconIndex?.ArCards;
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
                 if (prop.Value.ValueKind != JsonValueKind.Object) continue;
@@ -603,13 +824,27 @@ public sealed class FormationCatalog
                     foreach (var ep in eff.EnumerateObject())
                         effects[ep.Name] = ep.Value.GetString() ?? "self";
                 }
-                var relPath = v.TryGetProperty("path", out var p) ? p.GetString() ?? $"ar/{id}.png" : $"ar/{id}.png";
-                var norm = NormalizeRelImagePath(relPath);
-                if (!norm.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
-                    norm += ".png";
-                var iconPath = Path.Combine(imageRoot, norm.Replace('/', Path.DirectorySeparatorChar));
-                if (!File.Exists(iconPath))
-                    iconPath = "";
+
+                string iconPath;
+                if (arIcons is not null &&
+                    arIcons.TryGetValue(id, out var indexedRel) &&
+                    TryResolveIndexedIconPath(imageRoot, indexedRel, out var indexedIcon))
+                {
+                    iconPath = indexedIcon;
+                    indexHits++;
+                }
+                else
+                {
+                    var relPath = v.TryGetProperty("path", out var p) ? p.GetString() ?? $"ar/{id}.png" : $"ar/{id}.png";
+                    var norm = NormalizeRelImagePath(relPath);
+                    if (!norm.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                        norm += ".png";
+                    iconPath = Path.Combine(imageRoot, norm.Replace('/', Path.DirectorySeparatorChar));
+                    if (!File.Exists(iconPath))
+                        iconPath = "";
+                    fallbackScans++;
+                    Interlocked.Increment(ref _totalCardPathScanCount);
+                }
 
                 target.Add(new ArCardEntry(id, jp, rarity, tags, effects, iconPath));
             }
@@ -620,7 +855,7 @@ public sealed class FormationCatalog
         }
     }
 
-    private static void ScanArCardsFromDisk(string imageRoot, List<ArCardEntry> target)
+    private static void ScanArCardsFromDisk(string imageRoot, List<ArCardEntry> target, ref int fallbackScans)
     {
         var arDir = Path.Combine(imageRoot, "ar");
         if (!Directory.Exists(arDir)) return;
@@ -628,34 +863,55 @@ public sealed class FormationCatalog
         {
             var id = Path.GetFileNameWithoutExtension(file);
             target.Add(new ArCardEntry(id, "", 3, [], new Dictionary<string, string>(), file));
+            fallbackScans++;
+            Interlocked.Increment(ref _totalCardPathScanCount);
         }
     }
 
     private static List<CommunityEntry> LoadCommunities(
         string uiJsonPath,
         string imageRoot,
-        Dictionary<string, (string Zh, string En)> commNames)
+        Dictionary<string, (string Zh, string En)> commNames,
+        CatalogIconIndex? iconIndex,
+        ref int indexHits,
+        ref int fallbackScans)
     {
         var list = new List<CommunityEntry>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var commIcons = iconIndex?.Communities;
 
         if (File.Exists(uiJsonPath))
         {
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(uiJsonPath));
+                using var fs = File.OpenRead(uiJsonPath);
+                using var doc = JsonDocument.Parse(fs);
                 if (doc.RootElement.TryGetProperty("community", out var cmObj) && cmObj.ValueKind == JsonValueKind.Object)
                 {
                     foreach (var prop in cmObj.EnumerateObject())
                     {
                         if (string.Equals(prop.Name, "empty", StringComparison.OrdinalIgnoreCase)) continue;
-                        var rel = NormalizeRelImagePath(prop.Value.GetString() ?? $"fight/community/community_{prop.Name}.png");
-                        var icon = Path.Combine(imageRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                        string iconPath;
+                        if (commIcons is not null &&
+                            commIcons.TryGetValue(prop.Name, out var indexedRel) &&
+                            TryResolveIndexedIconPath(imageRoot, indexedRel, out var indexedIcon))
+                        {
+                            iconPath = indexedIcon;
+                            indexHits++;
+                        }
+                        else
+                        {
+                            var rel = NormalizeRelImagePath(prop.Value.GetString() ?? $"fight/community/community_{prop.Name}.png");
+                            var candidate = Path.Combine(imageRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                            iconPath = File.Exists(candidate) ? candidate : "";
+                            fallbackScans++;
+                            Interlocked.Increment(ref _totalCardPathScanCount);
+                        }
                         var zh = commNames.TryGetValue(prop.Name, out var cn)
                             ? cn.Zh
                             : DefaultCommunityZhMap.GetValueOrDefault(prop.Name, TitleCaseKey(prop.Name));
                         var en = commNames.TryGetValue(prop.Name, out var cn2) ? cn2.En : TitleCaseKey(prop.Name);
-                        list.Add(new CommunityEntry(prop.Name, zh, en, File.Exists(icon) ? icon : ""));
+                        list.Add(new CommunityEntry(prop.Name, zh, en, iconPath));
                         seen.Add(prop.Name);
                     }
                 }
@@ -663,19 +919,41 @@ public sealed class FormationCatalog
             catch { }
         }
 
-        var commDir = Path.Combine(imageRoot, "fight", "community");
-        if (Directory.Exists(commDir))
+        if (commIcons is not null)
         {
-            foreach (var f in Directory.EnumerateFiles(commDir, "community_*.png"))
+            foreach (var kv in commIcons)
             {
-                var id = Path.GetFileNameWithoutExtension(f)["community_".Length..];
+                var id = kv.Key;
                 if (string.Equals(id, "empty", StringComparison.OrdinalIgnoreCase) || !seen.Add(id))
                     continue;
+                if (!TryResolveIndexedIconPath(imageRoot, kv.Value, out var iconPath) || string.IsNullOrEmpty(iconPath))
+                    continue;
+                indexHits++;
                 var zh = commNames.TryGetValue(id, out var cn)
                     ? cn.Zh
                     : DefaultCommunityZhMap.GetValueOrDefault(id, TitleCaseKey(id));
                 var en = commNames.TryGetValue(id, out var cn2) ? cn2.En : TitleCaseKey(id);
-                list.Add(new CommunityEntry(id, zh, en, f));
+                list.Add(new CommunityEntry(id, zh, en, iconPath));
+            }
+        }
+        else
+        {
+            var commDir = Path.Combine(imageRoot, "fight", "community");
+            if (Directory.Exists(commDir))
+            {
+                fallbackScans++;
+                Interlocked.Increment(ref _totalCardPathScanCount);
+                foreach (var f in Directory.EnumerateFiles(commDir, "community_*.png"))
+                {
+                    var id = Path.GetFileNameWithoutExtension(f)["community_".Length..];
+                    if (string.Equals(id, "empty", StringComparison.OrdinalIgnoreCase) || !seen.Add(id))
+                        continue;
+                    var zh = commNames.TryGetValue(id, out var cn)
+                        ? cn.Zh
+                        : DefaultCommunityZhMap.GetValueOrDefault(id, TitleCaseKey(id));
+                    var en = commNames.TryGetValue(id, out var cn2) ? cn2.En : TitleCaseKey(id);
+                    list.Add(new CommunityEntry(id, zh, en, f));
+                }
             }
         }
 
@@ -683,19 +961,38 @@ public sealed class FormationCatalog
         return list;
     }
 
-    private static List<ElementDescriptor> BuildSupportElements(string imageRoot)
+    private static List<ElementDescriptor> BuildSupportElements(
+        string imageRoot,
+        CatalogIconIndex? iconIndex,
+        ref int indexHits,
+        ref int fallbackScans)
     {
         var list = new List<ElementDescriptor>();
+        var supportIcons = iconIndex?.SupportElements;
         foreach (var (key, zh) in OrderedElements)
         {
             if (key == "god") continue; // Support screen maps god to default/FREE tab
-            var elemIcon = Path.Combine(imageRoot, "fight", "element", $"element_{(key == "default" ? "god" : key)}.png");
-            var tabIcon = Path.Combine(imageRoot, "fight", "support", $"support_{key}.png");
-            list.Add(new ElementDescriptor(
-                key,
-                zh,
-                File.Exists(elemIcon) ? elemIcon : "",
-                File.Exists(tabIcon) ? tabIcon : ""));
+            string elemIcon;
+            string tabIcon;
+            if (supportIcons is not null &&
+                supportIcons.TryGetValue(key, out var pair) &&
+                TryResolveIndexedIconPath(imageRoot, pair.Element, out var idxElem) &&
+                TryResolveIndexedIconPath(imageRoot, pair.Support, out var idxTab))
+            {
+                elemIcon = idxElem;
+                tabIcon = idxTab;
+                indexHits++;
+            }
+            else
+            {
+                var elemCandidate = Path.Combine(imageRoot, "fight", "element", $"element_{(key == "default" ? "god" : key)}.png");
+                var tabCandidate = Path.Combine(imageRoot, "fight", "support", $"support_{key}.png");
+                elemIcon = File.Exists(elemCandidate) ? elemCandidate : "";
+                tabIcon = File.Exists(tabCandidate) ? tabCandidate : "";
+                fallbackScans++;
+                Interlocked.Increment(ref _totalCardPathScanCount);
+            }
+            list.Add(new ElementDescriptor(key, zh, elemIcon, tabIcon));
         }
         return list;
     }

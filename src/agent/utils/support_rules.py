@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import operator
 import re
 from typing import Any
@@ -90,13 +91,25 @@ _VAR_ALIASES: dict[str, str] = {
     "is_friend": "is_friend",
 }
 
+def _safe_div(a: float, b: float) -> float:
+    if b == 0.0:
+        raise ValueError("除数不能为零")
+    return a / b
+
+
+def _safe_mod(a: float, b: float) -> float:
+    if b == 0.0:
+        raise ValueError("取模除数不能为零")
+    res = a % b
+    return 0.0 if res == 0.0 else res
+
+
 _BIN_OPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
-    ast.Div: lambda a, b: a / b if b != 0 else 0.0,
-    ast.FloorDiv: lambda a, b: a // b if b != 0 else 0.0,
-    ast.Mod: lambda a, b: a % b if b != 0 else 0.0,
+    ast.Div: _safe_div,
+    ast.Mod: _safe_mod,
 }
 
 _UNARY_OPS = {
@@ -140,40 +153,91 @@ def normalize_field_name(raw_field: Any) -> str:
     return _VAR_ALIASES.get(low, text)
 
 
+def _validate_call_node(node: ast.Call) -> str:
+    if not isinstance(node.func, ast.Name):
+        raise ValueError("不支持的函数调用形式")
+    fn_name = node.func.id.lower()
+    if fn_name not in _SAFE_FUNCS or node.keywords:
+        raise ValueError(f"仅支持函数: {', '.join(sorted(_SAFE_FUNCS))}")
+    if any(isinstance(arg, ast.Starred) for arg in node.args):
+        raise ValueError(f"函数 {node.func.id} 不支持解包参数")
+    argc = len(node.args)
+    if fn_name in ("min", "max"):
+        if argc < 2:
+            raise ValueError(f"函数 {node.func.id} 至少需要 2 个参数")
+    elif fn_name == "abs":
+        if argc != 1:
+            raise ValueError(f"函数 {node.func.id} 需要且仅需要 1 个参数")
+    return fn_name
+
+
+def _parse_score_ast(expression: str) -> ast.Expression:
+    # Normalize embedded newlines/tabs to spaces so whitespace handling matches C# SkipWs().
+    normalized = re.sub(r"\s+", " ", expression).strip()
+    if re.search(r",\s*\)", normalized):
+        raise ValueError("函数参数列表不能以逗号结尾")
+    if re.search(r"\b\d+(?:\.\d*)?[eE][+-]?\d+", normalized):
+        raise ValueError("不支持科学计数法数字常量")
+    try:
+        return ast.parse(normalized, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"公式语法错误: {exc.msg}") from exc
+
+
 def extract_expression_variables(expression: str) -> set[str]:
     """Parse expression AST and return canonical variable names referenced."""
     expr = str(expression or "").strip()
     if not expr:
         return set()
-    # Allow S.A.Lv in user formulas by normalizing dot identifier safely
-    sanitized = re.sub(r"\bS\.A\.Lv\b", "S_A_Lv", expr, flags=re.IGNORECASE)
-    tree = ast.parse(sanitized, mode="eval")
+    tree = _parse_score_ast(expr)
     used: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            low = node.id.lower()
-            if low in _SAFE_FUNCS:
-                continue
-            canonical = _VAR_ALIASES.get(low)
+
+    def _visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Expression):
+            _visit(node.body)
+        elif isinstance(node, ast.Constant):
+            if not (isinstance(node.value, (int, float)) and not isinstance(node.value, bool)):
+                raise ValueError(f"公式仅允许数字常量: {node.value!r}")
+        elif isinstance(node, ast.Name):
+            canonical = _VAR_ALIASES.get(node.id.lower())
             if canonical is None:
                 raise ValueError(f"未知评分变量: {node.id}")
             used.add(canonical)
-        elif isinstance(node, (ast.Expression, ast.Constant, ast.BinOp, ast.UnaryOp, ast.Call, ast.Load)):
-            continue
-        elif isinstance(node, tuple(_BIN_OPS.keys()) + tuple(_UNARY_OPS.keys())):
-            continue
+        elif isinstance(node, ast.UnaryOp):
+            if type(node.op) not in _UNARY_OPS:
+                raise ValueError(f"不支持的一元运算: {type(node.op).__name__}")
+            _visit(node.operand)
+        elif isinstance(node, ast.BinOp):
+            if type(node.op) not in _BIN_OPS:
+                raise ValueError(f"不支持的二元运算: {type(node.op).__name__}")
+            _visit(node.left)
+            _visit(node.right)
+        elif isinstance(node, ast.Call):
+            _validate_call_node(node)
+            for arg in node.args:
+                _visit(arg)
         else:
             raise ValueError(f"公式包含不支持的语法: {type(node).__name__}")
+
+    _visit(tree)
     return used
 
 
 def eval_score_expression(expression: str, candidate: dict[str, Any]) -> float:
-    """Safely evaluate a user arithmetic scoring expression against a candidate dict."""
+    """Safely evaluate a user arithmetic scoring expression against a candidate dict.
+
+    Unified semantics with C# SupportFormulaEvaluator.Evaluate:
+    - Shared 23-entry case-insensitive alias table (including AR_Lv, SA_Lv, S_A_Lv, is_friend).
+      Dotted identifiers like S.A.Lv are rejected.
+    - Binary operators: +, -, *, /, % (Python floored modulo).
+    - Division/modulo by zero and non-finite results raise ValueError.
+    - Functions: min/max require >= 2 args; abs requires exactly 1 arg.
+    - Empty/whitespace expression raises ValueError.
+    """
     expr = str(expression or "").strip()
     if not expr:
-        return to_number(candidate.get("ATK"))
-    sanitized = re.sub(r"\bS\.A\.Lv\b", "S_A_Lv", expr, flags=re.IGNORECASE)
-    tree = ast.parse(sanitized, mode="eval")
+        raise ValueError("公式不能为空")
+    tree = _parse_score_ast(expr)
 
     def _eval(node: ast.AST) -> float:
         if isinstance(node, ast.Expression):
@@ -203,18 +267,16 @@ def eval_score_expression(expression: str, candidate: dict[str, Any]) -> float:
                 raise ValueError(f"不支持的二元运算: {type(node.op).__name__}")
             return float(op_fn(_eval(node.left), _eval(node.right)))
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name):
-                raise ValueError("不支持的函数调用形式")
-            fn = _SAFE_FUNCS.get(node.func.id.lower())
-            if fn is None or node.keywords:
-                raise ValueError(f"仅支持函数: {', '.join(sorted(_SAFE_FUNCS))}")
+            fn_name = _validate_call_node(node)
+            fn = _SAFE_FUNCS[fn_name]
             args = [_eval(arg) for arg in node.args]
-            if not args:
-                raise ValueError(f"函数 {node.func.id} 缺少参数")
             return float(fn(*args))
         raise ValueError(f"不支持的表达式节点: {type(node).__name__}")
 
-    return _eval(tree)
+    result = _eval(tree)
+    if not math.isfinite(result):
+        raise ValueError("公式结果无效")
+    return 0.0 if result == 0.0 else float(result)
 
 
 _STR_EXPR_VARS: dict[str, str] = {

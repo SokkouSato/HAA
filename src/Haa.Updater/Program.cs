@@ -42,6 +42,14 @@ internal sealed record UpdatePlan(HashSet<string> Remove, HashSet<string> Move, 
 
 internal static class Program
 {
+    private const string CapabilitiesJson =
+        """{"schema":1,"version":"0.3.0","packageTypes":["full","ota","resource"],"transactionalResource":true,"managedAssetSnapshot":true,"firstBootRollback":true}""";
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly JsonDocumentOptions StrictJsonDocumentOptions = new()
+    {
+        AllowTrailingCommas = false,
+        CommentHandling = JsonCommentHandling.Disallow
+    };
     private static readonly HashSet<string> ControlFiles = new(StringComparer.OrdinalIgnoreCase) { "changes.json", "removelist.txt" };
     private static readonly string[] AlwaysPreservedPrefixes =
     [
@@ -51,12 +59,40 @@ internal static class Program
         "MAH-GUI-Preview/update/", "MAH-GUI-Preview/.u/",
     ];
     private static readonly List<string> CreatedFiles = [];
+    private static readonly List<string> CreatedDirectories = [];
+    private static readonly List<string> ReplacedFiles = [];
+    private static readonly List<string> DeletedManagedFiles = [];
     private static bool _modified;
+    private static bool _isResourceTransaction;
+    private static bool _hadFilelist;
+    private static bool _filelistModified;
+    private static bool _unconfirmedMarkerWritten;
     private static string? _backupDirectory;
+    private static string _resourceTargetVersion = "";
+    private static string _resourcePreviousVersion = "";
 
     public static int Main(string[] args)
     {
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
+        if (args.Length == 1 && args[0].Equals("--capabilities", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine(CapabilitiesJson);
+            return 0;
+        }
+
+        CreatedFiles.Clear();
+        CreatedDirectories.Clear();
+        ReplacedFiles.Clear();
+        DeletedManagedFiles.Clear();
+        _modified = false;
+        _isResourceTransaction = false;
+        _hadFilelist = false;
+        _filelistModified = false;
+        _unconfirmedMarkerWritten = false;
+        _backupDirectory = null;
+        _resourceTargetVersion = "";
+        _resourcePreviousVersion = "";
+
         UpdateOptions options;
         try { options = UpdateOptions.Parse(args); }
         catch (Exception ex) { Console.Error.WriteLine(ex.Message); return 2; }
@@ -80,7 +116,10 @@ internal static class Program
             if (File.Exists(options.FailureFile)) File.Delete(options.FailureFile);
 
             var plan = ReadPlan(options);
-            Apply(plan, options.RootDirectory);
+            if (options.PackageType == "resource")
+                ApplyResource(plan, options.RootDirectory);
+            else
+                Apply(plan, options.RootDirectory);
             ClearPending(options.RootDirectory);
             WriteResult(options.SuccessFile, $"已安装 {options.PackageType.ToUpperInvariant()} 更新包 {Path.GetFileName(options.PackagePath)}");
             // Cleanup is best-effort after the new files and pending state are
@@ -89,6 +128,17 @@ internal static class Program
             try { DeleteManagedDownload(options); } catch (Exception ex) { Console.Error.WriteLine("清理已安装更新包失败：" + ex.Message); }
             RemoveWork(options.RootDirectory);
             RemoveBackups(options.RootDirectory);
+            if (options.PackageType == "resource")
+            {
+                // Keep the current resource rollback backup alive until first-boot confirmation succeeds;
+                // prune only older abandoned rollback snapshots.
+                RemoveDirectories(options.RootDirectory, "resource-rollback-*", exclude: _backupDirectory);
+            }
+            else
+            {
+                ClearUnconfirmedResourceMarker(options.RootDirectory);
+                RemoveDirectories(options.RootDirectory, "resource-rollback-*");
+            }
             ReleaseInstanceMutex(ref mutex, ref mutexHeld);
             Relaunch(options);
             return 0;
@@ -103,13 +153,20 @@ internal static class Program
             {
                 try
                 {
-                    RestoreBackup(options.RootDirectory);
+                    if (_isResourceTransaction)
+                        RestoreResourceBackup(options.RootDirectory);
+                    else
+                        RestoreBackup(options.RootDirectory);
                     if (_backupDirectory is not null) TryDeleteDirectory(_backupDirectory);
                 }
                 catch (Exception rollbackError)
                 {
                     failureMessage += "\r\n回滚失败：" + rollbackError.Message + "\r\n备份保留在：" + _backupDirectory;
                 }
+            }
+            else if (_backupDirectory is not null)
+            {
+                TryDeleteDirectory(_backupDirectory);
             }
             RemoveWork(options.RootDirectory);
             try { WriteResult(options.FailureFile, failureMessage); }
@@ -226,6 +283,53 @@ internal static class Program
             if (!File.Exists(removeFile) && !File.Exists(changesFile)) throw new InvalidDataException("OTA 包缺少删除清单");
             foreach (var name in names) AddIncoming(name, move, managedFiles, options.RootDirectory);
         }
+        else if (options.PackageType == "resource")
+        {
+            if (names.Count == 0) throw new InvalidDataException("资源更新包为空");
+            var assetsRoot = Path.Combine(options.RootDirectory, "assets");
+            foreach (var name in names)
+            {
+                ValidateRelative(name);
+                if (!name.StartsWith("assets/", StringComparison.OrdinalIgnoreCase) || name.Length <= "assets/".Length)
+                    throw new InvalidDataException($"资源更新包仅允许更新 assets/ 目录下的文件：{name}");
+                if (IsAlwaysPreserved(name))
+                    throw new InvalidDataException($"更新包试图覆盖受保护数据：{name}");
+                // Double-check resolved destination remains strictly inside <root>/assets/
+                var destination = ResolveUnder(assetsRoot, name["assets/".Length..]);
+                if (!managedFiles.Contains(name) && File.Exists(destination))
+                {
+                    using var existing = File.OpenRead(destination);
+                    using var incoming = File.OpenRead(ResolveUnder(work, name));
+                    if (existing.Length != incoming.Length ||
+                        !System.Security.Cryptography.SHA256.HashData(existing).AsSpan()
+                            .SequenceEqual(System.Security.Cryptography.SHA256.HashData(incoming)))
+                        throw new InvalidDataException($"本地自有文件与更新内容冲突，请先备份并移走 {name}");
+                }
+                move.Add(name);
+            }
+
+            // Explicit managed-assets snapshot semantics:
+            // Retire ONLY entries that were tracked under assets/ in root filelist.txt and are absent from the new resource ZIP.
+            // Untracked user files in assets/ and everything in config/ or data/ are NEVER deleted.
+            foreach (var managed in managedFiles)
+            {
+                if (!managed.StartsWith("assets/", StringComparison.OrdinalIgnoreCase) || managed.Length <= "assets/".Length)
+                    continue;
+                if (names.Contains(managed))
+                    continue;
+                if (IsAlwaysPreserved(managed))
+                    continue;
+                if (!TryValidateSafeAssetEntry(assetsRoot, managed))
+                    continue;
+                remove.Add(managed);
+            }
+
+            // Strict pre-apply staging validation of assets/interface.json (and optional task_capabilities.json)
+            // BEFORE any file in live assets/ is mutated.
+            var expectedVersion = TryReadExpectedPendingResourceVersion(options);
+            ValidateStagedResourcePackage(work, options.RootDirectory, remove, expectedVersion, out var parsedVersion);
+            _resourceTargetVersion = parsedVersion;
+        }
         else throw new InvalidDataException("未知更新包类型：" + options.PackageType);
 
         foreach (var relative in remove)
@@ -275,6 +379,580 @@ internal static class Program
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(input, target, true);
         }
+    }
+
+    private static void ApplyResource(UpdatePlan plan, string root)
+    {
+        _isResourceTransaction = true;
+        var assetsRoot = Path.Combine(root, "assets");
+        var orderedMove = plan.Move
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p, StringComparer.Ordinal)
+            .ToArray();
+        var orderedRemove = plan.Remove
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p, StringComparer.Ordinal)
+            .ToArray();
+        if (orderedMove.Length == 0) return;
+
+        _resourcePreviousVersion = TryPeekInterfaceVersion(Path.Combine(assetsRoot, "interface.json"));
+
+        var rollbackId = $"{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString("N")[..8]}";
+        var backup = Path.Combine(root, "update", "resource-rollback-" + rollbackId);
+        _backupDirectory = backup;
+        Directory.CreateDirectory(backup);
+
+        // 1. Back up root filelist.txt (if present) and all existing affected assets/ files
+        //    (both files to be replaced AND retired managed files to be deleted) BEFORE mutating any file.
+        var filelistPath = Path.Combine(root, "filelist.txt");
+        _hadFilelist = File.Exists(filelistPath);
+        if (_hadFilelist)
+        {
+            File.Copy(filelistPath, Path.Combine(backup, "filelist.txt"), overwrite: true);
+        }
+
+        foreach (var relative in orderedMove.Concat(orderedRemove).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var source = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+            if (!File.Exists(source)) continue;
+            var target = ResolveUnder(backup, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(source, target, true);
+        }
+
+        // 2. Replace/create each new/updated asset file atomically via same-directory temp file + Move(overwrite: true).
+        //    Any failure leaves the failing target unmutated while prior mutated/created files roll back cleanly.
+        foreach (var relative in orderedMove)
+        {
+            var input = ResolveUnder(plan.WorkDirectory, relative);
+            if (!File.Exists(input)) continue;
+
+            var target = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+            var parentDir = Path.GetDirectoryName(target)!;
+            EnsureDirectoryTracked(root, parentDir);
+
+            var existed = File.Exists(target);
+            var tempPath = Path.Combine(parentDir, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.haa-tmp");
+            try
+            {
+                File.Copy(input, tempPath, overwrite: true);
+                File.Move(tempPath, target, overwrite: true);
+                _modified = true;
+                if (existed)
+                    ReplacedFiles.Add(relative);
+                else
+                    CreatedFiles.Add(relative);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                }
+                catch { }
+            }
+        }
+
+        // 3. Remove ONLY retired managed assets/ files (previously listed under assets/ in filelist.txt
+        //    and absent from the new resource snapshot). Untracked user files remain untouched.
+        foreach (var relative in orderedRemove)
+        {
+            var target = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+            if (!File.Exists(target)) continue;
+
+            File.Delete(target);
+            _modified = true;
+            DeletedManagedFiles.Add(relative);
+            TryPruneEmptyAssetParents(assetsRoot, Path.GetDirectoryName(target));
+        }
+
+        // 4. Atomically update root filelist.txt (preserving all non-assets/ lines verbatim and
+        //    replacing assets/ lines with the sorted relative assets/ paths from the new resource ZIP).
+        UpdateFilelistAtomicallyForResource(root, backup, orderedMove);
+
+        // 5. Persist unconfirmed confirmation marker so the host can confirm on first successful
+        //    InterfaceLoader.Load() or automatically roll back from the preserved backup if startup fails.
+        WriteUnconfirmedResourceMarker(root, backup);
+    }
+
+    private static void UpdateFilelistAtomicallyForResource(string root, string backupDir, string[] orderedNewAssets)
+    {
+        var filelistPath = Path.Combine(root, "filelist.txt");
+        var preservedLines = new List<string>();
+        if (_hadFilelist)
+        {
+            var backupFilelist = Path.Combine(backupDir, "filelist.txt");
+            foreach (var rawLine in File.ReadLines(backupFilelist))
+            {
+                var trimmed = rawLine.Trim();
+                if (trimmed.Length > 0 && !trimmed.StartsWith('#'))
+                {
+                    var normalized = trimmed.Replace('\\', '/');
+                    if (normalized.StartsWith("assets/", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+                preservedLines.Add(rawLine);
+            }
+        }
+
+        var outputLines = new List<string>(preservedLines.Count + orderedNewAssets.Length);
+        outputLines.AddRange(preservedLines);
+        outputLines.AddRange(orderedNewAssets);
+        var content = outputLines.Count == 0 ? "" : string.Join("\n", outputLines) + "\n";
+
+        var tempPath = Path.Combine(root, $".filelist.txt.{Guid.NewGuid():N}.haa-tmp");
+        try
+        {
+            File.WriteAllText(tempPath, content, new UTF8Encoding(false));
+            File.Move(tempPath, filelistPath, overwrite: true);
+            _filelistModified = true;
+            _modified = true;
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+            catch { }
+        }
+    }
+
+    private static void WriteUnconfirmedResourceMarker(string root, string backupDir)
+    {
+        var markerPath = Path.Combine(root, "config", "resource-update-unconfirmed.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
+        var tempPath = markerPath + $".{Guid.NewGuid():N}.haa-tmp";
+        try
+        {
+            using (var ms = new MemoryStream())
+            {
+                using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("backupDir", backupDir);
+                    writer.WriteString("targetVersion", _resourceTargetVersion);
+                    writer.WriteString("previousVersion", _resourcePreviousVersion);
+
+                    writer.WritePropertyName("createdPaths");
+                    writer.WriteStartArray();
+                    foreach (var p in CreatedFiles) writer.WriteStringValue(p);
+                    writer.WriteEndArray();
+
+                    writer.WritePropertyName("createdDirs");
+                    writer.WriteStartArray();
+                    foreach (var d in CreatedDirectories) writer.WriteStringValue(Relative(root, d));
+                    writer.WriteEndArray();
+
+                    writer.WritePropertyName("replacedPaths");
+                    writer.WriteStartArray();
+                    foreach (var p in ReplacedFiles) writer.WriteStringValue(p);
+                    writer.WriteEndArray();
+
+                    writer.WritePropertyName("deletedPaths");
+                    writer.WriteStartArray();
+                    foreach (var p in DeletedManagedFiles) writer.WriteStringValue(p);
+                    writer.WriteEndArray();
+
+                    writer.WriteBoolean("hadFilelist", _hadFilelist);
+                    writer.WriteString("appliedAtUtc", DateTimeOffset.UtcNow.ToString("O"));
+                    writer.WriteEndObject();
+                }
+
+                File.WriteAllBytes(tempPath, ms.ToArray());
+            }
+
+            File.Move(tempPath, markerPath, overwrite: true);
+            _unconfirmedMarkerWritten = true;
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+            catch { }
+        }
+    }
+
+    private static void TryPruneEmptyAssetParents(string assetsRoot, string? startDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(startDirectory)) return;
+        var fullAssets = Path.GetFullPath(assetsRoot).TrimEnd(Path.DirectorySeparatorChar);
+        var prefix = fullAssets + Path.DirectorySeparatorChar;
+        var current = Path.GetFullPath(startDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        while (current.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!Directory.Exists(current) || Directory.EnumerateFileSystemEntries(current).Any())
+                    break;
+                Directory.Delete(current, recursive: false);
+            }
+            catch
+            {
+                break;
+            }
+            current = Path.GetDirectoryName(current)?.TrimEnd(Path.DirectorySeparatorChar) ?? "";
+        }
+    }
+
+    private static void EnsureDirectoryTracked(string root, string directory)
+    {
+        var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+        var fullDir = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
+        if (Directory.Exists(fullDir)) return;
+
+        var missing = new Stack<string>();
+        var current = fullDir;
+        while (!string.IsNullOrEmpty(current) &&
+               !current.Equals(fullRoot, StringComparison.OrdinalIgnoreCase) &&
+               !Directory.Exists(current))
+        {
+            missing.Push(current);
+            current = Path.GetDirectoryName(current)?.TrimEnd(Path.DirectorySeparatorChar) ?? "";
+        }
+
+        Directory.CreateDirectory(fullDir);
+        while (missing.Count > 0)
+        {
+            var created = missing.Pop();
+            if (!CreatedDirectories.Contains(created, StringComparer.OrdinalIgnoreCase))
+                CreatedDirectories.Add(created);
+        }
+        if (CreatedDirectories.Count > 0)
+            _modified = true;
+    }
+
+    private static void RestoreResourceBackup(string root)
+    {
+        if (_unconfirmedMarkerWritten)
+        {
+            ClearUnconfirmedResourceMarker(root);
+            _unconfirmedMarkerWritten = false;
+        }
+
+        if (_filelistModified)
+        {
+            var filelistPath = Path.Combine(root, "filelist.txt");
+            var backupFilelist = _backupDirectory is null ? null : Path.Combine(_backupDirectory, "filelist.txt");
+            if (_hadFilelist && backupFilelist is not null && File.Exists(backupFilelist))
+            {
+                var tempList = Path.Combine(root, $".filelist.txt.{Guid.NewGuid():N}.haa-tmp");
+                try
+                {
+                    File.Copy(backupFilelist, tempList, overwrite: true);
+                    File.Move(tempList, filelistPath, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tempList)) File.Delete(tempList); } catch { }
+                }
+            }
+            else if (!_hadFilelist && File.Exists(filelistPath))
+            {
+                File.Delete(filelistPath);
+            }
+        }
+
+        var assetsRoot = Path.Combine(root, "assets");
+        for (var i = CreatedFiles.Count - 1; i >= 0; i--)
+        {
+            var relative = CreatedFiles[i];
+            var target = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+            if (File.Exists(target)) File.Delete(target);
+        }
+
+        if (_backupDirectory is not null && Directory.Exists(_backupDirectory))
+        {
+            for (var i = ReplacedFiles.Count - 1; i >= 0; i--)
+            {
+                var relative = ReplacedFiles[i];
+                var backupFile = ResolveUnder(_backupDirectory, relative);
+                if (!File.Exists(backupFile)) continue;
+                var target = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(backupFile, target, true);
+            }
+
+            for (var i = DeletedManagedFiles.Count - 1; i >= 0; i--)
+            {
+                var relative = DeletedManagedFiles[i];
+                var backupFile = ResolveUnder(_backupDirectory, relative);
+                if (!File.Exists(backupFile)) continue;
+                var target = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(backupFile, target, true);
+            }
+        }
+
+        // Remove newly created empty directories deepest-first.
+        foreach (var dir in CreatedDirectories.OrderByDescending(d => d.Length))
+        {
+            try
+            {
+                if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                    Directory.Delete(dir, recursive: false);
+            }
+            catch { }
+        }
+    }
+
+    private static bool TryValidateSafeAssetEntry(string assetsRoot, string relative)
+    {
+        try
+        {
+            ValidateRelative(relative);
+            if (!relative.StartsWith("assets/", StringComparison.OrdinalIgnoreCase) || relative.Length <= "assets/".Length)
+                return false;
+            _ = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? TryReadExpectedPendingResourceVersion(UpdateOptions options)
+    {
+        try
+        {
+            var pendingPath = Path.Combine(options.RootDirectory, "config", "update-pending.json");
+            if (!File.Exists(pendingPath)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(pendingPath));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+
+            string? pkgType = null;
+            string? pkgPath = null;
+            string? targetVer = null;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name.Equals("packageType", StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
+                    pkgType = prop.Value.GetString();
+                else if (prop.Name.Equals("packagePath", StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
+                    pkgPath = prop.Value.GetString();
+                else if (prop.Name.Equals("targetVersion", StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
+                    targetVer = prop.Value.GetString();
+            }
+
+            if (string.IsNullOrWhiteSpace(targetVer)) return null;
+            if (!string.IsNullOrWhiteSpace(pkgType) && !pkgType.Trim().Equals("resource", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (!string.IsNullOrWhiteSpace(pkgPath) &&
+                !Path.GetFullPath(pkgPath).Equals(Path.GetFullPath(options.PackagePath), StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return targetVer.Trim();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string TryPeekInterfaceVersion(string interfaceJsonPath)
+    {
+        try
+        {
+            if (!File.Exists(interfaceJsonPath)) return "";
+            using var doc = JsonDocument.Parse(File.ReadAllText(interfaceJsonPath));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("version", out var verEl) &&
+                verEl.ValueKind == JsonValueKind.String)
+            {
+                return verEl.GetString()?.Trim() ?? "";
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    private static void ValidateStagedResourcePackage(
+        string workDirectory,
+        string rootDirectory,
+        HashSet<string> retiredManagedAssets,
+        string? expectedVersion,
+        out string parsedVersion)
+    {
+        var stagedAssetsRoot = Path.Combine(workDirectory, "assets");
+        var liveAssetsRoot = Path.Combine(rootDirectory, "assets");
+        var interfacePath = Path.Combine(stagedAssetsRoot, "interface.json");
+        if (!File.Exists(interfacePath))
+            throw new InvalidDataException("资源更新包缺少必需的 assets/interface.json");
+
+        var interfaceText = ReadFileStrictUtf8(interfacePath, "assets/interface.json");
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(interfaceText, StrictJsonDocumentOptions);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException($"资源更新包 assets/interface.json JSON 解析失败：{ex.Message}", ex);
+        }
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("资源更新包 assets/interface.json 根节点必须为 JSON 对象");
+
+            var root = doc.RootElement;
+            if (!root.EnumerateObject().MoveNext())
+                throw new InvalidDataException("资源更新包 assets/interface.json 不得为空对象");
+
+            if (!root.TryGetProperty("version", out var verEl) ||
+                verEl.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(verEl.GetString()))
+            {
+                throw new InvalidDataException("资源更新包 assets/interface.json 缺少有效的非空 version 字段");
+            }
+
+            parsedVersion = verEl.GetString()!.Trim();
+            if (!string.IsNullOrWhiteSpace(expectedVersion) &&
+                !string.Equals(
+                    parsedVersion.TrimStart('v', 'V'),
+                    expectedVersion.Trim().TrimStart('v', 'V'),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    $"资源更新包 assets/interface.json 版本（{parsedVersion}）与目标版本（{expectedVersion.Trim()}）不一致");
+            }
+
+            if (!root.TryGetProperty("task", out var taskEl) ||
+                taskEl.ValueKind != JsonValueKind.Array ||
+                taskEl.GetArrayLength() == 0)
+            {
+                throw new InvalidDataException("资源更新包 assets/interface.json 缺少非空 task 数组");
+            }
+
+            foreach (var taskItem in taskEl.EnumerateArray())
+            {
+                if (taskItem.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("资源更新包 assets/interface.json 的 task 元素必须为 JSON 对象");
+                var hasEntry = taskItem.TryGetProperty("entry", out var entryEl) &&
+                               entryEl.ValueKind == JsonValueKind.String &&
+                               !string.IsNullOrWhiteSpace(entryEl.GetString());
+                if (!hasEntry)
+                    throw new InvalidDataException("资源更新包的任务缺少有效的 entry 字段");
+            }
+
+            if (!root.TryGetProperty("resource", out var resEl) ||
+                resEl.ValueKind != JsonValueKind.Array ||
+                resEl.GetArrayLength() == 0)
+            {
+                throw new InvalidDataException("资源更新包 assets/interface.json 缺少非空 resource 数组");
+            }
+
+            foreach (var resItem in resEl.EnumerateArray())
+            {
+                if (resItem.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("资源更新包 assets/interface.json 的 resource 元素必须为 JSON 对象");
+                if (!resItem.TryGetProperty("path", out var pathArr) ||
+                    pathArr.ValueKind != JsonValueKind.Array ||
+                    pathArr.GetArrayLength() == 0)
+                {
+                    throw new InvalidDataException("资源更新包 assets/interface.json 的 resource 元素缺少非空 path 数组");
+                }
+
+                foreach (var pathEl in pathArr.EnumerateArray())
+                {
+                    if (pathEl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(pathEl.GetString()))
+                        throw new InvalidDataException("资源更新包 assets/interface.json 的 resource[].path 包含无效路径");
+
+                    var normPath = NormalizeInterfaceResourcePath(pathEl.GetString()!);
+                    var stagedTarget = ResolveUnder(stagedAssetsRoot, normPath);
+                    var existsInStaged = File.Exists(stagedTarget) ||
+                                         (Directory.Exists(stagedTarget) &&
+                                          Directory.EnumerateFiles(stagedTarget, "*", SearchOption.AllDirectories).Any());
+
+                    var existsInSurvivingMerged = existsInStaged;
+                    if (!existsInSurvivingMerged && Directory.Exists(liveAssetsRoot))
+                    {
+                        var liveTarget = ResolveUnder(liveAssetsRoot, normPath);
+                        if (File.Exists(liveTarget))
+                        {
+                            var relLive = "assets/" + normPath;
+                            existsInSurvivingMerged = !retiredManagedAssets.Contains(relLive);
+                        }
+                        else if (Directory.Exists(liveTarget))
+                        {
+                            existsInSurvivingMerged = Directory
+                                .EnumerateFiles(liveTarget, "*", SearchOption.AllDirectories)
+                                .Any(f => !retiredManagedAssets.Contains(Relative(rootDirectory, f)));
+                        }
+                    }
+
+                    if (!existsInSurvivingMerged)
+                    {
+                        throw new InvalidDataException(
+                            $"资源更新包缺少 assets/interface.json 声明的资源路径：assets/{normPath}");
+                    }
+                }
+            }
+        }
+
+        Haa.Core.Update.ResourceEntryValidator.ValidateDirectory(stagedAssetsRoot);
+        var capPath = Path.Combine(stagedAssetsRoot, "data", "task_capabilities.json");
+        if (File.Exists(capPath))
+        {
+            var capText = ReadFileStrictUtf8(capPath, "assets/data/task_capabilities.json");
+            JsonDocument capDoc;
+            try
+            {
+                capDoc = JsonDocument.Parse(capText, StrictJsonDocumentOptions);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException($"资源更新包 assets/data/task_capabilities.json JSON 解析失败：{ex.Message}", ex);
+            }
+
+            using (capDoc)
+            {
+                if (capDoc.RootElement.ValueKind != JsonValueKind.Object ||
+                    !capDoc.RootElement.TryGetProperty("tasks", out var tasksEl) ||
+                    tasksEl.ValueKind != JsonValueKind.Object)
+                {
+                    throw new InvalidDataException("资源更新包 assets/data/task_capabilities.json 必须为包含 tasks 对象的有效 JSON 对象");
+                }
+            }
+        }
+    }
+
+    private static string ReadFileStrictUtf8(string filePath, string displayName)
+    {
+        try
+        {
+            var bytes = File.ReadAllBytes(filePath);
+            var offset = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+            return StrictUtf8.GetString(bytes, offset, bytes.Length - offset);
+        }
+        catch (Exception ex) when (ex is not InvalidDataException)
+        {
+            throw new InvalidDataException($"资源更新包 {displayName} UTF-8 解码失败：{ex.Message}", ex);
+        }
+    }
+
+    private static string NormalizeInterfaceResourcePath(string rawPath)
+    {
+        var norm = rawPath.Trim().Replace('\\', '/');
+        if (norm.StartsWith("{PROJECT_DIR}/", StringComparison.OrdinalIgnoreCase))
+            norm = norm["{PROJECT_DIR}/".Length..];
+        while (norm.StartsWith("./", StringComparison.Ordinal))
+            norm = norm[2..];
+        norm = norm.TrimEnd('/');
+        ValidateRelative(norm);
+        return norm;
+    }
+
+    private static void ClearUnconfirmedResourceMarker(string root)
+    {
+        try
+        {
+            var marker = Path.Combine(root, "config", "resource-update-unconfirmed.json");
+            if (File.Exists(marker)) File.Delete(marker);
+        }
+        catch { }
     }
 
     private static void RestoreBackup(string root)

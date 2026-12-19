@@ -19,6 +19,8 @@
 
 </div>
 
+[正式版下载](https://github.com/SokkouSato/HAA/releases/latest) · [更新日志](./CHANGELOG.md) · [发版规范](./docs/releasing.md)
+
 ## 下载
 
 1. 前往 [Releases](https://github.com/SokkouSato/HAA/releases) 下载最新 `HAA-*-win-x64.zip` 便携包。
@@ -45,8 +47,8 @@
 # 运行全部 C# 与 Python 测试
 .\.venv\Scripts\python.exe .\tools\haa_build.py test-all
 
-# 打包便携版（输出至 dist/HAA）
-.\.venv\Scripts\python.exe .\tools\haa_build.py build
+# 本地试构建。正式包和预发布包请按 docs/releasing.md 构建
+.\.venv\Scripts\python.exe .\tools\haa_build.py build --mode smoke --output dist/smoke/HAA
 ```
 
 ## 鸣谢

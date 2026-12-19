@@ -1,4 +1,23 @@
+using System.Globalization;
+
 namespace Haa.Core.Maa;
+
+public sealed record StageTimingRecord(
+    string RunId,
+    string Stage,
+    double DurationMs,
+    bool Ok,
+    string Detail = "")
+{
+    public string ToTelemetryLine()
+    {
+        var ms = DurationMs.ToString("0.00", CultureInfo.InvariantCulture);
+        var ok = Ok ? "true" : "false";
+        return string.IsNullOrEmpty(Detail)
+            ? $"[Telemetry] runId={RunId} stage={Stage} durationMs={ms} ok={ok}"
+            : $"[Telemetry] runId={RunId} stage={Stage} durationMs={ms} ok={ok} detail={Detail}";
+    }
+}
 
 public sealed record MaaImageFrame(
     int Width,
@@ -64,8 +83,10 @@ public interface IMaaSession : IDisposable
     string FrameworkVersion { get; }
     bool IsConnected { get; }
     bool IsAgentConnected { get; }
+    string RunId { get => ""; set { } }
 
     event Action<MaaEventMessage>? TaskerEvent;
+    event Action<StageTimingRecord>? StageTimingRecorded { add { } remove { } }
 
     void ConfigureGlobal(string logDir, bool saveOnError, bool saveDraw);
     void ConfigureInference(string backend) { }

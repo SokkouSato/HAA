@@ -7,6 +7,7 @@ using GongSolutions.Wpf.DragDrop;
 using Haa.Core.Config;
 using Haa.Core.Interface;
 using Haa.Core.Maa;
+using Haa.Core.Primitives;
 using Haa.Core.Runner;
 using Haa.Wpf.Infrastructure;
 
@@ -25,29 +26,51 @@ public sealed class TaskItemViewModel : ObservableObject
     private readonly Action _onEnabledChanged;
     private bool _isSelected;
     private TaskRunState _runState = TaskRunState.Pending;
+    private string _displayName;
 
     public TaskEntryConfig Model { get; }
-    public string DisplayName { get; private set; }
-    public bool IsStartupTask => string.Equals(Model.Entry, "Startup.Entry", StringComparison.Ordinal);
+    public string InstanceId => Model.InstanceId;
+    public string TaskTypeId => Model.EffectiveTaskTypeId;
+    public bool IsStartupTask { get; }
+    public bool IsTemplateMissing => Model.IsTemplateMissing;
 
-    public TaskItemViewModel(TaskEntryConfig model, string displayName, Action onEnabledChanged)
+    public string TemplateMissingNotice => IsTemplateMissing
+        ? $"任务模板缺失（{TaskTypeId}）：已跳过执行并保留配置与勾选状态，恢复对应资源模板后将自动可用。"
+        : "";
+
+    public string ToolTipText => IsTemplateMissing
+        ? TemplateMissingNotice
+        : "左键：任务设置；右键：单次运行 / 从此处运行 / 上移 / 下移 / 复制 / 重命名 / 删除";
+
+    public TaskItemViewModel(TaskEntryConfig model, string displayName, Action onEnabledChanged, bool isStartupTask = false)
     {
         Model = model;
-        DisplayName = string.IsNullOrWhiteSpace(displayName) ? model.Name : displayName;
+        Model.EnsureInstanceId();
+        IsStartupTask = isStartupTask;
+        _displayName = string.IsNullOrWhiteSpace(displayName)
+            ? (string.IsNullOrWhiteSpace(model.DisplayName) ? model.EffectiveTaskTypeId : model.DisplayName)
+            : displayName;
         _onEnabledChanged = onEnabledChanged;
+    }
+
+    public string DisplayName
+    {
+        get => _displayName;
+        set
+        {
+            var next = value ?? "";
+            if (Model.DisplayName == next && _displayName == next) return;
+            Model.DisplayName = next;
+            _displayName = next;
+            OnPropertyChanged(nameof(DisplayName));
+            OnPropertyChanged(nameof(Name));
+        }
     }
 
     public string Name
     {
-        get => Model.Name;
-        set
-        {
-            if (Model.Name == value) return;
-            Model.Name = value;
-            DisplayName = value;
-            OnPropertyChanged(nameof(Name));
-            OnPropertyChanged(nameof(DisplayName));
-        }
+        get => Model.DisplayName;
+        set => DisplayName = value;
     }
 
     public bool IsEnabled
@@ -81,13 +104,19 @@ public sealed class LogItemViewModel : ObservableObject
     private int _repeatCount;
     private string _durationText;
     private BitmapSource? _thumbnail;
-    private byte[]? _fullImageBytes;
+    private long? _previewId;
+    private readonly Func<long, byte[]?>? _previewJpegResolver;
     private string _dateFormat;
 
     public DateTime Timestamp { get; }
     public LogLevel Level { get; }
     public string Source { get; }
     public bool IsSectionDivider { get; }
+    public long? PreviewId
+    {
+        get => _previewId;
+        private set => SetProperty(ref _previewId, value);
+    }
     public string TimeText
     {
         get
@@ -171,27 +200,42 @@ public sealed class LogItemViewModel : ObservableObject
         }
     }
 
-    public LogItemViewModel(HaaLogEntry entry, string dateFormat = "HH:mm:ss")
+    internal LogItemViewModel(
+        DateTime timestamp,
+        LogLevel level,
+        string source,
+        string message,
+        int repeatCount,
+        bool isSectionDivider,
+        string? durationText,
+        long? previewId,
+        BitmapSource? thumbnail,
+        Func<long, byte[]?>? previewJpegResolver,
+        string dateFormat = "HH:mm:ss")
     {
-        Timestamp = entry.Timestamp;
-        Level = entry.Level;
-        Source = entry.Source;
-        IsSectionDivider = entry.IsSectionDivider;
-        _message = entry.Message;
-        _repeatCount = entry.RepeatCount;
-        _durationText = entry.DurationText ?? "";
+        Timestamp = timestamp;
+        Level = level;
+        Source = source;
+        IsSectionDivider = isSectionDivider;
+        _message = message;
+        _repeatCount = repeatCount;
+        _durationText = durationText ?? "";
         _dateFormat = string.IsNullOrWhiteSpace(dateFormat) ? "HH:mm:ss" : dateFormat;
-        _thumbnail = BitmapHelper.ToFrozenBitmapSource(entry.Thumbnail?.Downscale(320));
-        _fullImageBytes = BitmapHelper.EncodeHighResJpeg(entry.Thumbnail);
+        _previewId = thumbnail is not null ? previewId : null;
+        _thumbnail = thumbnail;
+        _previewJpegResolver = previewJpegResolver;
     }
 
+    public byte[]? GetCompressedPreviewJpeg()
+        => _previewId is long id ? _previewJpegResolver?.Invoke(id) : null;
+
     public BitmapSource? GetFullPreviewBitmap()
-        => BitmapHelper.DecodeFrozenImage(_fullImageBytes) ?? _thumbnail;
+        => BitmapHelper.DecodeFrozenImage(GetCompressedPreviewJpeg()) ?? _thumbnail;
 
     public void ClearThumbnails()
     {
+        PreviewId = null;
         Thumbnail = null;
-        _fullImageBytes = null;
     }
 
     public void UpdateDateFormat(string dateFormat)
@@ -203,17 +247,13 @@ public sealed class LogItemViewModel : ObservableObject
         OnPropertyChanged(nameof(FormattedLine));
     }
 
-    public void IncrementRepeat(MaaImageFrame? newerFrame = null)
+    internal void IncrementRepeat(long? newerPreviewId = null, BitmapSource? newerThumbnail = null)
     {
         RepeatCount++;
-        if (newerFrame is not null)
+        if (newerThumbnail is not null && newerPreviewId is long id)
         {
-            var thumb = BitmapHelper.ToFrozenBitmapSource(newerFrame.Downscale(320));
-            if (thumb is not null)
-                Thumbnail = thumb;
-            var full = BitmapHelper.EncodeHighResJpeg(newerFrame);
-            if (full is not null)
-                _fullImageBytes = full;
+            PreviewId = id;
+            Thumbnail = newerThumbnail;
         }
     }
 }
@@ -225,36 +265,48 @@ public sealed class LogItemViewModel : ObservableObject
 /// </summary>
 public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 {
-    private static readonly HashSet<string> AdvancedOptionNames = new(StringComparer.Ordinal)
-    {
-        "force_open_support",
-    };
-
-    /// <summary>
-    /// Legacy raw JSON / formation / support sub-options superseded by the top-level
-    /// "战斗配队方案" + "自动战斗" selectors on Combat.Entry and Dungeon.Entry.
-    /// Kept in interface.json & OptionCompiler for pipeline compilation, but hidden from UI.
-    /// </summary>
-    private static readonly HashSet<string> SupersededCombatOptionNames = new(StringComparer.Ordinal)
-    {
-        "json_load",
-        "select_json",
-        "select_support",
-        "select_json_support",
-        "select_support_notlist_basic_info",
-        "select_support_notlist",
-        "A",
-        "B",
-        "select_formation",
-        "select_combat_list",
-    };
-
     private readonly string _appRoot;
     private readonly ConfigStore _configStore;
     private readonly InterfaceDocument _interfaceDoc;
     private readonly TaskRunner _runner;
     private readonly IUiDispatcher _dispatcher;
     private readonly IDialogService _dialogs;
+
+    private const int ThumbnailMaxWidth = 320;
+    private const int PreviewMaxDimension = 1280;
+
+    internal sealed class CachedLogPreview
+    {
+        public long PreviewId { get; }
+        public BitmapSource Thumbnail { get; }
+        public byte[] CompressedPreviewJpeg { get; }
+        public int PreviewWidth { get; }
+        public int PreviewHeight { get; }
+
+        public CachedLogPreview(
+            long previewId,
+            BitmapSource thumbnail,
+            byte[] compressedPreviewJpeg,
+            int previewWidth,
+            int previewHeight)
+        {
+            PreviewId = previewId;
+            Thumbnail = thumbnail;
+            CompressedPreviewJpeg = compressedPreviewJpeg;
+            PreviewWidth = previewWidth;
+            PreviewHeight = previewHeight;
+        }
+    }
+
+    private sealed record StoredLogRecord(
+        DateTime Timestamp,
+        LogLevel Level,
+        string Source,
+        string Message,
+        int RepeatCount,
+        bool IsSectionDivider,
+        string? DurationText,
+        long? PreviewId);
 
     private HaaProfile _profile;
     private TaskItemViewModel? _selectedTask;
@@ -265,7 +317,12 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     private string _bannerMessage = "";
     private bool _bannerIsError;
     private RunnerPhase _runnerPhase = RunnerPhase.Idle;
-    private readonly List<HaaLogEntry> _rawLogs = [];
+    private readonly List<StoredLogRecord> _rawLogs = [];
+    private readonly Dictionary<long, (CachedLogPreview Preview, LinkedListNode<long> OrderNode)> _previewCache = [];
+    private readonly LinkedList<long> _previewOrder = new();
+    private long _nextPreviewId;
+
+    internal int PreviewCacheCount => _previewCache.Count;
 
     public ConnectionViewModel Connection { get; }
     public PostActionViewModel PostAction { get; }
@@ -353,9 +410,16 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         Tasks.Clear();
         foreach (var entry in profile.Tasks)
         {
-            var spec = _interfaceDoc.Tasks.FirstOrDefault(t => string.Equals(t.Entry, entry.Entry, StringComparison.Ordinal));
-            var label = string.Equals(entry.Name, spec?.Name, StringComparison.Ordinal) ? (spec?.Label ?? entry.Name) : entry.Name;
-            Tasks.Add(new TaskItemViewModel(entry, label, OnTaskEnabledChanged));
+            var spec = LegacyConfigMigrator.FindTaskSpec(_interfaceDoc, entry.TaskTypeId, entry.Entry, entry.DisplayName);
+            entry.IsTemplateMissing = spec is null;
+            var label = string.Equals(entry.DisplayName, spec?.Name, StringComparison.Ordinal)
+                ? (spec?.Label ?? entry.DisplayName)
+                : entry.DisplayName;
+            Tasks.Add(new TaskItemViewModel(
+                entry,
+                label,
+                OnTaskEnabledChanged,
+                isStartupTask: !entry.IsTemplateMissing && _interfaceDoc.GetTaskCapabilities(entry.EffectiveTaskTypeId).IsStartupPanel));
         }
 
         OnPropertyChanged(nameof(SelectAllState));
@@ -371,6 +435,9 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             {
                 OnPropertyChanged(nameof(IsStartupPanelVisible));
                 OnPropertyChanged(nameof(IsTaskOptionsPanelVisible));
+                OnPropertyChanged(nameof(SelectedTaskCapabilities));
+                OnPropertyChanged(nameof(SupportsFormationSelected));
+                OnPropertyChanged(nameof(SupportsCombatScriptSelected));
                 OnPropertyChanged(nameof(IsCombatTaskSelected));
                 OnPropertyChanged(nameof(IsPostActionPanelVisible));
                 OnPropertyChanged(nameof(MiddlePanelTitle));
@@ -378,10 +445,16 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         }
     }
 
+    private TaskCapabilitySpec GetTaskCapabilities(TaskItemViewModel? task)
+        => _interfaceDoc.GetTaskCapabilities(task?.TaskTypeId);
+
+    public TaskCapabilitySpec SelectedTaskCapabilities => GetTaskCapabilities(SelectedTask);
     public bool IsStartupPanelVisible => MiddleMode == MiddlePanelMode.Startup;
     public bool IsTaskOptionsPanelVisible => MiddleMode == MiddlePanelMode.TaskOptions;
+    public bool SupportsFormationSelected => IsTaskOptionsPanelVisible && SelectedTaskCapabilities.SupportsFormation;
+    public bool SupportsCombatScriptSelected => IsTaskOptionsPanelVisible && SelectedTaskCapabilities.SupportsCombatScript;
     public bool IsCombatTaskSelected => IsTaskOptionsPanelVisible &&
-                                        SelectedTask?.Model.Entry is "Dungeon.Entry" or "Combat.Entry";
+                                        (SelectedTaskCapabilities.SupportsFormation || SelectedTaskCapabilities.SupportsCombatScript);
     public bool IsPostActionPanelVisible => MiddleMode == MiddlePanelMode.PostAction;
 
     private OptionFieldViewModel? _combatTeamField;
@@ -461,9 +534,11 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     {
         var file = "";
         var script = "";
-        if (SelectedTask is not null && SelectedTask.Model.Entry is "Dungeon.Entry" or "Combat.Entry")
+        var capabilities = GetTaskCapabilities(SelectedTask);
+        if (SelectedTask is not null)
         {
-            if (SelectedTask.Model.Options.TryGetValue("json_load", out var jl) &&
+            if (capabilities.SupportsFormation &&
+                SelectedTask.Model.Options.TryGetValue("json_load", out var jl) &&
                 string.Equals(jl.Value, "统一从选择的json文件中自动获取", StringComparison.Ordinal) &&
                 SelectedTask.Model.Options.TryGetValue("select_json", out var sj) &&
                 sj.Inputs is not null &&
@@ -473,17 +548,20 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
                 file = fn.Trim();
             }
 
-            if (SelectedTask.Model.Options.TryGetValue("haa_combat_script", out var sc) &&
-                !string.IsNullOrWhiteSpace(sc.Value))
+            if (capabilities.SupportsCombatScript)
             {
-                script = sc.Value.Trim();
-            }
-            else if (SelectedTask.Model.Options.TryGetValue("select_combat_list", out var scl) &&
-                     scl.Inputs is not null &&
-                     scl.Inputs.TryGetValue("战斗列表文件名", out var sclFn) &&
-                     !string.IsNullOrWhiteSpace(sclFn))
-            {
-                script = sclFn.Trim();
+                if (SelectedTask.Model.Options.TryGetValue("haa_combat_script", out var sc) &&
+                    !string.IsNullOrWhiteSpace(sc.Value))
+                {
+                    script = sc.Value.Trim();
+                }
+                else if (SelectedTask.Model.Options.TryGetValue("select_combat_list", out var scl) &&
+                         scl.Inputs is not null &&
+                         scl.Inputs.TryGetValue("战斗列表文件名", out var sclFn) &&
+                         !string.IsNullOrWhiteSpace(sclFn))
+                {
+                    script = sclFn.Trim();
+                }
             }
         }
 
@@ -508,7 +586,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
     private void ApplySelectedCombatPresetToTask(string fileName)
     {
-        if (SelectedTask is null || SelectedTask.Model.Entry is not ("Dungeon.Entry" or "Combat.Entry"))
+        if (SelectedTask is null || !GetTaskCapabilities(SelectedTask).SupportsFormation)
             return;
 
         if (string.IsNullOrWhiteSpace(fileName))
@@ -530,7 +608,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
     private void ApplySelectedCombatScriptToTask(string scriptKey)
     {
-        if (SelectedTask is null || SelectedTask.Model.Entry is not ("Dungeon.Entry" or "Combat.Entry"))
+        if (SelectedTask is null || !GetTaskCapabilities(SelectedTask).SupportsCombatScript)
             return;
 
         if (string.IsNullOrWhiteSpace(scriptKey))
@@ -554,6 +632,9 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         get => _selectedTask;
         private set => SetProperty(ref _selectedTask, value);
     }
+
+    public bool IsSelectedTaskTemplateMissing => SelectedTask?.IsTemplateMissing == true;
+    public string SelectedTaskTemplateMissingNotice => SelectedTask?.TemplateMissingNotice ?? "";
 
     public bool IsPostActionSelected
     {
@@ -673,23 +754,47 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
     public bool HasBanner => !string.IsNullOrWhiteSpace(_bannerMessage);
 
+    private int FindTaskIndexByInstanceId(string? instanceId)
+    {
+        if (string.IsNullOrWhiteSpace(instanceId)) return -1;
+        for (int i = 0; i < Tasks.Count; i++)
+        {
+            if (string.Equals(Tasks[i].InstanceId, instanceId, StringComparison.Ordinal))
+                return i;
+        }
+        return -1;
+    }
+
     public void SelectTask(TaskItemViewModel? item)
     {
         IsPostActionSelected = false;
+        var targetId = item?.InstanceId;
         foreach (var t in Tasks)
-            t.IsSelected = ReferenceEquals(t, item);
+            t.IsSelected = targetId is not null && string.Equals(t.InstanceId, targetId, StringComparison.Ordinal);
 
         SelectedTask = item;
         if (item is null)
         {
             ActiveOptionFields.Clear();
+            CombatTeamField = null;
+            HasAdvancedOptions = false;
             MiddleMode = MiddlePanelMode.Empty;
+            OnPropertyChanged(nameof(SelectedTaskCapabilities));
+            OnPropertyChanged(nameof(IsSelectedTaskTemplateMissing));
+            OnPropertyChanged(nameof(SelectedTaskTemplateMissingNotice));
+            OnPropertyChanged(nameof(SupportsFormationSelected));
+            OnPropertyChanged(nameof(SupportsCombatScriptSelected));
+            OnPropertyChanged(nameof(IsCombatTaskSelected));
+            SyncSelectedCombatPresetFromTask();
+            OnPropertyChanged(nameof(MiddlePanelTitle));
             return;
         }
 
         if (item.IsStartupTask)
         {
             ActiveOptionFields.Clear();
+            CombatTeamField = null;
+            HasAdvancedOptions = false;
             MiddleMode = MiddlePanelMode.Startup;
         }
         else
@@ -697,6 +802,11 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             MiddleMode = MiddlePanelMode.TaskOptions;
             ReconcileOptionsInPlace(fullReset: true);
         }
+        OnPropertyChanged(nameof(SelectedTaskCapabilities));
+        OnPropertyChanged(nameof(IsSelectedTaskTemplateMissing));
+        OnPropertyChanged(nameof(SelectedTaskTemplateMissingNotice));
+        OnPropertyChanged(nameof(SupportsFormationSelected));
+        OnPropertyChanged(nameof(SupportsCombatScriptSelected));
         OnPropertyChanged(nameof(IsCombatTaskSelected));
         SyncSelectedCombatPresetFromTask();
         OnPropertyChanged(nameof(MiddlePanelTitle));
@@ -711,6 +821,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         ActiveOptionFields.Clear();
         CombatTeamField = null;
         MiddleMode = MiddlePanelMode.PostAction;
+        OnPropertyChanged(nameof(IsSelectedTaskTemplateMissing));
+        OnPropertyChanged(nameof(SelectedTaskTemplateMissingNotice));
     }
 
     /// <summary>
@@ -742,7 +854,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             return;
         }
 
-        var specTask = _interfaceDoc.Tasks.FirstOrDefault(t => string.Equals(t.Entry, SelectedTask.Model.Entry, StringComparison.Ordinal));
+        var specTask = LegacyConfigMigrator.FindTaskSpec(_interfaceDoc, SelectedTask.TaskTypeId, SelectedTask.Model.Entry, SelectedTask.Model.DisplayName);
         if (specTask is null)
         {
             ActiveOptionFields.Clear();
@@ -751,15 +863,17 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             return;
         }
 
-        var isCombatOrDungeon = SelectedTask.Model.Entry is "Dungeon.Entry" or "Combat.Entry";
-        if (isCombatOrDungeon && _interfaceDoc.Options.TryGetValue("select_team", out var teamSpec))
+        var capabilities = GetTaskCapabilities(SelectedTask);
+        var teamOptionName = capabilities.TeamOption;
+        if (!string.IsNullOrWhiteSpace(teamOptionName) &&
+            _interfaceDoc.Options.TryGetValue(teamOptionName, out var teamSpec))
         {
-            if (fullReset || CombatTeamField is null || !string.Equals(CombatTeamField.OptionName, "select_team", StringComparison.Ordinal))
+            if (fullReset || CombatTeamField is null || !string.Equals(CombatTeamField.OptionName, teamOptionName, StringComparison.Ordinal))
             {
-                if (!SelectedTask.Model.Options.TryGetValue("select_team", out var teamVal))
+                if (!SelectedTask.Model.Options.TryGetValue(teamOptionName, out var teamVal))
                 {
                     teamVal = new OptionValue();
-                    SelectedTask.Model.Options["select_team"] = teamVal;
+                    SelectedTask.Model.Options[teamOptionName] = teamVal;
                 }
                 CombatTeamField = new OptionFieldViewModel(
                     teamSpec,
@@ -777,6 +891,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             CombatTeamField = null;
         }
 
+        var replacedHidden = capabilities.EffectiveReplacedHiddenOptions;
+        var advancedOptions = capabilities.EffectiveAdvancedOptions;
         var desired = new List<(string OptName, int Indent, bool IsAdvanced)>();
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var statePath = Path.Combine(_appRoot, "data", "state.json");
@@ -787,12 +903,13 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             if (!visited.Add(optName) || !_interfaceDoc.Options.TryGetValue(optName, out var opt))
                 return;
 
-            if (isCombatOrDungeon && SupersededCombatOptionNames.Contains(optName))
+            if (replacedHidden.Contains(optName))
                 return;
-            if (isCombatOrDungeon && string.Equals(optName, "select_team", StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(teamOptionName) &&
+                string.Equals(optName, teamOptionName, StringComparison.Ordinal))
                 return;
 
-            var isAdv = parentAdvanced || AdvancedOptionNames.Contains(optName);
+            var isAdv = parentAdvanced || advancedOptions.Contains(optName);
             if (isAdv)
                 foundAdvanced = true;
             if (isAdv && !ShowAdvancedOptions)
@@ -884,12 +1001,18 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         if (template is null) return;
         var entry = new TaskEntryConfig
         {
-            Name = template.Name,
+            InstanceId = TaskEntryConfig.CreateInstanceId(),
+            TaskTypeId = template.Entry,
+            DisplayName = template.Name,
             Entry = template.Entry,
             Enabled = true
         };
         _profile.Tasks.Add(entry);
-        var vm = new TaskItemViewModel(entry, template.Label, OnTaskEnabledChanged);
+        var vm = new TaskItemViewModel(
+            entry,
+            template.Label,
+            OnTaskEnabledChanged,
+            isStartupTask: _interfaceDoc.GetTaskCapabilities(entry.EffectiveTaskTypeId).IsStartupPanel);
         Tasks.Add(vm);
         OnPropertyChanged(nameof(SelectAllState));
         SelectTask(vm);
@@ -899,17 +1022,25 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     private void DuplicateTask(TaskItemViewModel? item)
     {
         if (item is null) return;
+        var baseName = string.IsNullOrWhiteSpace(item.DisplayName) ? item.Name : item.DisplayName;
         var clone = new TaskEntryConfig
         {
-            Name = item.Name + " (副本)",
+            InstanceId = TaskEntryConfig.CreateInstanceId(),
+            TaskTypeId = item.TaskTypeId,
+            DisplayName = baseName + " (副本)",
             Entry = item.Model.Entry,
             Enabled = item.Model.Enabled,
-            Options = CloneOptions(item.Model.Options)
+            Options = CloneOptions(item.Model.Options),
+            IsTemplateMissing = item.Model.IsTemplateMissing
         };
-        var idx = Tasks.IndexOf(item);
+        var idx = FindTaskIndexByInstanceId(item.InstanceId);
         var insertIdx = idx >= 0 ? idx + 1 : Tasks.Count;
         _profile.Tasks.Insert(insertIdx, clone);
-        var vm = new TaskItemViewModel(clone, clone.Name, OnTaskEnabledChanged);
+        var vm = new TaskItemViewModel(
+            clone,
+            clone.DisplayName,
+            OnTaskEnabledChanged,
+            isStartupTask: !clone.IsTemplateMissing && _interfaceDoc.GetTaskCapabilities(clone.EffectiveTaskTypeId).IsStartupPanel);
         Tasks.Insert(insertIdx, vm);
         OnPropertyChanged(nameof(SelectAllState));
         SelectTask(vm);
@@ -919,9 +1050,9 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     private void RenameTask(TaskItemViewModel? item)
     {
         if (item is null) return;
-        var newName = _dialogs.PromptText("重命名任务", "请输入新的任务名称：", item.Name);
+        var newName = _dialogs.PromptText("重命名任务", "请输入新的任务名称：", item.DisplayName);
         if (string.IsNullOrWhiteSpace(newName)) return;
-        item.Name = newName.Trim();
+        item.DisplayName = newName.Trim();
         OnPropertyChanged(nameof(MiddlePanelTitle));
         _configStore.ScheduleSave();
     }
@@ -929,12 +1060,13 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     private void DeleteTask(TaskItemViewModel? item)
     {
         if (item is null) return;
-        var idx = Tasks.IndexOf(item);
+        var idx = FindTaskIndexByInstanceId(item.InstanceId);
         if (idx < 0) return;
 
+        var removedId = item.InstanceId;
         Tasks.RemoveAt(idx);
-        _profile.Tasks.Remove(item.Model);
-        if (ReferenceEquals(SelectedTask, item))
+        _profile.Tasks.RemoveAll(t => string.Equals(t.InstanceId, removedId, StringComparison.Ordinal));
+        if (SelectedTask is not null && string.Equals(SelectedTask.InstanceId, removedId, StringComparison.Ordinal))
         {
             SelectTask(Tasks.Count > 0 ? Tasks[Math.Min(idx, Tasks.Count - 1)] : null);
         }
@@ -945,7 +1077,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     private void MoveTask(TaskItemViewModel? item, int delta)
     {
         if (item is null) return;
-        var oldIdx = Tasks.IndexOf(item);
+        var oldIdx = FindTaskIndexByInstanceId(item.InstanceId);
         var newIdx = oldIdx + delta;
         if (oldIdx < 0 || newIdx < 0 || newIdx >= Tasks.Count) return;
 
@@ -992,7 +1124,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
         BannerMessage = "";
         foreach (var t in Tasks)
-            t.RunState = t.IsEnabled ? TaskRunState.Pending : TaskRunState.Skipped;
+            t.RunState = (t.IsEnabled && !t.IsTemplateMissing) ? TaskRunState.Pending : TaskRunState.Skipped;
 
         var outcome = await _runner.RunAsync(_profile, _interfaceDoc);
         _dispatcher.Invoke(() =>
@@ -1019,18 +1151,54 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         });
     }
 
-    private async Task RunSubsetAsync(TaskItemViewModel? target, bool fromHere)
+    private bool IsTaskTemplateMissing(TaskItemViewModel task)
+        => task.IsTemplateMissing ||
+           LegacyConfigMigrator.FindTaskSpec(_interfaceDoc, task.TaskTypeId, task.Model.Entry, task.Model.DisplayName) is null;
+
+    public async Task RunSubsetAsync(TaskItemViewModel? target, bool fromHere)
     {
         if (target is null || IsRunning) return;
-        var idx = Tasks.IndexOf(target);
+        var idx = FindTaskIndexByInstanceId(target.InstanceId);
         if (idx < 0) return;
 
+        if (!fromHere && IsTaskTemplateMissing(target))
+        {
+            var notice = $"任务「{target.DisplayName}」（{target.TaskTypeId}）任务模板缺失，无法单次运行，已保留原配置与勾选状态。";
+            _dispatcher.Invoke(() =>
+            {
+                target.RunState = TaskRunState.Skipped;
+                AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Warning, "HAA", notice));
+                BannerIsError = true;
+                BannerMessage = notice;
+                _dialogs.ShowToast("任务模板缺失", notice, isError: true, systemNotify: false, durationSeconds: 4.5);
+            });
+            return;
+        }
+
+        var targetId = target.InstanceId;
         var subsetList = fromHere
-            ? Tasks.Skip(idx).Where(t => t.IsEnabled || ReferenceEquals(t, target)).ToList()
+            ? Tasks.Skip(idx).Where(t => t.IsEnabled || string.Equals(t.InstanceId, targetId, StringComparison.Ordinal)).ToList()
             : [target];
 
+        if (subsetList.All(IsTaskTemplateMissing))
+        {
+            var notice = $"任务「{target.DisplayName}」（{target.TaskTypeId}）及后续选中任务的模板均缺失，已跳过执行并保留配置。";
+            _dispatcher.Invoke(() =>
+            {
+                foreach (var t in subsetList)
+                    t.RunState = TaskRunState.Skipped;
+                AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Warning, "HAA", notice));
+                BannerIsError = true;
+                BannerMessage = notice;
+                _dialogs.ShowToast("任务模板缺失", notice, isError: true, systemNotify: false, durationSeconds: 4.5);
+            });
+            return;
+        }
+
+        var subsetIds = subsetList.Select(t => t.InstanceId).ToHashSet(StringComparer.Ordinal);
+
         foreach (var t in Tasks)
-            t.RunState = subsetList.Contains(t) ? TaskRunState.Pending : TaskRunState.Skipped;
+            t.RunState = (subsetIds.Contains(t.InstanceId) && !IsTaskTemplateMissing(t)) ? TaskRunState.Pending : TaskRunState.Skipped;
 
         var subsetProfile = new HaaProfile
         {
@@ -1042,10 +1210,13 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             Runtime = _profile.Runtime,
             Tasks = subsetList.Select(t => new TaskEntryConfig
             {
-                Name = t.Model.Name,
+                InstanceId = t.InstanceId,
+                TaskTypeId = t.TaskTypeId,
+                DisplayName = t.Model.DisplayName,
                 Entry = t.Model.Entry,
                 Enabled = true,
-                Options = t.Model.Options
+                Options = t.Model.Options,
+                IsTemplateMissing = IsTaskTemplateMissing(t)
             }).ToList()
         };
 
@@ -1088,11 +1259,11 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         });
     }
 
-    private void OnRunnerTaskStateChanged(string taskName, TaskRunState state)
+    private void OnRunnerTaskStateChanged(string taskInstanceId, TaskRunState state)
     {
         _dispatcher.Invoke(() =>
         {
-            var hit = Tasks.FirstOrDefault(t => string.Equals(t.Name, taskName, StringComparison.Ordinal));
+            var hit = Tasks.FirstOrDefault(t => string.Equals(t.InstanceId, taskInstanceId, StringComparison.Ordinal));
             if (hit is not null)
                 hit.RunState = state;
         });
@@ -1108,6 +1279,9 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     /// </summary>
     private void OnRunnerLogEmitted(HaaLogEntry entry)
     {
+        if (entry.Level == LogLevel.Debug && !entry.IsSectionDivider)
+            return;
+
         bool schedule;
         lock (_pendingLogLock)
         {
@@ -1159,37 +1333,166 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         }
     }
 
-    private bool ShouldDisplayLog(HaaLogEntry entry)
+    private bool ShouldDisplayLog(StoredLogRecord record)
     {
-        if (entry.IsSectionDivider) return true;
-        if (entry.Level is LogLevel.Success or LogLevel.Warning or LogLevel.Error) return true;
-        return ShowDetailedLogs && entry.Level == LogLevel.Info;
+        if (record.IsSectionDivider) return true;
+        if (record.Level is LogLevel.Success or LogLevel.Warning or LogLevel.Error) return true;
+        return ShowDetailedLogs && record.Level == LogLevel.Info;
     }
+
+    private int GetMaxPreviewCacheCount()
+        => Math.Clamp(_configStore.Current.Ui.MaxLogThumbnails, 0, 500);
+
+    private static MaaImageFrame CapPreviewFrame(MaaImageFrame frame)
+    {
+        if (frame.Width <= PreviewMaxDimension && frame.Height <= PreviewMaxDimension)
+            return frame;
+
+        var targetWidth = frame.Width >= frame.Height
+            ? PreviewMaxDimension
+            : Math.Max(1, (int)Math.Floor(frame.Width * (PreviewMaxDimension / (double)frame.Height)));
+
+        var scaled = frame.Downscale(targetWidth);
+        if (scaled.Height > PreviewMaxDimension && targetWidth > 1)
+            scaled = frame.Downscale(targetWidth - 1);
+        return scaled;
+    }
+
+    internal bool TryGetCachedPreview(long previewId, out CachedLogPreview? preview, bool touchLru = false)
+    {
+        if (_previewCache.TryGetValue(previewId, out var slot))
+        {
+            if (touchLru && slot.OrderNode.List is not null && !ReferenceEquals(_previewOrder.Last, slot.OrderNode))
+            {
+                _previewOrder.Remove(slot.OrderNode);
+                _previewOrder.AddLast(slot.OrderNode);
+            }
+            preview = slot.Preview;
+            return true;
+        }
+        preview = null;
+        return false;
+    }
+
+    private byte[]? ResolveCachedPreviewJpeg(long previewId)
+        => TryGetCachedPreview(previewId, out var cached, touchLru: true) ? cached!.CompressedPreviewJpeg : null;
+
+    private CachedLogPreview? StorePreviewInCache(MaaImageFrame? frame)
+    {
+        if (frame is null || frame.Width <= 0 || frame.Height <= 0 || frame.RawBgrData.Length == 0)
+            return null;
+
+        var maxThumbs = GetMaxPreviewCacheCount();
+        if (maxThumbs <= 0)
+        {
+            TrimPreviewCacheToCap(0);
+            return null;
+        }
+
+        var thumbnail = BitmapHelper.ToFrozenBitmapSource(frame.Downscale(ThumbnailMaxWidth));
+        if (thumbnail is null)
+            return null;
+
+        var previewFrame = CapPreviewFrame(frame);
+        var jpegBytes = BitmapHelper.EncodeHighResJpeg(previewFrame);
+        if (jpegBytes is null || jpegBytes.Length == 0)
+            return null;
+
+        var previewId = ++_nextPreviewId;
+        var cached = new CachedLogPreview(previewId, thumbnail, jpegBytes, previewFrame.Width, previewFrame.Height);
+        var node = _previewOrder.AddLast(previewId);
+        _previewCache[previewId] = (cached, node);
+
+        TrimPreviewCacheToCap(maxThumbs);
+        return cached;
+    }
+
+    private void RemoveCachedPreview(long previewId)
+    {
+        if (_previewCache.Remove(previewId, out var slot) && slot.OrderNode.List is not null)
+            _previewOrder.Remove(slot.OrderNode);
+    }
+
+    private void TrimPreviewCacheToCap(int maxThumbs)
+    {
+        if (maxThumbs <= 0)
+        {
+            _previewCache.Clear();
+            _previewOrder.Clear();
+            return;
+        }
+
+        while (_previewCache.Count > maxThumbs && _previewOrder.First is { } oldest)
+        {
+            _previewOrder.RemoveFirst();
+            _previewCache.Remove(oldest.Value);
+        }
+    }
+
+    private LogItemViewModel CreateLogItemViewModel(StoredLogRecord record, CachedLogPreview? cachedPreview, string dateFormat)
+        => new(
+            record.Timestamp,
+            record.Level,
+            record.Source,
+            record.Message,
+            record.RepeatCount,
+            record.IsSectionDivider,
+            record.DurationText,
+            cachedPreview?.PreviewId,
+            cachedPreview?.Thumbnail,
+            ResolveCachedPreviewJpeg,
+            dateFormat);
 
     public void AppendLogOnUiThread(HaaLogEntry entry)
     {
-        _rawLogs.Add(entry);
-        const int maxRawLogs = 4000;
-        if (_rawLogs.Count > maxRawLogs)
-            _rawLogs.RemoveRange(0, _rawLogs.Count - maxRawLogs);
-
-        if (!ShouldDisplayLog(entry))
+        if (entry.Level == LogLevel.Debug && !entry.IsSectionDivider)
             return;
 
+        var cachedPreview = StorePreviewInCache(entry.Thumbnail);
+        var record = new StoredLogRecord(
+            Timestamp: entry.Timestamp,
+            Level: entry.Level,
+            Source: entry.Source,
+            Message: entry.Message,
+            RepeatCount: entry.RepeatCount,
+            IsSectionDivider: entry.IsSectionDivider,
+            DurationText: entry.DurationText,
+            PreviewId: cachedPreview?.PreviewId);
+
+        _rawLogs.Add(record);
+        const int maxRawLogs = 4000;
+        if (_rawLogs.Count > maxRawLogs)
+        {
+            var removeCount = _rawLogs.Count - maxRawLogs;
+            for (int i = 0; i < removeCount; i++)
+            {
+                if (_rawLogs[i].PreviewId is long expiredPreviewId)
+                    RemoveCachedPreview(expiredPreviewId);
+            }
+            _rawLogs.RemoveRange(0, removeCount);
+        }
+
+        if (!ShouldDisplayLog(record))
+        {
+            if (_isLogViewPinnedToBottom && cachedPreview is not null)
+                TrimOldThumbnails();
+            return;
+        }
+
         var fmt = _configStore.Current.Ui.LogDateFormat;
-        if (CompactLogs && !entry.IsSectionDivider && VisibleLogs.Count > 0)
+        if (CompactLogs && !record.IsSectionDivider && VisibleLogs.Count > 0)
         {
             var last = VisibleLogs[^1];
-            if (!last.IsSectionDivider && last.Level == entry.Level && string.Equals(last.Message, entry.Message, StringComparison.Ordinal))
+            if (!last.IsSectionDivider && last.Level == record.Level && string.Equals(last.Message, record.Message, StringComparison.Ordinal))
             {
-                last.IncrementRepeat(entry.Thumbnail);
+                last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail);
                 if (_isLogViewPinnedToBottom)
                     TrimOldThumbnails();
                 return;
             }
         }
 
-        VisibleLogs.Add(new LogItemViewModel(entry, fmt));
+        VisibleLogs.Add(CreateLogItemViewModel(record, cachedPreview, fmt));
         var activeCap = _isLogViewPinnedToBottom ? DefaultVisibleLogCap : UnpinnedVisibleLogCeiling;
         while (VisibleLogs.Count > activeCap)
             VisibleLogs.RemoveAt(0);
@@ -1199,34 +1502,54 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
     private void RebuildVisibleLogs()
     {
+        var maxThumbs = GetMaxPreviewCacheCount();
+        TrimPreviewCacheToCap(maxThumbs);
+
         VisibleLogs.Clear();
         var fmt = _configStore.Current.Ui.LogDateFormat;
-        foreach (var entry in _rawLogs)
+        foreach (var record in _rawLogs)
         {
-            if (!ShouldDisplayLog(entry))
+            if (!ShouldDisplayLog(record))
                 continue;
-            if (CompactLogs && !entry.IsSectionDivider && VisibleLogs.Count > 0)
+
+            CachedLogPreview? cachedPreview = null;
+            if (record.PreviewId is long pid)
+                TryGetCachedPreview(pid, out cachedPreview, touchLru: false);
+
+            if (CompactLogs && !record.IsSectionDivider && VisibleLogs.Count > 0)
             {
                 var last = VisibleLogs[^1];
-                if (!last.IsSectionDivider && last.Level == entry.Level && string.Equals(last.Message, entry.Message, StringComparison.Ordinal))
+                if (!last.IsSectionDivider && last.Level == record.Level && string.Equals(last.Message, record.Message, StringComparison.Ordinal))
                 {
-                    last.IncrementRepeat(entry.Thumbnail);
+                    last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail);
                     continue;
                 }
             }
-            VisibleLogs.Add(new LogItemViewModel(entry, fmt));
+            VisibleLogs.Add(CreateLogItemViewModel(record, cachedPreview, fmt));
         }
         TrimOldThumbnails();
     }
 
     private void TrimOldThumbnails()
     {
-        var maxThumbs = Math.Clamp(_configStore.Current.Ui.MaxLogThumbnails, 0, 500);
+        var maxThumbs = GetMaxPreviewCacheCount();
+        TrimPreviewCacheToCap(maxThumbs);
+
         var thumbIndices = new List<int>();
         for (int i = 0; i < VisibleLogs.Count; i++)
         {
-            if (VisibleLogs[i].HasThumbnail)
-                thumbIndices.Add(i);
+            var item = VisibleLogs[i];
+            if (item.PreviewId is long pid)
+            {
+                if (!_previewCache.ContainsKey(pid))
+                    item.ClearThumbnails();
+                else if (item.HasThumbnail)
+                    thumbIndices.Add(i);
+            }
+            else if (item.HasThumbnail)
+            {
+                item.ClearThumbnails();
+            }
         }
 
         var excess = thumbIndices.Count - maxThumbs;
@@ -1236,8 +1559,12 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
     private void PreviewLogScreenshot(LogItemViewModel? item)
     {
-        var full = item?.GetFullPreviewBitmap();
-        if (full is null || item is null) return;
+        if (item is null) return;
+        BitmapSource? full = null;
+        if (item.PreviewId is long previewId && TryGetCachedPreview(previewId, out var cached, touchLru: true))
+            full = BitmapHelper.DecodeFrozenImage(cached!.CompressedPreviewJpeg) ?? cached.Thumbnail;
+        full ??= item.GetFullPreviewBitmap();
+        if (full is null) return;
         _dialogs.ShowImagePreview(full, $"{item.TimeText} {item.Message}");
     }
 
@@ -1255,6 +1582,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         lock (_pendingLogLock)
             _pendingLogs.Clear();
         _rawLogs.Clear();
+        _previewCache.Clear();
+        _previewOrder.Clear();
         VisibleLogs.Clear();
         _dialogs.ShowToast("HAA", "已清空运行日志", systemNotify: false);
     }
@@ -1297,7 +1626,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     public void Drop(IDropInfo dropInfo)
     {
         if (dropInfo.Data is not TaskItemViewModel source) return;
-        var oldIndex = Tasks.IndexOf(source);
+        var oldIndex = FindTaskIndexByInstanceId(source.InstanceId);
         if (oldIndex < 0) return;
 
         var insertIndex = dropInfo.InsertIndex;

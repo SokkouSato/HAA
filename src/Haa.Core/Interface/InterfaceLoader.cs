@@ -10,6 +10,9 @@ namespace Haa.Core.Interface;
 /// </summary>
 public sealed class InterfaceLoader
 {
+    public const int SupportedCapabilitySchemaVersion = 1;
+    public static readonly string TaskCapabilitiesRelativePath = Path.Combine("data", "task_capabilities.json");
+
     private readonly ConcurrentDictionary<string, InterfaceDocument> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public InterfaceDocument Load(string assetsDirectory, string languageCode = "zh_cn", bool bypassCache = false)
@@ -185,6 +188,8 @@ public sealed class InterfaceLoader
             }
         }
 
+        var capabilities = LoadTaskCapabilities(fullAssets, tasks, options);
+
         var doc = new InterfaceDocument(
             InterfaceVersion: root["interface_version"]?.GetValue<int>() ?? 2,
             Name: root["name"]?.GetValue<string>() ?? "HAA",
@@ -201,7 +206,8 @@ public sealed class InterfaceLoader
             Tasks: tasks,
             Options: options,
             AssetsDirectory: fullAssets,
-            LanguageCode: lang);
+            LanguageCode: lang,
+            Capabilities: capabilities);
 
         _cache[cacheKey] = doc;
         return doc;
@@ -259,6 +265,425 @@ public sealed class InterfaceLoader
                 result[k] = s;
         }
         return result;
+    }
+
+    private static TaskCapabilityCatalog LoadTaskCapabilities(
+        string assetsDir,
+        IReadOnlyList<InterfaceTaskConfig> tasks,
+        IReadOnlyDictionary<string, InterfaceOptionConfig> options)
+    {
+        var diagnostics = new List<TaskCapabilityDiagnostic>();
+        var parsedTasks = new Dictionary<string, TaskCapabilitySpec>(StringComparer.Ordinal);
+        var capPath = Path.Combine(assetsDir, TaskCapabilitiesRelativePath);
+
+        if (!File.Exists(capPath))
+        {
+            diagnostics.Add(new TaskCapabilityDiagnostic(
+                Code: "CapabilityFileMissing",
+                Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                TaskEntry: null,
+                PropertyName: null,
+                Message: $"Task capability metadata file not found: '{capPath}'."));
+            return new TaskCapabilityCatalog(SupportedCapabilitySchemaVersion, parsedTasks, diagnostics);
+        }
+
+        JsonObject? root;
+        try
+        {
+            var node = JsonNode.Parse(File.ReadAllText(capPath));
+            root = node as JsonObject;
+            if (root is null)
+            {
+                diagnostics.Add(new TaskCapabilityDiagnostic(
+                    Code: "CapabilityJsonInvalid",
+                    Severity: TaskCapabilityDiagnosticSeverity.Error,
+                    TaskEntry: null,
+                    PropertyName: null,
+                    Message: $"Root element of '{capPath}' must be a JSON object."));
+                return new TaskCapabilityCatalog(SupportedCapabilitySchemaVersion, parsedTasks, diagnostics);
+            }
+        }
+        catch (Exception ex)
+        {
+            diagnostics.Add(new TaskCapabilityDiagnostic(
+                Code: "CapabilityJsonInvalid",
+                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                TaskEntry: null,
+                PropertyName: null,
+                Message: $"Failed to parse '{capPath}': {ex.Message}"));
+            return new TaskCapabilityCatalog(SupportedCapabilitySchemaVersion, parsedTasks, diagnostics);
+        }
+
+        var schemaVersion = SupportedCapabilitySchemaVersion;
+        foreach (var (rootKey, rootVal) in root)
+        {
+            switch (rootKey)
+            {
+                case "schemaVersion":
+                    if (rootVal is JsonValue sv && sv.GetValueKind() == JsonValueKind.Number && sv.TryGetValue<int>(out var parsedVer))
+                    {
+                        schemaVersion = parsedVer;
+                        if (parsedVer <= 0)
+                        {
+                            diagnostics.Add(new TaskCapabilityDiagnostic(
+                                Code: "InvalidSchemaVersion",
+                                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                TaskEntry: null,
+                                PropertyName: "schemaVersion",
+                                Message: $"Invalid schemaVersion '{parsedVer}'; expected {SupportedCapabilitySchemaVersion}."));
+                        }
+                        else if (parsedVer != SupportedCapabilitySchemaVersion)
+                        {
+                            diagnostics.Add(new TaskCapabilityDiagnostic(
+                                Code: "UnsupportedSchemaVersion",
+                                Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                                TaskEntry: null,
+                                PropertyName: "schemaVersion",
+                                Message: $"Unsupported task capability schemaVersion '{parsedVer}'; expected {SupportedCapabilitySchemaVersion}."));
+                        }
+                    }
+                    else
+                    {
+                        diagnostics.Add(new TaskCapabilityDiagnostic(
+                            Code: "InvalidSchemaVersion",
+                            Severity: TaskCapabilityDiagnosticSeverity.Error,
+                            TaskEntry: null,
+                            PropertyName: "schemaVersion",
+                            Message: "Property 'schemaVersion' must be a positive integer."));
+                    }
+                    break;
+
+                case "tasks":
+                    break;
+
+                default:
+                    diagnostics.Add(new TaskCapabilityDiagnostic(
+                        Code: "UnknownRootKey",
+                        Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                        TaskEntry: null,
+                        PropertyName: rootKey,
+                        Message: $"Unknown root key '{rootKey}' in task_capabilities.json."));
+                    break;
+            }
+        }
+
+        if (root["tasks"] is not JsonObject tasksObj)
+        {
+            diagnostics.Add(new TaskCapabilityDiagnostic(
+                Code: "InvalidTasksSection",
+                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                TaskEntry: null,
+                PropertyName: "tasks",
+                Message: "Property 'tasks' is required and must be a JSON object in task_capabilities.json."));
+            return new TaskCapabilityCatalog(schemaVersion, parsedTasks, diagnostics);
+        }
+
+        var knownTaskEntries = new HashSet<string>(
+            tasks.Select(t => t.Entry).Where(e => !string.IsNullOrWhiteSpace(e)),
+            StringComparer.Ordinal);
+
+        foreach (var (entryKey, entryNode) in tasksObj)
+        {
+            if (string.IsNullOrWhiteSpace(entryKey))
+            {
+                diagnostics.Add(new TaskCapabilityDiagnostic(
+                    Code: "EmptyTaskEntryKey",
+                    Severity: TaskCapabilityDiagnosticSeverity.Error,
+                    TaskEntry: entryKey,
+                    PropertyName: null,
+                    Message: "Task capability entry key must not be empty or whitespace."));
+                continue;
+            }
+
+            if (entryNode is not JsonObject entryObj)
+            {
+                diagnostics.Add(new TaskCapabilityDiagnostic(
+                    Code: "InvalidTaskCapabilityObject",
+                    Severity: TaskCapabilityDiagnosticSeverity.Error,
+                    TaskEntry: entryKey,
+                    PropertyName: null,
+                    Message: $"Capability declaration for '{entryKey}' must be a JSON object."));
+                continue;
+            }
+
+            if (knownTaskEntries.Count > 0 && !knownTaskEntries.Contains(entryKey))
+            {
+                diagnostics.Add(new TaskCapabilityDiagnostic(
+                    Code: "UnknownTaskEntry",
+                    Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                    TaskEntry: entryKey,
+                    PropertyName: null,
+                    Message: $"Task capability entry '{entryKey}' does not match any task entry declared in interface.json."));
+            }
+
+            var isStartupPanel = false;
+            var supportsFormation = false;
+            var supportsCombatScript = false;
+            string? combatScriptTargetNode = null;
+            string? teamOption = null;
+            var replacedHiddenOptions = new HashSet<string>(StringComparer.Ordinal);
+            var advancedOptions = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var (propName, propVal) in entryObj)
+            {
+                switch (propName)
+                {
+                    case "isStartupPanel":
+                        if (!TryReadBool(propVal, out isStartupPanel))
+                        {
+                            diagnostics.Add(new TaskCapabilityDiagnostic(
+                                Code: "InvalidCapabilityValueType",
+                                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                TaskEntry: entryKey,
+                                PropertyName: propName,
+                                Message: $"Capability '{propName}' on task '{entryKey}' must be a boolean."));
+                        }
+                        break;
+
+                    case "supportsFormation":
+                        if (!TryReadBool(propVal, out supportsFormation))
+                        {
+                            diagnostics.Add(new TaskCapabilityDiagnostic(
+                                Code: "InvalidCapabilityValueType",
+                                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                TaskEntry: entryKey,
+                                PropertyName: propName,
+                                Message: $"Capability '{propName}' on task '{entryKey}' must be a boolean."));
+                        }
+                        break;
+
+                    case "supportsCombatScript":
+                        if (!TryReadBool(propVal, out supportsCombatScript))
+                        {
+                            diagnostics.Add(new TaskCapabilityDiagnostic(
+                                Code: "InvalidCapabilityValueType",
+                                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                TaskEntry: entryKey,
+                                PropertyName: propName,
+                                Message: $"Capability '{propName}' on task '{entryKey}' must be a boolean."));
+                        }
+                        break;
+
+                    case "combatScriptTargetNode":
+                        if (propVal is null || propVal.GetValueKind() == JsonValueKind.Null)
+                        {
+                            combatScriptTargetNode = null;
+                        }
+                        else if (propVal is JsonValue csn && csn.GetValueKind() == JsonValueKind.String && csn.TryGetValue<string>(out var targetStr))
+                        {
+                            if (string.IsNullOrWhiteSpace(targetStr))
+                            {
+                                diagnostics.Add(new TaskCapabilityDiagnostic(
+                                    Code: "InvalidCapabilityValue",
+                                    Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                    TaskEntry: entryKey,
+                                    PropertyName: propName,
+                                    Message: $"Capability '{propName}' on task '{entryKey}' must not be empty or whitespace."));
+                            }
+                            else
+                            {
+                                combatScriptTargetNode = targetStr.Trim();
+                            }
+                        }
+                        else
+                        {
+                            diagnostics.Add(new TaskCapabilityDiagnostic(
+                                Code: "InvalidCapabilityValueType",
+                                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                TaskEntry: entryKey,
+                                PropertyName: propName,
+                                Message: $"Capability '{propName}' on task '{entryKey}' must be a string."));
+                        }
+                        break;
+
+                    case "teamOption":
+                        if (propVal is null || propVal.GetValueKind() == JsonValueKind.Null)
+                        {
+                            teamOption = null;
+                        }
+                        else if (propVal is JsonValue tov && tov.GetValueKind() == JsonValueKind.String && tov.TryGetValue<string>(out var teamOptStr))
+                        {
+                            if (string.IsNullOrWhiteSpace(teamOptStr))
+                            {
+                                diagnostics.Add(new TaskCapabilityDiagnostic(
+                                    Code: "InvalidCapabilityValue",
+                                    Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                    TaskEntry: entryKey,
+                                    PropertyName: propName,
+                                    Message: $"Capability '{propName}' on task '{entryKey}' must not be empty or whitespace."));
+                            }
+                            else
+                            {
+                                teamOption = teamOptStr.Trim();
+                            }
+                        }
+                        else
+                        {
+                            diagnostics.Add(new TaskCapabilityDiagnostic(
+                                Code: "InvalidCapabilityValueType",
+                                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                                TaskEntry: entryKey,
+                                PropertyName: propName,
+                                Message: $"Capability '{propName}' on task '{entryKey}' must be a string."));
+                        }
+                        break;
+
+                    case "replacedHiddenOptions":
+                        ReadOptionNameSet(propVal, entryKey, propName, replacedHiddenOptions, diagnostics);
+                        break;
+
+                    case "advancedOptions":
+                        ReadOptionNameSet(propVal, entryKey, propName, advancedOptions, diagnostics);
+                        break;
+
+                    default:
+                        diagnostics.Add(new TaskCapabilityDiagnostic(
+                            Code: "UnknownCapabilityKey",
+                            Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                            TaskEntry: entryKey,
+                            PropertyName: propName,
+                            Message: $"Unknown capability key '{propName}' on task '{entryKey}'."));
+                        break;
+                }
+            }
+
+            if (supportsCombatScript && string.IsNullOrWhiteSpace(combatScriptTargetNode))
+            {
+                diagnostics.Add(new TaskCapabilityDiagnostic(
+                    Code: "MissingCombatScriptTargetNode",
+                    Severity: TaskCapabilityDiagnosticSeverity.Error,
+                    TaskEntry: entryKey,
+                    PropertyName: "combatScriptTargetNode",
+                    Message: $"Task '{entryKey}' declares supportsCombatScript=true without a valid combatScriptTargetNode."));
+            }
+            else if (!supportsCombatScript && !string.IsNullOrWhiteSpace(combatScriptTargetNode))
+            {
+                diagnostics.Add(new TaskCapabilityDiagnostic(
+                    Code: "UnusedCombatScriptTargetNode",
+                    Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                    TaskEntry: entryKey,
+                    PropertyName: "combatScriptTargetNode",
+                    Message: $"Task '{entryKey}' sets combatScriptTargetNode='{combatScriptTargetNode}' while supportsCombatScript is false."));
+            }
+
+            if (options.Count > 0)
+            {
+                if (!string.IsNullOrWhiteSpace(teamOption) && !options.ContainsKey(teamOption))
+                {
+                    diagnostics.Add(new TaskCapabilityDiagnostic(
+                        Code: "UnknownOptionReference",
+                        Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                        TaskEntry: entryKey,
+                        PropertyName: "teamOption",
+                        Message: $"Task '{entryKey}' references unknown option '{teamOption}' in teamOption."));
+                }
+
+                foreach (var optName in replacedHiddenOptions)
+                {
+                    if (!options.ContainsKey(optName))
+                    {
+                        diagnostics.Add(new TaskCapabilityDiagnostic(
+                            Code: "UnknownOptionReference",
+                            Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                            TaskEntry: entryKey,
+                            PropertyName: "replacedHiddenOptions",
+                            Message: $"Task '{entryKey}' references unknown option '{optName}' in replacedHiddenOptions."));
+                    }
+                }
+
+                foreach (var optName in advancedOptions)
+                {
+                    if (!options.ContainsKey(optName))
+                    {
+                        diagnostics.Add(new TaskCapabilityDiagnostic(
+                            Code: "UnknownOptionReference",
+                            Severity: TaskCapabilityDiagnosticSeverity.Warning,
+                            TaskEntry: entryKey,
+                            PropertyName: "advancedOptions",
+                            Message: $"Task '{entryKey}' references unknown option '{optName}' in advancedOptions."));
+                    }
+                }
+            }
+
+            parsedTasks[entryKey] = new TaskCapabilitySpec(
+                Entry: entryKey,
+                IsStartupPanel: isStartupPanel,
+                SupportsFormation: supportsFormation,
+                SupportsCombatScript: supportsCombatScript,
+                CombatScriptTargetNode: combatScriptTargetNode,
+                TeamOption: teamOption,
+                ReplacedHiddenOptions: replacedHiddenOptions,
+                AdvancedOptions: advancedOptions);
+        }
+
+        return new TaskCapabilityCatalog(schemaVersion, parsedTasks, diagnostics);
+    }
+
+    private static bool TryReadBool(JsonNode? node, out bool value)
+    {
+        if (node is JsonValue jv)
+        {
+            var kind = jv.GetValueKind();
+            if (kind is JsonValueKind.True or JsonValueKind.False && jv.TryGetValue<bool>(out var b))
+            {
+                value = b;
+                return true;
+            }
+        }
+        value = false;
+        return false;
+    }
+
+    private static void ReadOptionNameSet(
+        JsonNode? node,
+        string entryKey,
+        string propName,
+        HashSet<string> target,
+        List<TaskCapabilityDiagnostic> diagnostics)
+    {
+        if (node is null || node.GetValueKind() == JsonValueKind.Null)
+            return;
+
+        if (node is not JsonArray arr)
+        {
+            diagnostics.Add(new TaskCapabilityDiagnostic(
+                Code: "InvalidCapabilityValueType",
+                Severity: TaskCapabilityDiagnosticSeverity.Error,
+                TaskEntry: entryKey,
+                PropertyName: propName,
+                Message: $"Capability '{propName}' on task '{entryKey}' must be an array of strings."));
+            return;
+        }
+
+        for (int i = 0; i < arr.Count; i++)
+        {
+            var item = arr[i];
+            if (item is JsonValue jv && jv.GetValueKind() == JsonValueKind.String && jv.TryGetValue<string>(out var optName))
+            {
+                if (string.IsNullOrWhiteSpace(optName))
+                {
+                    diagnostics.Add(new TaskCapabilityDiagnostic(
+                        Code: "InvalidCapabilityValue",
+                        Severity: TaskCapabilityDiagnosticSeverity.Error,
+                        TaskEntry: entryKey,
+                        PropertyName: propName,
+                        Message: $"Capability '{propName}[{i}]' on task '{entryKey}' must not be empty or whitespace."));
+                }
+                else
+                {
+                    target.Add(optName.Trim());
+                }
+            }
+            else
+            {
+                diagnostics.Add(new TaskCapabilityDiagnostic(
+                    Code: "InvalidCapabilityValueType",
+                    Severity: TaskCapabilityDiagnosticSeverity.Error,
+                    TaskEntry: entryKey,
+                    PropertyName: propName,
+                    Message: $"Capability '{propName}[{i}]' on task '{entryKey}' must be a string."));
+            }
+        }
     }
 
     private static List<string> ParseStringArray(JsonArray? arr)

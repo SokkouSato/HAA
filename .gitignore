@@ -51,3 +51,20 @@ Desktop.ini
 # Authorized source fanart (do not redistribute full uncropped artwork)
 /戍孝苦咖喱.png
 /icon1.png
+
+# Local working notes and previous implementations
+/docs/PROGRESS*.md
+/docs/archive/
+/docs/handoff/
+/docs/private/
+/.local/
+/legacy/
+
+# Update staging in a local run
+/update/
+/.u/
+
+# Root-level developer settings
+/.env
+/.env.local
+/.env.*.local

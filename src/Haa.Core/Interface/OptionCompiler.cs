@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Haa.Core.Config;
+using Haa.Core.Primitives;
 
 namespace Haa.Core.Interface;
 
@@ -44,8 +44,11 @@ public static class OptionCompiler
             CompileOption(document, optName, rootValues, merged, errors, visited);
         }
 
-        // Optional independent auto-combat script override ("__official__" -> force game AUTO; "<file>.json" -> Python agent script)
-        if (task.Entry is "Combat.Entry" or "Dungeon.Entry" &&
+        // Optional independent auto-combat script override driven by task capability declarations
+        // ("__official__" -> force game AUTO; "<file>.json" -> Python agent script).
+        var capability = document.GetTaskCapabilities(task.Entry);
+        if (capability.SupportsCombatScript &&
+            !string.IsNullOrWhiteSpace(capability.CombatScriptTargetNode) &&
             rootValues.TryGetValue("haa_combat_script", out var scriptOpt) &&
             !string.IsNullOrWhiteSpace(scriptOpt.Value))
         {
@@ -53,7 +56,7 @@ public static class OptionCompiler
             var paramVal = string.Equals(scriptVal, "__official__", StringComparison.Ordinal) ? "" : scriptVal;
             var overrideNode = new JsonObject
             {
-                ["Global.AutoCombat"] = new JsonObject
+                [capability.CombatScriptTargetNode] = new JsonObject
                 {
                     ["action"] = new JsonObject
                     {

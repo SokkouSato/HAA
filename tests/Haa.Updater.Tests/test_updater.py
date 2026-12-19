@@ -787,5 +787,382 @@ class UpdaterBuildTests(unittest.TestCase):
         )
 
 
+GENERIC_READ = 0x80000000
+FILE_SHARE_READ = 0x00000001
+OPEN_EXISTING = 3
+FILE_ATTRIBUTE_NORMAL = 0x00000080
+INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+KERNEL32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+]
+KERNEL32.CreateFileW.restype = wintypes.HANDLE
+
+
+class ResourceUpdateTests(UpdaterTestCase):
+    """Module 2.1: 事务性 resource 更新（能力声明、仅作用于 assets/、越界拒绝、中段锁文件全量回滚）。"""
+
+    def snapshot_tree(self, root_dir: Path) -> dict[str, str]:
+        snap: dict[str, str] = {}
+        if not dir_exists(root_dir):
+            return snap
+        for dirpath, _dirnames, filenames in os.walk(long_path(root_dir)):
+            for fname in sorted(filenames):
+                full = Path(dirpath) / fname
+                rel = os.path.relpath(str(full), long_path(root_dir)).replace("\\", "/")
+                snap[rel] = sha256_of(full)
+        return snap
+
+    @contextlib.contextmanager
+    def lock_file_read_shared_no_write_delete(self, path: Path):
+        """以 FILE_SHARE_READ 打开句柄（允许备份读取，但禁止覆盖/重命名/删除）。"""
+        handle = KERNEL32.CreateFileW(
+            long_path(path),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        self.assertNotEqual(
+            INVALID_HANDLE_VALUE,
+            handle,
+            f"CreateFileW 锁文件失败：{path} ({ctypes.WinError(ctypes.get_last_error())})",
+        )
+        try:
+            yield handle
+        finally:
+            KERNEL32.CloseHandle(handle)
+
+    def valid_interface_json(self, version: str, resource_paths: list[str] | None = None) -> str:
+        import json
+
+        paths = resource_paths if resource_paths is not None else ["resource/base"]
+        return json.dumps(
+            {
+                "interface_version": 2,
+                "name": "HAA",
+                "version": version,
+                "resource": [{"name": "Official_CN", "path": paths}],
+                "task": [{"name": "启动游戏", "entry": "Startup.Entry", "default_check": True}],
+            },
+            ensure_ascii=False,
+        )
+
+    def seed_assets_and_protected_data(self) -> None:
+        write_text(self.install / "assets" / "interface.json", self.valid_interface_json("v1.0.0"))
+        write_text(self.install / "assets" / "resource" / "base" / "pipeline.json", '{"Startup.Entry":{"next":[]}}')
+        write_text(self.install / "assets" / "01_first.json", "first-v1-content")
+        write_text(self.install / "assets" / "02_second.json", "second-v1-content")
+        write_text(self.install / "assets" / "retired.txt", "retired-managed-v1")
+        write_text(self.install / "assets" / "user_custom.txt", "untracked-user-owned-asset")
+        existing_filelist = (read_text(self.install / "filelist.txt") or "").rstrip("\n")
+        managed_assets = [
+            "assets/01_first.json",
+            "assets/02_second.json",
+            "assets/interface.json",
+            "assets/resource/base/pipeline.json",
+            "assets/retired.txt",
+        ]
+        write_text(self.install / "filelist.txt", existing_filelist + "\n" + "\n".join(managed_assets) + "\n")
+        write_text(self.install / "config" / "haa.json", '{"theme":"Dark","keep":true}')
+        write_text(self.install / "data" / "state.json", '{"weekly":"done"}')
+        write_text(self.install / "data" / "auto_combat" / "user_team.json", '{"team":"custom"}')
+
+    def test_capabilities_flag_advertises_transactional_resource(self):
+        import json
+
+        completed = subprocess.run(
+            [str(DOTNET), str(UPDATER_DLL), "--capabilities"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(0, completed.returncode, f"--capabilities 返回非零：{completed.stderr}")
+        payload = json.loads(completed.stdout.strip())
+        self.assertIn("resource", payload.get("packageTypes", []))
+        self.assertTrue(payload.get("transactionalResource"), f"缺少 transactionalResource=true: {payload}")
+
+    def test_resource_update_happy_path_manages_filelist_preserves_user_files_and_retains_rollback(self):
+        import json
+
+        self.seed_assets_and_protected_data()
+        config_before = self.snapshot_tree(self.install / "config")
+        data_before = self.snapshot_tree(self.install / "data")
+        filelist_before_text = read_text(self.install / "filelist.txt") or ""
+        non_asset_lines_before = [
+            line for line in filelist_before_text.splitlines() if not line.strip().lower().startswith("assets/")
+        ]
+        exe_hash_before = sha256_of(self.install / "HAA.exe")
+
+        package = make_package(
+            self.packages / "resource-v1.0.2.zip",
+            [
+                ("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                ("assets/01_first.json", "first-v2-content"),
+                ("assets/02_second.json", "second-v2-content"),
+                ("assets/new.txt", "brand-new-managed-asset"),
+                ("assets/resource/base/pipeline.json", '{"Startup.Entry":{"next":["Done"]}}'),
+                ("assets/data/task_capabilities.json", '{"schemaVersion":1,"tasks":{"Startup.Entry":{"isStartupPanel":true}}}'),
+            ],
+        )
+        result = self.run_updater(package, "resource", "res-happy")
+        self.assertEqual(0, result["exit"], f"资源更新失败：{self.first_line(result)}")
+        self.assertTrue(file_exists(result["success_file"]), "缺少资源更新成功标记")
+        self.assertFalse(file_exists(result["failure_file"]), "成功资源更新不应留下失败标记")
+        self.assertIn("已安装 RESOURCE 更新包", read_text(result["success_file"]) or "")
+        self.assert_file_gone("config/update-pending.json", "resource/pending 清理")
+        self.assert_no_update_dirs("work-*", "resource 成功后残留 work-*")
+        self.assert_no_update_dirs("backup-*", "resource 成功后残留 backup-*")
+
+        # Managed assets updated / added / retired cleanly; untracked user asset preserved untouched
+        self.assert_file_text("assets/interface.json", self.valid_interface_json("v1.0.2"), "resource/interface")
+        self.assert_file_text("assets/01_first.json", "first-v2-content", "resource/01_first")
+        self.assert_file_text("assets/new.txt", "brand-new-managed-asset", "resource/new")
+        self.assert_file_gone("assets/retired.txt", "resource/retired managed file should be deleted")
+        self.assert_file_text("assets/user_custom.txt", "untracked-user-owned-asset", "resource/untracked user asset preserved")
+
+        # filelist.txt preserves non-assets/ lines verbatim and updates assets/ entries cleanly
+        filelist_after = (read_text(self.install / "filelist.txt") or "").splitlines()
+        self.assertEqual(
+            non_asset_lines_before,
+            [line for line in filelist_after if not line.strip().lower().startswith("assets/")],
+            "filelist.txt 非 assets/ 行未被原样保留",
+        )
+        asset_lines_after = [line for line in filelist_after if line.strip().lower().startswith("assets/")]
+        self.assertNotIn("assets/retired.txt", asset_lines_after)
+        self.assertIn("assets/new.txt", asset_lines_after)
+        self.assertIn("assets/interface.json", asset_lines_after)
+        self.assertNotIn("assets/user_custom.txt", asset_lines_after)
+
+        # Unconfirmed rollback backup & marker MUST be retained after exit 0 until first-boot confirmation
+        unconfirmed_path = self.install / "config" / "resource-update-unconfirmed.json"
+        self.assertTrue(file_exists(unconfirmed_path), "缺少首次启动确认标记 config/resource-update-unconfirmed.json")
+        unconfirmed = json.loads(read_text(unconfirmed_path) or "{}")
+        self.assertEqual("v1.0.2", unconfirmed.get("targetVersion"))
+        self.assertEqual("v1.0.0", unconfirmed.get("previousVersion"))
+        self.assertTrue(unconfirmed.get("hadFilelist"))
+        self.assertIn("assets/new.txt", unconfirmed.get("createdPaths", []))
+        self.assertIn("assets/retired.txt", unconfirmed.get("deletedPaths", []))
+
+        rollback_dirs = self.update_subdirectories("resource-rollback-*")
+        self.assertEqual(1, len(rollback_dirs), f"应保留 1 个首次启动回滚备份，实际 {[d.name for d in rollback_dirs]}")
+        self.assertEqual(str(rollback_dirs[0]), unconfirmed.get("backupDir"))
+        self.assertEqual(filelist_before_text, read_text(rollback_dirs[0] / "filelist.txt"), "回滚备份缺少原始 filelist.txt")
+        self.assertEqual("retired-managed-v1", read_text(rollback_dirs[0] / "assets" / "retired.txt"), "回滚备份缺少已移除受管文件")
+        self.assertIn("v1.0.0", read_text(rollback_dirs[0] / "assets" / "interface.json") or "")
+
+        # config/ (ignoring cleared update-pending.json and new unconfirmed marker), data/, and HAA.exe untouched
+        config_before.pop("update-pending.json", None)
+        config_after = self.snapshot_tree(self.install / "config")
+        config_after.pop("resource-update-unconfirmed.json", None)
+        self.assertEqual(config_before, config_after, "config/ 被意外修改")
+        self.assertEqual(data_before, self.snapshot_tree(self.install / "data"), "data/ 被意外修改")
+        self.assertEqual(exe_hash_before, sha256_of(self.install / "HAA.exe"), "HAA.exe 被意外修改")
+
+        # Uniform HAA/assets/ prefix is also supported cleanly and prunes older rollback snapshot
+        prefixed_pkg = make_package(
+            self.packages / "resource-prefixed-v1.0.3.zip",
+            [
+                ("HAA/assets/interface.json", self.valid_interface_json("v1.0.3")),
+                ("HAA/assets/resource/base/pipeline.json", '{"Startup.Entry":{"next":["Prefixed"]}}'),
+            ],
+        )
+        result2 = self.run_updater(prefixed_pkg, "resource", "res-prefixed")
+        self.assertEqual(0, result2["exit"], f"带 HAA/ 前缀资源包失败：{self.first_line(result2)}")
+        self.assert_file_text("assets/interface.json", self.valid_interface_json("v1.0.3"), "resource/prefixed")
+        self.assertFalse(dir_exists(self.install / "HAA"), "前缀资源包生成了嵌套 HAA 目录")
+        self.assertEqual(1, len(self.update_subdirectories("resource-rollback-*")), "旧回滚备份应被新回滚备份替换")
+
+    def test_resource_update_rejects_unparseable_interface_and_bad_schema_before_mutating(self):
+        import json
+
+        self.seed_assets_and_protected_data()
+        assets_before = self.snapshot_tree(self.install / "assets")
+        filelist_before = sha256_of(self.install / "filelist.txt")
+        config_before = self.snapshot_tree(self.install / "config")
+        config_before.pop("update-pending.json", None)
+        data_before = self.snapshot_tree(self.install / "data")
+
+        invalid_payloads = [
+            ("name-only", [("assets/interface.json", json.dumps({
+                "version": "v1.0.2", "task": [{"name": "start"}],
+                "resource": [{"path": ["resource/base"]}]})),
+                ("assets/resource/base/pipeline.json", '{"Startup.Entry":{}}')]),
+            ("no-pipeline", [("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                             ("assets/resource/base/new.txt", "text only")]),
+            ("wrong-node", [("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                            ("assets/resource/base/pipeline.json", '{"NotStartup":{}}')]),
+            ("unmanaged-collision", [("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                                       ("assets/resource/base/pipeline.json", '{"Startup.Entry":{}}'),
+                                       ("assets/user_custom.txt", "official")]),
+            ("broken-json-brace", [("assets/interface.json", "{"), ("assets/resource/base/pipeline.json", "{}")]),
+            ("empty-object", [("assets/interface.json", "{}"), ("assets/resource/base/pipeline.json", "{}")]),
+            ("missing-interface", [("assets/resource/base/pipeline.json", "{}")]),
+            (
+                "missing-tasks",
+                [
+                    ("assets/interface.json", '{"version":"v1.0.2","task":[],"resource":[{"name":"CN","path":["resource/base"]}]}'),
+                    ("assets/resource/base/pipeline.json", "{}"),
+                ],
+            ),
+            (
+                "missing-resource-path",
+                [
+                    ("assets/interface.json", self.valid_interface_json("v1.0.2", ["resource/nonexistent"])),
+                    ("assets/resource/base/pipeline.json", "{}"),
+                ],
+            ),
+            (
+                "broken-task-capabilities",
+                [
+                    ("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                    ("assets/resource/base/pipeline.json", "{}"),
+                    ("assets/data/task_capabilities.json", "{"),
+                ],
+            ),
+        ]
+
+        for label, entries in invalid_payloads:
+            pkg = make_package(self.packages / f"res-bad-{label}.zip", entries)
+            res = self.run_updater(pkg, "resource", f"res-bad-{label}")
+            self.assertEqual(2, res["exit"], f"非法资源包 {label} 未被拒绝：{self.first_line(res)}")
+            self.assertFalse(file_exists(res["success_file"]), f"{label} 不应写成功标记")
+            self.assertEqual(assets_before, self.snapshot_tree(self.install / "assets"), f"{label} 修改了 assets/")
+            self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), f"{label} 修改了 filelist.txt")
+            self.assertEqual(config_before, self.snapshot_tree(self.install / "config"), f"{label} 修改了 config/")
+            self.assertEqual(data_before, self.snapshot_tree(self.install / "data"), f"{label} 修改了 data/")
+            self.assert_no_update_dirs("work-*", f"{label} 残留 work-*")
+            self.assert_no_update_dirs("backup-*", f"{label} 残留 backup-*")
+            self.assert_no_update_dirs("resource-rollback-*", f"{label} 残留 resource-rollback-*")
+            self.assert_file_gone("config/resource-update-unconfirmed.json", f"{label} 不应写未确认标记")
+
+        # Pending targetVersion mismatch must also be rejected before any mutation
+        mismatch_pkg = make_package(
+            self.packages / "res-version-mismatch.zip",
+            [
+                ("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                ("assets/resource/base/pipeline.json", "{}"),
+            ],
+        )
+        write_text(
+            self.install / "config" / "update-pending.json",
+            json.dumps({"targetVersion": "v1.0.9", "packagePath": str(mismatch_pkg), "packageType": "resource"}),
+        )
+        res_mismatch = self.run_updater(mismatch_pkg, "resource", "res-ver-mismatch")
+        self.assertEqual(2, res_mismatch["exit"], f"版本不匹配未被拒绝：{self.first_line(res_mismatch)}")
+        self.assertEqual(assets_before, self.snapshot_tree(self.install / "assets"), "版本不匹配修改了 assets/")
+        self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), "版本不匹配修改了 filelist.txt")
+        self.assert_no_update_dirs("resource-rollback-*", "版本不匹配残留 resource-rollback-*")
+
+    def test_resource_update_rejects_outside_assets_and_traversal_before_mutating(self):
+        self.seed_assets_and_protected_data()
+        assets_before = self.snapshot_tree(self.install / "assets")
+        filelist_before = sha256_of(self.install / "filelist.txt")
+        config_before = self.snapshot_tree(self.install / "config")
+        config_before.pop("update-pending.json", None)
+        data_before = self.snapshot_tree(self.install / "data")
+
+        invalid_cases = [
+            ("outside-config", [("assets/01_first.json", "should-not-apply"), ("config/haa.json", "evil")]),
+            ("outside-data", [("assets/01_first.json", "should-not-apply"), ("data/state.json", "evil")]),
+            ("outside-root-exe", [("assets/01_first.json", "should-not-apply"), ("HAA.exe", "evil")]),
+            ("traversal-assets", [("assets/01_first.json", "should-not-apply"), ("assets/../config/haa.json", "evil")]),
+            ("traversal-escape", [("assets/01_first.json", "should-not-apply"), ("../escape.txt", "evil")]),
+            ("empty-zip", []),
+        ]
+
+        for label, entries in invalid_cases:
+            package = make_package(self.packages / f"res-invalid-{label}.zip", entries)
+            result = self.run_updater(package, "resource", f"res-inv-{label}")
+            self.assertEqual(2, result["exit"], f"非法资源包 {label} 未被拒绝：{self.first_line(result)}")
+            self.assertEqual(assets_before, self.snapshot_tree(self.install / "assets"), f"{label} 修改了 assets/")
+            self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), f"{label} 修改了 filelist.txt")
+            self.assertEqual(config_before, self.snapshot_tree(self.install / "config"), f"{label} 修改了 config/")
+            self.assertEqual(data_before, self.snapshot_tree(self.install / "data"), f"{label} 修改了 data/")
+        self.assertFalse(file_exists(self.case_dir / "escape.txt"), "逃逸文件被写到安装树之外")
+
+    def test_resource_update_fault_injection_lock_second_file_rolls_back_entire_batch(self):
+        """锁住 assets/ 中的第 2 个文件：第 1 个已替换文件、新建子目录、受管移除项与 filelist.txt 必须整批字节级回滚。"""
+        self.seed_assets_and_protected_data()
+        assets_before = self.snapshot_tree(self.install / "assets")
+        filelist_before = sha256_of(self.install / "filelist.txt")
+        config_before = self.snapshot_tree(self.install / "config")
+        config_before.pop("update-pending.json", None)
+        data_before = self.snapshot_tree(self.install / "data")
+
+        package = make_package(
+            self.packages / "resource-fault-v2.zip",
+            [
+                ("assets/00_created_dir/new_first.json", "created-before-failure"),
+                ("assets/01_first.json", "first-v2-mutated-before-failure"),
+                ("assets/02_second.json", "second-v2-blocked-by-lock"),
+                ("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                ("assets/resource/base/pipeline.json", '{"Startup.Entry":{"next":[]}}'),
+            ],
+        )
+
+        with self.lock_file_read_shared_no_write_delete(self.install / "assets" / "02_second.json"):
+            result = self.run_updater(package, "resource", "res-fault")
+
+        self.assertNotEqual(0, result["exit"], "第 2 个文件被锁时资源更新居然返回 0")
+        self.assertEqual(2, result["exit"], f"预期退出码 2，实际 {result['exit']}")
+        self.assertTrue(file_exists(result["failure_file"]), "缺少失败标记")
+        self.assertFalse(file_exists(result["success_file"]), "失败的资源更新不应写成功标记")
+        failure_text = read_text(result["failure_file"]) or ""
+        self.assertNotIn("回滚失败", failure_text, f"事务回滚本应完全成功，却报回滚失败：{failure_text}")
+        self.assert_no_update_dirs("work-*", "回滚后仍残留 update/work-*")
+        self.assert_no_update_dirs("backup-*", "回滚成功后仍残留 update/backup-*")
+        self.assert_no_update_dirs("resource-rollback-*", "回滚成功后仍残留 update/resource-rollback-*")
+        self.assert_file_gone("config/resource-update-unconfirmed.json", "回滚后不应留下未确认标记")
+        self.assertFalse(dir_exists(self.install / "assets" / "00_created_dir"), "新建子目录未被回滚删除")
+
+        # Byte-for-byte SHA-256 identity across entire assets/, filelist.txt, config/, and data/ trees
+        self.assertEqual(assets_before, self.snapshot_tree(self.install / "assets"), "assets/ 未字节级完整回滚")
+        self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), "filelist.txt 未字节级完整回滚")
+        self.assertEqual(config_before, self.snapshot_tree(self.install / "config"), "config/ 被意外修改")
+        self.assertEqual(data_before, self.snapshot_tree(self.install / "data"), "data/ 被意外修改")
+
+    def test_resource_update_fault_injection_lock_retired_file_rolls_back_deleted_replaced_and_filelist(self):
+        """锁住第 2 个待删除的受管文件：前面已替换/新建/已删除的受管文件与 filelist.txt 全部字节级回滚。"""
+        self.seed_assets_and_protected_data()
+        write_text(self.install / "assets" / "retired_z_locked.txt", "locked-retired-v1")
+        fl = read_text(self.install / "filelist.txt") or ""
+        write_text(self.install / "filelist.txt", fl + "assets/retired_z_locked.txt\n")
+
+        assets_before = self.snapshot_tree(self.install / "assets")
+        filelist_before = sha256_of(self.install / "filelist.txt")
+
+        package = make_package(
+            self.packages / "resource-fault-retire.zip",
+            [
+                ("assets/01_first.json", "first-v2"),
+                ("assets/02_second.json", "second-v2"),
+                ("assets/new_created.txt", "new-v2"),
+                ("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                ("assets/resource/base/pipeline.json", '{"Startup.Entry":{"next":[]}}'),
+            ],
+        )
+
+        with self.lock_file_read_shared_no_write_delete(self.install / "assets" / "retired_z_locked.txt"):
+            result = self.run_updater(package, "resource", "res-fault-retire")
+
+        self.assertEqual(2, result["exit"], f"预期退出码 2，实际 {result['exit']}")
+        self.assertEqual(assets_before, self.snapshot_tree(self.install / "assets"), "已删除受管文件/已替换文件未完整回滚")
+        self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), "filelist.txt 未完整回滚")
+        self.assert_no_update_dirs("resource-rollback-*", "回滚成功后不应残留 resource-rollback-*")
+        self.assert_file_gone("config/resource-update-unconfirmed.json", "回滚后不应残留未确认标记")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

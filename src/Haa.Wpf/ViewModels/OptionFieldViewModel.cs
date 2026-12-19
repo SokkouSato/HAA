@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using Haa.Core.Config;
 using Haa.Core.Interface;
+using Haa.Core.Primitives;
 using Haa.Wpf.Infrastructure;
 
 namespace Haa.Wpf.ViewModels;

@@ -1,0 +1,169 @@
+name: Windows CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  dotnet-tests:
+    name: .NET & Updater Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('src/**/*.csproj', 'tests/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Link runner .NET 10 SDK to .tools/dotnet for updater tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dotnetDir = if ($env:DOTNET_ROOT -and (Test-Path (Join-Path $env:DOTNET_ROOT 'dotnet.exe'))) {
+            $env:DOTNET_ROOT
+          } else {
+            Split-Path -Parent (Get-Command dotnet -ErrorAction Stop).Source
+          }
+          New-Item -ItemType Directory -Path .tools -Force | Out-Null
+          if (Test-Path .tools\dotnet) {
+            $existing = Get-Item .tools\dotnet -Force
+            if ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+              $existing.Delete()
+            } else {
+              Remove-Item .tools\dotnet -Recurse -Force
+            }
+          }
+          New-Item -ItemType Junction -Path .tools\dotnet -Target $dotnetDir | Out-Null
+          if (-not (Test-Path .tools\dotnet\dotnet.exe)) {
+            throw "Failed to link .tools\dotnet\dotnet.exe -> $dotnetDir"
+          }
+          $sdkVersion = (& .tools\dotnet\dotnet.exe --version).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Linked .tools\dotnet -> $dotnetDir (SDK $sdkVersion)"
+          if (-not $sdkVersion.StartsWith('10.')) {
+            throw "Expected .NET 10 SDK at .tools\dotnet\dotnet.exe, got: $sdkVersion"
+          }
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: src/agent/requirements.txt
+
+      - name: Create .venv and install runtime & test dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .venv\Scripts\python.exe -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .venv\Scripts\python.exe -m pip install -r src/agent/requirements.txt MaaFw pytest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path .venv\Lib\site-packages\maa\bin\MaaFramework.dll)) {
+            throw "MaaFramework native binaries missing under .venv\Lib\site-packages\maa\bin"
+          }
+
+      - name: Build Haa.Core.Tests
+        run: dotnet build tests/Haa.Core.Tests/Haa.Core.Tests.csproj -c Release
+
+      - name: Run Haa.Core.Tests
+        run: dotnet run --project tests/Haa.Core.Tests/Haa.Core.Tests.csproj -c Release --no-build
+
+      - name: Build Haa.Wpf.Tests
+        run: dotnet build tests/Haa.Wpf.Tests/Haa.Wpf.Tests.csproj -c Release
+
+      - name: Run Haa.Wpf.Tests
+        run: dotnet run --project tests/Haa.Wpf.Tests/Haa.Wpf.Tests.csproj -c Release --no-build
+
+      - name: Build Haa.Updater
+        run: dotnet build src/Haa.Updater/Haa.Updater.csproj -c Release
+
+      - name: Run Haa.Updater.Tests
+        run: '& .venv\Scripts\python.exe -m pytest -v tests/Haa.Updater.Tests'
+
+  python-tests:
+    name: Python Agent & Tools Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: src/agent/requirements.txt
+
+      - name: Create .venv and install Python test dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .venv\Scripts\python.exe -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .venv\Scripts\python.exe -m pip install -r src/agent/requirements.txt MaaFw pytest PyYAML Pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run tools tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}\tools
+        run: '& .venv\Scripts\python.exe -m pytest -v tests/tools'
+
+      - name: Run agent tests (isolated per file to avoid MaaFw global singleton collision)
+        env:
+          PYTHONPATH: ${{ github.workspace }}\tests\agent
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testFiles = Get-ChildItem -Path tests/agent -Filter 'test_*.py' -File | Sort-Object Name
+          if ($testFiles.Count -eq 0) {
+            throw "No test files discovered under tests/agent"
+          }
+          $failed = [System.Collections.Generic.List[string]]::new()
+          foreach ($file in $testFiles) {
+            Write-Host "::group::pytest $($file.Name)"
+            & .venv\Scripts\python.exe -m pytest -v $file.FullName
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) {
+              $failed.Add("$($file.Name) (exit $code)")
+            }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error ("tests/agent failed in {0}/{1} files:`n - {2}" -f $failed.Count, $testFiles.Count, ($failed -join "`n - "))
+            exit 1
+          }

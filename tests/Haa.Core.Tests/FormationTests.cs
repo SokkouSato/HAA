@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text.Json;
 using Haa.Core.Formation;
 
 namespace Haa.Core.Tests;
@@ -13,6 +15,10 @@ internal static class FormationTests
         runner.Add("Formation.FightActionValidatorAcceptsValidAndRejectsInvalid", FightActionValidatorAcceptsValidAndRejectsInvalid);
         runner.Add("Formation.IndentedRuleTreeEvaluatorMatchesPythonSemantics", IndentedRuleTreeEvaluatorMatchesPythonSemantics);
         runner.Add("Formation.CustomRegexFilterExpressionEvaluator", CustomRegexFilterExpressionEvaluator);
+        runner.Add("Formation.FormulaEvaluatorGoldenSuiteMatchesPythonSemantics", () => FormulaEvaluatorGoldenSuiteMatchesPythonSemantics(repoRoot));
+        runner.Add("Formation.CatalogIconIndexMatchesOriginalParserItemForItem", () => CatalogIconIndexMatchesOriginalParserItemForItem(repoRoot));
+        runner.Add("Formation.CatalogIconIndexFallbackOnMissingOrPartialMiss", CatalogIconIndexFallbackOnMissingOrPartialMiss);
+        runner.Add("Formation.CatalogLoadLatencyP95Under30Ms", () => CatalogLoadLatencyP95Under30Ms(repoRoot));
     }
 
     private static void CatalogLoadsRealCharactersAndAr(string repoRoot)
@@ -48,13 +54,108 @@ internal static class FormationTests
         Assert.True(abbrevFormula.UsedVariables.Contains("is_friend"));
 
         var badSpecialDot = SupportFormulaEvaluator.Evaluate("S.A.Lv + 10");
-        Assert.False(badSpecialDot.IsValid, "Variable with dots must be rejected in favor of clean abbreviation SA");
+        Assert.False(badSpecialDot.IsValid, "Variable with dots must be rejected in favor of standard aliases");
 
-        var badSpecialUnderscore = SupportFormulaEvaluator.Evaluate("AR_Lv * 10");
-        Assert.False(badSpecialUnderscore.IsValid, "Variable with underscore must be rejected in favor of clean abbreviation ARLV");
+        var underscoreAlias = SupportFormulaEvaluator.Evaluate("AR_Lv * 10");
+        Assert.True(underscoreAlias.IsValid, underscoreAlias.Error);
+        Assert.True(Math.Abs(underscoreAlias.Score - 500.0) < 0.001, $"Expected 500, got {underscoreAlias.Score}");
+        Assert.True(underscoreAlias.UsedVariables.Contains("AR_Lv"));
 
         var bad = SupportFormulaEvaluator.Evaluate("0.4 * UNKNOWN + 1");
         Assert.False(bad.IsValid, "Unknown variable should fail validation");
+    }
+
+    private static void FormulaEvaluatorGoldenSuiteMatchesPythonSemantics(string repoRoot)
+    {
+        var goldenPath = Path.Combine(repoRoot, "tests", "shared", "support_formula_golden.json");
+        Assert.True(File.Exists(goldenPath), $"Golden suite missing: {goldenPath}");
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(goldenPath));
+        var root = doc.RootElement;
+        var tolerance = root.GetProperty("tolerance").GetDouble();
+
+        var defaultStats = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in root.GetProperty("defaultStats").EnumerateObject())
+            defaultStats[prop.Name] = prop.Value.GetDouble();
+
+        // 1. Verify exact alias table parity (23 entries).
+        var expectedAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in root.GetProperty("expectedAliases").EnumerateObject())
+            expectedAliases[prop.Name] = prop.Value.GetString() ?? "";
+
+        Assert.Equal(expectedAliases.Count, SupportFormulaEvaluator.Aliases.Count);
+        foreach (var (alias, canonical) in expectedAliases)
+        {
+            Assert.True(SupportFormulaEvaluator.Aliases.TryGetValue(alias, out var actualCanonical), $"Missing alias: {alias}");
+            Assert.Equal(canonical, actualCanonical);
+        }
+
+        // 2. Verify every golden case.
+        var cases = root.GetProperty("cases");
+        int total = 0;
+        int passed = 0;
+        var failures = new List<string>();
+
+        foreach (var c in cases.EnumerateArray())
+        {
+            total++;
+            var id = c.GetProperty("id").GetString() ?? $"case_{total}";
+            var expr = c.GetProperty("expr").GetString() ?? "";
+            var expectValid = c.GetProperty("valid").GetBoolean();
+
+            Dictionary<string, double> stats = defaultStats;
+            if (c.TryGetProperty("stats", out var statsEl))
+            {
+                stats = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in statsEl.EnumerateObject())
+                    stats[p.Name] = p.Value.GetDouble();
+            }
+
+            var res = SupportFormulaEvaluator.Evaluate(expr, stats);
+            if (res.IsValid != expectValid)
+            {
+                failures.Add($"{id}: expr='{expr}' expected valid={expectValid}, got valid={res.IsValid} (err='{res.Error}', score={res.Score})");
+                continue;
+            }
+
+            if (expectValid)
+            {
+                var expectedScore = c.GetProperty("expected").GetDouble();
+                if (Math.Abs(res.Score - expectedScore) > tolerance)
+                {
+                    failures.Add($"{id}: expr='{expr}' expected score={expectedScore}, got {res.Score}");
+                    continue;
+                }
+                if (expectedScore == 0.0 && double.IsNegative(res.Score))
+                {
+                    failures.Add($"{id}: expr='{expr}' produced negative zero -0.0");
+                    continue;
+                }
+                if (c.TryGetProperty("usedVariables", out var usedEl))
+                {
+                    var expectedUsed = new HashSet<string>(
+                        usedEl.EnumerateArray().Select(e => e.GetString() ?? ""),
+                        StringComparer.OrdinalIgnoreCase);
+                    if (!expectedUsed.SetEquals(res.UsedVariables))
+                    {
+                        failures.Add($"{id}: expr='{expr}' expected used=[{string.Join(",", expectedUsed)}], got [{string.Join(",", res.UsedVariables)}]");
+                        continue;
+                    }
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(res.Error))
+            {
+                failures.Add($"{id}: expr='{expr}' invalid result missing error message");
+                continue;
+            }
+
+            passed++;
+        }
+
+        int mismatches = total - passed;
+        Console.WriteLine($"[Metric 3.2/GoldenFormula] cases={total} passed={passed} mismatches={mismatches}");
+        Assert.Equal(0, mismatches);
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
     private static void TeamPresetLegacyRoundTripAndSupportSwap(string repoRoot)
@@ -254,5 +355,254 @@ internal static class FormationTests
         var reloaded = TeamPresetDocument.FromJson(doc.ToJson());
         Assert.True(reloaded.SupportRule.UseCustomFilterExpression);
         Assert.Equal("CHAR ~= \"masakado\" && ARLV >= 10", reloaded.SupportRule.FilterExpression);
+    }
+
+    private static void AssertCatalogParity(FormationCatalog expected, FormationCatalog actual)
+    {
+        Assert.Equal(expected.Characters.Count, actual.Characters.Count);
+        for (int i = 0; i < expected.Characters.Count; i++)
+        {
+            var e = expected.Characters[i];
+            var a = actual.Characters[i];
+            Assert.Equal(e.Key, a.Key);
+            Assert.Equal(e.VariantId, a.VariantId);
+            Assert.Equal(e.LowStarElement, a.LowStarElement);
+            Assert.Equal(e.IsLowStar, a.IsLowStar);
+            Assert.Equal(e.Rarity, a.Rarity);
+            Assert.Equal(e.Element, a.Element);
+            Assert.Equal(e.Weapon, a.Weapon);
+            Assert.Equal(e.DisplayNameZh, a.DisplayNameZh);
+            Assert.Equal(e.DisplayNameJp, a.DisplayNameJp);
+            Assert.Equal(e.DisplayNameEn, a.DisplayNameEn);
+            Assert.Equal(e.UniqueId, a.UniqueId);
+            Assert.Equal(e.IconPath, a.IconPath);
+            Assert.True(e.Aliases.SequenceEqual(a.Aliases), $"Aliases mismatch for {e.UniqueId}");
+        }
+
+        Assert.Equal(expected.ArCards.Count, actual.ArCards.Count);
+        for (int i = 0; i < expected.ArCards.Count; i++)
+        {
+            var e = expected.ArCards[i];
+            var a = actual.ArCards[i];
+            Assert.Equal(e.Id, a.Id);
+            Assert.Equal(e.DisplayNameJp, a.DisplayNameJp);
+            Assert.Equal(e.Rarity, a.Rarity);
+            Assert.Equal(e.IconPath, a.IconPath);
+            Assert.True(e.Tags.SequenceEqual(a.Tags), $"Tags mismatch for AR {e.Id}");
+            Assert.Equal(e.Effects.Count, a.Effects.Count);
+            foreach (var kv in e.Effects)
+            {
+                Assert.True(a.Effects.TryGetValue(kv.Key, out var av), $"Missing AR effect {kv.Key} on {e.Id}");
+                Assert.Equal(kv.Value, av);
+            }
+        }
+
+        Assert.Equal(expected.Communities.Count, actual.Communities.Count);
+        for (int i = 0; i < expected.Communities.Count; i++)
+        {
+            var e = expected.Communities[i];
+            var a = actual.Communities[i];
+            Assert.Equal(e.Id, a.Id);
+            Assert.Equal(e.DisplayNameZh, a.DisplayNameZh);
+            Assert.Equal(e.DisplayNameEn, a.DisplayNameEn);
+            Assert.Equal(e.IconPath, a.IconPath);
+        }
+
+        Assert.Equal(expected.SupportElements.Count, actual.SupportElements.Count);
+        for (int i = 0; i < expected.SupportElements.Count; i++)
+        {
+            var e = expected.SupportElements[i];
+            var a = actual.SupportElements[i];
+            Assert.Equal(e.Key, a.Key);
+            Assert.Equal(e.LabelZh, a.LabelZh);
+            Assert.Equal(e.IconPath, a.IconPath);
+            Assert.Equal(e.SupportTabIconPath, a.SupportTabIconPath);
+        }
+
+        Assert.Equal(expected.ArEffectLabels.Count, actual.ArEffectLabels.Count);
+        foreach (var kv in expected.ArEffectLabels)
+        {
+            Assert.True(actual.ArEffectLabels.TryGetValue(kv.Key, out var av));
+            Assert.Equal(kv.Value, av);
+        }
+    }
+
+    private static void CatalogIconIndexMatchesOriginalParserItemForItem(string repoRoot)
+    {
+        var indexPath = Path.Combine(repoRoot, "assets", "index", FormationCatalog.IconIndexFileName);
+        Assert.True(File.Exists(indexPath), $"Expected prebuilt icon index at {indexPath}");
+
+        // Verify zero absolute or traversal paths inside catalog_icons.json
+        int absolutePaths = 0;
+        using (var fs = File.OpenRead(indexPath))
+        using (var doc = JsonDocument.Parse(fs))
+        {
+            void CheckRelPath(string? rel)
+            {
+                if (string.IsNullOrEmpty(rel)) return;
+                if (rel.Contains('\\') || rel.Contains(':') || rel.StartsWith('/') || Path.IsPathRooted(rel) || rel.Split('/').Contains(".."))
+                    absolutePaths++;
+            }
+
+            foreach (var sec in new[] { "characters", "ar", "communities" })
+            {
+                if (doc.RootElement.TryGetProperty(sec, out var obj) && obj.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in obj.EnumerateObject())
+                        CheckRelPath(prop.Value.GetString());
+                }
+            }
+            if (doc.RootElement.TryGetProperty("support_elements", out var supObj) && supObj.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in supObj.EnumerateObject())
+                {
+                    CheckRelPath(prop.Value.GetProperty("element").GetString());
+                    CheckRelPath(prop.Value.GetProperty("support").GetString());
+                }
+            }
+        }
+        Assert.Equal(0, absolutePaths);
+
+        var indexed = FormationCatalog.Load(repoRoot, useIconIndex: true);
+        var legacy = FormationCatalog.Load(repoRoot, useIconIndex: false);
+
+        Assert.True(indexed.LoadStats.UsedIconIndex, "Expected indexed load to use catalog_icons.json");
+        Assert.Equal(0, indexed.LoadStats.FallbackScans);
+        Assert.True(indexed.LoadStats.IndexHits >= 1300, $"Expected >= 1300 index hits, got {indexed.LoadStats.IndexHits}");
+        Assert.False(legacy.LoadStats.UsedIconIndex);
+        Assert.True(legacy.LoadStats.FallbackScans >= 1300);
+
+        AssertCatalogParity(legacy, indexed);
+
+        Console.WriteLine(
+            $"    [Metric 3.1/CatalogParity] chars={indexed.Characters.Count} ar={indexed.ArCards.Count} " +
+            $"communities={indexed.Communities.Count} supportElements={indexed.SupportElements.Count} " +
+            $"mismatches=0 absolutePaths={absolutePaths}");
+    }
+
+    private static void CatalogIconIndexFallbackOnMissingOrPartialMiss()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"haa-cat-fb-{Guid.NewGuid():N}");
+        try
+        {
+            var idxDir = Path.Combine(tempRoot, "assets", "index");
+            var imgDir = Path.Combine(tempRoot, "assets", "resource", "base", "image");
+            Directory.CreateDirectory(idxDir);
+            Directory.CreateDirectory(Path.Combine(imgDir, "character", "alpha", "01", "default"));
+            Directory.CreateDirectory(Path.Combine(imgDir, "character", "beta", "02", "skin1"));
+            Directory.CreateDirectory(Path.Combine(imgDir, "character", "gamma", "fire", "default"));
+            Directory.CreateDirectory(Path.Combine(imgDir, "ar"));
+            Directory.CreateDirectory(Path.Combine(imgDir, "fight", "community"));
+            Directory.CreateDirectory(Path.Combine(imgDir, "fight", "element"));
+            Directory.CreateDirectory(Path.Combine(imgDir, "fight", "support"));
+
+            File.WriteAllBytes(Path.Combine(imgDir, "character", "alpha", "01", "default", "icon_alpha01.png"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(imgDir, "character", "beta", "02", "skin1", "icon_beta02.png"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(imgDir, "character", "gamma", "fire", "default", "icon_gamma_fire.png"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(imgDir, "ar", "ar_one.png"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(imgDir, "ar", "ar_two.png"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(imgDir, "fight", "community", "community_agents.png"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(imgDir, "fight", "element", "element_fire.png"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(imgDir, "fight", "support", "support_fire.png"), [1, 2, 3]);
+
+            File.WriteAllText(Path.Combine(idxDir, "characters.json"), """
+            {
+              "alpha": { "01": { "rarity": 5, "element": "fire", "weapon": "slash", "path": "character/alpha/01" } },
+              "beta":  { "02": { "rarity": 4, "element": "water", "weapon": "magic", "path": "character/beta/02" } }
+            }
+            """);
+            File.WriteAllText(Path.Combine(idxDir, "characters_lowstar.json"), """
+            {
+              "gamma": { "rarity": 2, "weapon": "shoot", "fire": { "path": "character/gamma/fire" } }
+            }
+            """);
+            File.WriteAllText(Path.Combine(idxDir, "ar.json"), """
+            {
+              "ar_one": { "jp_rawname": "One", "rarity": 4, "path": "ar/ar_one.png" },
+              "ar_two": { "jp_rawname": "Two", "rarity": 3, "path": "ar/ar_two.png" }
+            }
+            """);
+            File.WriteAllText(Path.Combine(idxDir, "ui.json"), """
+            {
+              "community": { "agents": "fight/community/community_agents.png" }
+            }
+            """);
+
+            var baseline = FormationCatalog.Load(tempRoot, useIconIndex: false);
+
+            // 1. Missing index -> transparent fallback to original parser
+            var missingIdx = FormationCatalog.Load(tempRoot, useIconIndex: true);
+            Assert.False(missingIdx.LoadStats.UsedIconIndex);
+            AssertCatalogParity(baseline, missingIdx);
+
+            // 2. Corrupt index -> transparent fallback to original parser
+            var iconIndexPath = Path.Combine(idxDir, FormationCatalog.IconIndexFileName);
+            File.WriteAllText(iconIndexPath, "{ not valid json");
+            var corruptIdx = FormationCatalog.Load(tempRoot, useIconIndex: true);
+            Assert.False(corruptIdx.LoadStats.UsedIconIndex);
+            AssertCatalogParity(baseline, corruptIdx);
+
+            // 3. Partial index (beta:02 omitted, ar_two omitted, gamma:fire poisoned with absolute path) -> hits + per-item fallback
+            File.WriteAllText(iconIndexPath, """
+            {
+              "schema_version": 1,
+              "characters": {
+                "alpha:01": "character/alpha/01/default/icon_alpha01.png",
+                "gamma:fire": "C:/unsafe/absolute.png"
+              },
+              "ar": {
+                "ar_one": "ar/ar_one.png"
+              },
+              "communities": {
+                "agents": "fight/community/community_agents.png"
+              },
+              "support_elements": {
+                "fire": { "element": "fight/element/element_fire.png", "support": "fight/support/support_fire.png" }
+              }
+            }
+            """);
+            var partialIdx = FormationCatalog.Load(tempRoot, useIconIndex: true);
+            Assert.True(partialIdx.LoadStats.UsedIconIndex);
+            Assert.True(partialIdx.LoadStats.IndexHits >= 4, $"Expected >= 4 index hits, got {partialIdx.LoadStats.IndexHits}");
+            Assert.True(partialIdx.LoadStats.FallbackScans >= 3, $"Expected >= 3 fallback scans for misses/unsafe path, got {partialIdx.LoadStats.FallbackScans}");
+            AssertCatalogParity(baseline, partialIdx);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void CatalogLoadLatencyP95Under30Ms(string repoRoot)
+    {
+        // Warm up JIT & OS file cache cleanly
+        _ = FormationCatalog.Load(repoRoot);
+        _ = FormationCatalog.Load(repoRoot);
+
+        const int runs = 40;
+        var samples = new List<double>(runs);
+        FormationCatalog? last = null;
+        for (int i = 0; i < runs; i++)
+        {
+            var sw = Stopwatch.StartNew();
+            last = FormationCatalog.Load(repoRoot);
+            sw.Stop();
+            Assert.True(last.LoadStats.UsedIconIndex, "Catalog load must use prebuilt icon index");
+            Assert.Equal(0, last.LoadStats.FallbackScans);
+            Assert.True(last.Characters.Count >= 1000);
+            Assert.True(last.ArCards.Count >= 250);
+            samples.Add(sw.Elapsed.TotalMilliseconds);
+        }
+
+        samples.Sort();
+        var p50 = samples[(int)Math.Ceiling(0.50 * runs) - 1];
+        var p95 = samples[(int)Math.Ceiling(0.95 * runs) - 1];
+        var max = samples[^1];
+
+        Console.WriteLine(
+            $"    [Metric 3.1/CatalogLoad] runs={runs} p50={p50:F2}ms p95={p95:F2}ms max={max:F2}ms " +
+            $"chars={last!.Characters.Count} ar={last.ArCards.Count} indexHits={last.LoadStats.IndexHits} fallbackScans={last.LoadStats.FallbackScans}");
+
+        Assert.True(p95 <= 30.0, $"Expected FormationCatalog.Load p95 <= 30.0 ms, got p95={p95:F2} ms (p50={p50:F2} ms, max={max:F2} ms)");
     }
 }

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json.Nodes;
 using Haa.Core.Config;
 using Haa.Core.Emulator;
 using Haa.Core.Interface;
@@ -31,7 +30,9 @@ public sealed record TaskRunOutcome(
     bool PreflightFailed,
     string Summary,
     IReadOnlyDictionary<string, TaskRunState> TaskStates,
-    IReadOnlyList<string> ExecutedPostActions);
+    IReadOnlyList<string> ExecutedPostActions,
+    string RunId = "",
+    IReadOnlyList<StageTimingRecord>? StageTimings = null);
 
 public interface IAgentProcessHandle : IDisposable
 {
@@ -48,6 +49,15 @@ public interface IAgentProcessLauncher
         string identifier,
         string workingDirectory,
         Action<string, bool> onOutputLine);
+
+    IAgentProcessHandle Start(
+        string pythonExe,
+        string agentScriptPath,
+        string identifier,
+        string workingDirectory,
+        Action<string, bool> onOutputLine,
+        string? runId)
+        => Start(pythonExe, agentScriptPath, identifier, workingDirectory, onOutputLine);
 }
 
 public sealed class DefaultAgentProcessLauncher : IAgentProcessLauncher
@@ -100,6 +110,15 @@ public sealed class DefaultAgentProcessLauncher : IAgentProcessLauncher
         string identifier,
         string workingDirectory,
         Action<string, bool> onOutputLine)
+        => Start(pythonExe, agentScriptPath, identifier, workingDirectory, onOutputLine, runId: null);
+
+    public IAgentProcessHandle Start(
+        string pythonExe,
+        string agentScriptPath,
+        string identifier,
+        string workingDirectory,
+        Action<string, bool> onOutputLine,
+        string? runId)
     {
         var psi = new ProcessStartInfo
         {
@@ -117,6 +136,8 @@ public sealed class DefaultAgentProcessLauncher : IAgentProcessLauncher
         psi.ArgumentList.Add(identifier);
         psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
+        if (!string.IsNullOrWhiteSpace(runId))
+            psi.Environment["HAA_RUN_ID"] = runId;
         if (File.Exists(Path.Combine(workingDirectory, "MaaAgentServer.dll")) ||
             File.Exists(Path.Combine(workingDirectory, "MaaFramework.dll")))
         {
@@ -166,6 +187,9 @@ public sealed class TaskRunner : IDisposable
     public event Action<RunnerPhase>? PhaseChanged;
     public event Action<HaaLogEntry>? LogEmitted;
     public event Action<string, TaskRunState>? TaskStateChanged;
+    public event Action<StageTimingRecord>? StageTimingRecorded;
+
+    public static string CreateRunId() => Guid.NewGuid().ToString("N")[..12];
 
     public TaskRunner(
         string appRoot,
@@ -188,12 +212,13 @@ public sealed class TaskRunner : IDisposable
         InterfaceDocument interfaceDoc,
         CancellationToken externalCt = default)
     {
+        var runId = CreateRunId();
         CancellationTokenSource runCts;
         lock (_stateLock)
         {
             if (_phase != RunnerPhase.Idle)
             {
-                return new TaskRunOutcome(false, true, "已有任务正在运行中。", new Dictionary<string, TaskRunState>(), []);
+                return new TaskRunOutcome(false, true, "已有任务正在运行中。", new Dictionary<string, TaskRunState>(), [], RunId: runId, StageTimings: []);
             }
             _phase = RunnerPhase.Preflight;
             runCts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
@@ -209,14 +234,146 @@ public sealed class TaskRunner : IDisposable
         _logCompactor.Reset();
         PhaseChanged?.Invoke(RunnerPhase.Preflight);
 
+        var stageTimings = new List<StageTimingRecord>();
+        var timingsLock = new object();
+        var runStartTs = Stopwatch.GetTimestamp();
+        var startupRecorded = false;
+        var executedTaskCount = 0;
+
+        void RecordStage(StageTimingRecord record)
+        {
+            lock (timingsLock)
+                stageTimings.Add(record);
+            Trace.WriteLine(record.ToTelemetryLine());
+            try
+            {
+                StageTimingRecorded?.Invoke(record);
+            }
+            catch
+            {
+                // Never let telemetry subscribers disrupt execution.
+            }
+        }
+
+        void OnSessionStageTiming(StageTimingRecord record)
+        {
+            var normalized = string.IsNullOrEmpty(record.RunId) ? record with { RunId = runId } : record;
+            RecordStage(normalized);
+        }
+
+        StageTimingRecord[] SnapshotTimings()
+        {
+            lock (timingsLock)
+                return stageTimings.ToArray();
+        }
+
         var states = new Dictionary<string, TaskRunState>(StringComparer.Ordinal);
+        var seenRunIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var t in profile.Tasks)
-            states[t.Name] = t.Enabled ? TaskRunState.Pending : TaskRunState.Skipped;
+        {
+            if (string.IsNullOrWhiteSpace(t.InstanceId) || !seenRunIds.Add(t.InstanceId))
+            {
+                string nextId;
+                do { nextId = TaskEntryConfig.CreateInstanceId(); }
+                while (!seenRunIds.Add(nextId));
+                t.InstanceId = nextId;
+            }
+            var templateMissing = t.IsTemplateMissing ||
+                LegacyConfigMigrator.FindTaskSpec(interfaceDoc, t.TaskTypeId, t.Entry, t.DisplayName) is null;
+            states[t.InstanceId] = (t.Enabled && !templateMissing) ? TaskRunState.Pending : TaskRunState.Skipped;
+        }
 
         IAgentProcessHandle? agentProc = null;
         IMaaSession? session = null;
+        TaskRunOutcome? outcome = null;
 
         try
+        {
+            outcome = await ExecuteRunBodyAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Emit(LogLevel.Warning, "任务已停止。");
+            outcome = new TaskRunOutcome(false, false, "任务已停止。", states, []);
+        }
+        catch (Exception ex)
+        {
+            Emit(LogLevel.Error, $"执行异常：{ex.Message}");
+            outcome = new TaskRunOutcome(false, false, ex.Message, states, []);
+        }
+        finally
+        {
+            if (!startupRecorded)
+            {
+                var startupDetail = outcome?.PreflightFailed == true ? "preflight_failed" : "aborted";
+                RecordStage(new StageTimingRecord(runId, "startup", GetElapsedMs(runStartTs), false, startupDetail));
+                startupRecorded = true;
+            }
+
+            // Non-blocking teardown off the UI thread. Native controller destruction can wait for an in-flight
+            // device connection (several seconds), so Stop() only waits a bounded moment and lets cleanup finish
+            // in the background instead of leaving the UI stuck in "stopping".
+            var stopStartTs = Stopwatch.GetTimestamp();
+            var teardown = Task.Run(async () =>
+            {
+                try
+                {
+                    if (session is not null)
+                    {
+                        try { session.DisconnectAgent(); } catch { }
+                    }
+                    if (agentProc is not null)
+                    {
+                        var exited = await agentProc.WaitForExitAsync(TimeSpan.FromMilliseconds(1200)).ConfigureAwait(false);
+                        if (!exited)
+                            agentProc.KillTree();
+                        agentProc.Dispose();
+                    }
+                    if (session is not null)
+                    {
+                        session.TaskerEvent -= OnTaskerEvent;
+                        session.Dispose();
+                    }
+                }
+                catch
+                {
+                    // Best-effort cleanup only.
+                }
+            });
+            await Task.WhenAny(teardown, Task.Delay(TimeSpan.FromMilliseconds(2500))).ConfigureAwait(false);
+            if (session is not null)
+                session.StageTimingRecorded -= OnSessionStageTiming;
+
+            var stopDetail = session is null && agentProc is null
+                ? "no_session"
+                : teardown.IsCompleted ? "clean" : "timeout";
+            RecordStage(new StageTimingRecord(runId, "stop", GetElapsedMs(stopStartTs), teardown.IsCompleted, stopDetail));
+
+            RecordStage(new StageTimingRecord(
+                runId,
+                "summary",
+                GetElapsedMs(runStartTs),
+                outcome?.Succeeded == true,
+                $"tasks={executedTaskCount};preflightFailed={(outcome?.PreflightFailed == true ? "true" : "false")}"));
+
+            lock (_stateLock)
+            {
+                _activeAgentProc = null;
+                _activeSession = null;
+                _runCts?.Dispose();
+                _runCts = null;
+                _phase = RunnerPhase.Idle;
+            }
+            PhaseChanged?.Invoke(RunnerPhase.Idle);
+        }
+
+        return (outcome ?? new TaskRunOutcome(false, false, "任务已停止。", states, [])) with
+        {
+            RunId = runId,
+            StageTimings = SnapshotTimings()
+        };
+
+        async Task<TaskRunOutcome> ExecuteRunBodyAsync()
         {
             var ct = runCts.Token;
 
@@ -228,19 +385,44 @@ public sealed class TaskRunner : IDisposable
                 return new TaskRunOutcome(false, true, "未勾选任何任务。", states, []);
             }
 
-            // ---- Preflight 2: Compile & validate all enabled task options ----
-            var compiledTasks = new List<(TaskEntryConfig Task, string OverrideJson)>();
+            // ---- Preflight 2: Compile & validate all enabled task options (skip missing templates without mutating Enabled) ----
+            var compiledTasks = new List<(TaskEntryConfig Task, string RunEntry, string OverrideJson)>();
+            var skippedMissingTemplates = 0;
             foreach (var t in enabledTasks)
             {
-                var taskKey = string.IsNullOrWhiteSpace(t.Entry) ? t.Name : t.Entry;
-                var compiled = OptionCompiler.CompileTaskOverride(interfaceDoc, taskKey, t.Options);
+                var taskTypeKey = !string.IsNullOrWhiteSpace(t.EffectiveTaskTypeId)
+                    ? t.EffectiveTaskTypeId
+                    : t.DisplayName;
+                var taskSpec = LegacyConfigMigrator.FindTaskSpec(interfaceDoc, t.TaskTypeId, t.Entry, t.DisplayName);
+                var displayLabel = string.IsNullOrWhiteSpace(t.DisplayName) ? (taskSpec?.Name ?? taskTypeKey) : t.DisplayName;
+
+                if (t.IsTemplateMissing || taskSpec is null)
+                {
+                    states[t.InstanceId] = TaskRunState.Skipped;
+                    TaskStateChanged?.Invoke(t.InstanceId, TaskRunState.Skipped);
+                    Emit(LogLevel.Warning, $"任务「{displayLabel}」（{taskTypeKey}）任务模板缺失，已跳过执行并保留配置。");
+                    skippedMissingTemplates++;
+                    continue;
+                }
+
+                var runEntry = taskSpec.Entry;
+                var compiled = OptionCompiler.CompileTaskOverride(interfaceDoc, runEntry, t.Options);
                 if (compiled.ValidationErrors.Count > 0)
                 {
                     foreach (var err in compiled.ValidationErrors)
-                        Emit(LogLevel.Error, $"任务「{t.Name}」参数校验失败：{err}");
+                        Emit(LogLevel.Error, $"任务「{displayLabel}」参数校验失败：{err}");
                     return new TaskRunOutcome(false, true, compiled.ValidationErrors[0], states, []);
                 }
-                compiledTasks.Add((t, OptionCompiler.ToPipelineJson(compiled.PipelineOverride)));
+                compiledTasks.Add((t, runEntry, OptionCompiler.ToPipelineJson(compiled.PipelineOverride)));
+            }
+
+            if (compiledTasks.Count == 0)
+            {
+                var msg = skippedMissingTemplates > 0
+                    ? "已勾选任务的模板均缺失，已跳过执行并保留配置。"
+                    : "未找到可执行的任务。";
+                Emit(LogLevel.Warning, msg);
+                return new TaskRunOutcome(false, true, msg, states, []);
             }
 
             // ---- Preflight 3: Resolve ADB & Address (with optional emulator auto-launch) ----
@@ -282,6 +464,8 @@ public sealed class TaskRunner : IDisposable
             // ---- Connecting Phase ----
             SetPhase(RunnerPhase.Connecting);
             session = _runtimeFactory.CreateSession();
+            session.RunId = runId;
+            session.StageTimingRecorded += OnSessionStageTiming;
             lock (_stateLock)
                 _activeSession = session;
 
@@ -337,10 +521,13 @@ public sealed class TaskRunner : IDisposable
                         {
                             if (entry.Level == LogLevel.Error && !string.IsNullOrWhiteSpace(entry.Message))
                                 Volatile.Write(ref lastAgentError, entry.Message);
-                            var thumb = TrySnapStepThumbnail(force: entry.Level is LogLevel.Error or LogLevel.Warning or LogLevel.Success);
+                            var thumb = TrySnapStepThumbnail(
+                                entry.Level,
+                                force: entry.Level is LogLevel.Error or LogLevel.Warning or LogLevel.Success);
                             LogEmitted?.Invoke(thumb is not null ? entry with { Thumbnail = thumb } : entry);
                         }
-                    });
+                    },
+                    runId);
 
                 lock (_stateLock)
                     _activeAgentProc = agentProc;
@@ -471,50 +658,68 @@ public sealed class TaskRunner : IDisposable
             }
 
             Emit(LogLevel.Success, $"设备已连接：{address}");
+            RecordStage(new StageTimingRecord(runId, "startup", GetElapsedMs(runStartTs), true, "ready"));
+            startupRecorded = true;
 
             // ---- Running Tasks Sequentially ----
             SetPhase(RunnerPhase.Running);
             var allSucceeded = true;
 
-            foreach (var (task, overrideJson) in compiledTasks)
+            foreach (var (task, runEntry, overrideJson) in compiledTasks)
             {
+                var instanceId = task.InstanceId;
+                var displayLabel = string.IsNullOrWhiteSpace(task.DisplayName) ? runEntry : task.DisplayName;
                 if (ct.IsCancellationRequested)
                 {
-                    states[task.Name] = TaskRunState.Stopped;
-                    TaskStateChanged?.Invoke(task.Name, TaskRunState.Stopped);
+                    states[instanceId] = TaskRunState.Stopped;
+                    TaskStateChanged?.Invoke(instanceId, TaskRunState.Stopped);
                     allSucceeded = false;
                     break;
                 }
 
-                states[task.Name] = TaskRunState.Running;
-                TaskStateChanged?.Invoke(task.Name, TaskRunState.Running);
-                EmitSection($"开始任务：{task.Name}");
+                if (task.IsTemplateMissing ||
+                    LegacyConfigMigrator.FindTaskSpec(interfaceDoc, task.TaskTypeId, task.Entry, task.DisplayName) is null)
+                {
+                    var templateId = !string.IsNullOrWhiteSpace(task.EffectiveTaskTypeId) ? task.EffectiveTaskTypeId : runEntry;
+                    states[instanceId] = TaskRunState.Skipped;
+                    TaskStateChanged?.Invoke(instanceId, TaskRunState.Skipped);
+                    Emit(LogLevel.Warning, $"任务「{displayLabel}」（{templateId}）任务模板缺失，已跳过执行并保留配置。");
+                    continue;
+                }
 
+                states[instanceId] = TaskRunState.Running;
+                TaskStateChanged?.Invoke(instanceId, TaskRunState.Running);
+                EmitSection($"开始任务：{displayLabel}");
+
+                executedTaskCount++;
                 var taskSw = Stopwatch.StartNew();
-                var res = await session.RunTaskAsync(task.Entry, overrideJson, ct).ConfigureAwait(false);
+                var res = await session.RunTaskAsync(runEntry, overrideJson, ct).ConfigureAwait(false);
                 taskSw.Stop();
                 var duration = FormatDuration(taskSw.Elapsed);
-                var endThumb = TrySnapStepThumbnail(force: true);
+                var endLevel = (ct.IsCancellationRequested || res.Status == MaaStatus.Cancelled)
+                    ? LogLevel.Warning
+                    : res.Succeeded ? LogLevel.Success : LogLevel.Error;
+                var endThumb = TrySnapStepThumbnail(endLevel, force: true);
 
                 if (ct.IsCancellationRequested || res.Status == MaaStatus.Cancelled)
                 {
-                    states[task.Name] = TaskRunState.Stopped;
-                    TaskStateChanged?.Invoke(task.Name, TaskRunState.Stopped);
-                    Emit(LogLevel.Warning, $"任务已停止：{task.Name}", duration, endThumb);
+                    states[instanceId] = TaskRunState.Stopped;
+                    TaskStateChanged?.Invoke(instanceId, TaskRunState.Stopped);
+                    Emit(LogLevel.Warning, $"任务已停止：{displayLabel}", duration, endThumb);
                     allSucceeded = false;
                     break;
                 }
                 else if (res.Succeeded)
                 {
-                    states[task.Name] = TaskRunState.Succeeded;
-                    TaskStateChanged?.Invoke(task.Name, TaskRunState.Succeeded);
-                    Emit(LogLevel.Success, $"完成任务：{task.Name}", duration, endThumb);
+                    states[instanceId] = TaskRunState.Succeeded;
+                    TaskStateChanged?.Invoke(instanceId, TaskRunState.Succeeded);
+                    Emit(LogLevel.Success, $"完成任务：{displayLabel}", duration, endThumb);
                 }
                 else
                 {
-                    states[task.Name] = TaskRunState.Failed;
-                    TaskStateChanged?.Invoke(task.Name, TaskRunState.Failed);
-                    Emit(LogLevel.Error, $"任务失败：{task.Name}（{res.Status}）", duration, endThumb);
+                    states[instanceId] = TaskRunState.Failed;
+                    TaskStateChanged?.Invoke(instanceId, TaskRunState.Failed);
+                    Emit(LogLevel.Error, $"任务失败：{displayLabel}（{res.Status}）", duration, endThumb);
                     allSucceeded = false;
                 }
             }
@@ -543,59 +748,6 @@ public sealed class TaskRunner : IDisposable
             Emit(allSucceeded && !ct.IsCancellationRequested ? LogLevel.Success : LogLevel.Warning, logSummary);
 
             return new TaskRunOutcome(allSucceeded && !ct.IsCancellationRequested, false, outcomeSummary, states, postActions);
-        }
-        catch (OperationCanceledException)
-        {
-            Emit(LogLevel.Warning, "任务已停止。");
-            return new TaskRunOutcome(false, false, "任务已停止。", states, []);
-        }
-        catch (Exception ex)
-        {
-            Emit(LogLevel.Error, $"执行异常：{ex.Message}");
-            return new TaskRunOutcome(false, false, ex.Message, states, []);
-        }
-        finally
-        {
-            // Non-blocking teardown off the UI thread. Native controller destruction can wait for an in-flight
-            // device connection (several seconds), so Stop() only waits a bounded moment and lets cleanup finish
-            // in the background instead of leaving the UI stuck in "stopping".
-            var teardown = Task.Run(async () =>
-            {
-                try
-                {
-                    if (session is not null)
-                    {
-                        try { session.DisconnectAgent(); } catch { }
-                    }
-                    if (agentProc is not null)
-                    {
-                        var exited = await agentProc.WaitForExitAsync(TimeSpan.FromMilliseconds(1200)).ConfigureAwait(false);
-                        if (!exited)
-                            agentProc.KillTree();
-                        agentProc.Dispose();
-                    }
-                    if (session is not null)
-                    {
-                        session.TaskerEvent -= OnTaskerEvent;
-                        session.Dispose();
-                    }
-                }
-                catch
-                {
-                    // Best-effort cleanup only.
-                }
-            });
-            await Task.WhenAny(teardown, Task.Delay(TimeSpan.FromMilliseconds(2500))).ConfigureAwait(false);
-
-            lock (_stateLock)
-            {
-                _activeAgentProc = null;
-                _activeSession = null;
-                _runCts?.Dispose();
-                _runCts = null;
-                _phase = RunnerPhase.Idle;
-            }
-            PhaseChanged?.Invoke(RunnerPhase.Idle);
         }
     }
 
@@ -713,31 +865,17 @@ public sealed class TaskRunner : IDisposable
 
     private void OnTaskerEvent(MaaEventMessage ev)
     {
-        if (string.IsNullOrWhiteSpace(ev.Message))
-            return;
-
-        var isActionStep = ev.Message.Equals("Node.Action.Starting", StringComparison.OrdinalIgnoreCase) ||
-                           ev.Message.Equals("Node.PipelineNode.Succeeded", StringComparison.OrdinalIgnoreCase) ||
-                           ev.Message.Equals("Node.Recognition.Succeeded", StringComparison.OrdinalIgnoreCase);
-        var isSearchStep = ev.Message.Equals("Node.NextList.Starting", StringComparison.OrdinalIgnoreCase);
-
-        if (!isActionStep && !isSearchStep)
-            return;
-
-        var minIntervalMs = isActionStep ? 500 : 1800;
-        var thumb = TrySnapStepThumbnail(force: false, minIntervalMs: minIntervalMs);
-        if (thumb is null)
-            return;
-
-        var nodeName = TryExtractNodeName(ev.DetailsJson);
-        var stepText = string.IsNullOrWhiteSpace(nodeName)
-            ? (isSearchStep ? "识别画面中" : "执行步骤")
-            : $"步骤：{nodeName}";
-        Emit(LogLevel.Debug, stepText, thumbnail: thumb);
+        // LogLevel.Debug step events are never rendered in the UI log stream (even in detailed mode).
+        // Never capture screenshots or emit hidden Debug frame entries here so Debug logs trigger
+        // zero frame grabs and leave zero residual debug frames.
+        _ = ev;
     }
 
-    private MaaImageFrame? TrySnapStepThumbnail(bool force, long minIntervalMs = 500)
+    private MaaImageFrame? TrySnapStepThumbnail(LogLevel level, bool force, long minIntervalMs = 500)
     {
+        if (level == LogLevel.Debug)
+            return null;
+
         IMaaSession? session;
         lock (_stateLock)
         {
@@ -759,26 +897,12 @@ public sealed class TaskRunner : IDisposable
         if (force)
             Interlocked.Exchange(ref _lastThumbnailTickMs, now);
 
-        // Keep native cached frame so clicking a log thumbnail opens a full-resolution sharp preview.
-        return session.TryGetCachedFrame(maxWidth: 0);
+        // Cap cached step frames to 1280px max width so preview encoding stays lightweight.
+        return session.TryGetCachedFrame(maxWidth: 1280);
     }
 
-    private static string TryExtractNodeName(string detailsJson)
-    {
-        if (string.IsNullOrWhiteSpace(detailsJson) || detailsJson == "{}")
-            return "";
-        try
-        {
-            var obj = JsonNode.Parse(detailsJson) as JsonObject;
-            if (obj is null) return "";
-            if (obj.TryGetPropertyValue("name", out var nameNode))
-                return nameNode?.ToString() ?? "";
-        }
-        catch
-        {
-        }
-        return "";
-    }
+    private static double GetElapsedMs(long startTimestamp)
+        => Math.Max(0.0, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
 
     private static string FormatDuration(TimeSpan elapsed)
     {
@@ -799,7 +923,8 @@ public sealed class TaskRunner : IDisposable
 
     private void Emit(LogLevel level, string message, string? durationText = null, MaaImageFrame? thumbnail = null)
     {
-        LogEmitted?.Invoke(new HaaLogEntry(DateTime.Now, level, "HAA", message, DurationText: durationText, Thumbnail: thumbnail));
+        var safeThumbnail = level == LogLevel.Debug ? null : thumbnail;
+        LogEmitted?.Invoke(new HaaLogEntry(DateTime.Now, level, "HAA", message, DurationText: durationText, Thumbnail: safeThumbnail));
     }
 
     private static bool DefaultLaunchEmulator(string exePath, string args)

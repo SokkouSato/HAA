@@ -24,7 +24,7 @@ public sealed class CommunityOptionViewModel
 
 public sealed class TeamSlotViewModel : ObservableObject
 {
-    private readonly FormationCatalog _catalog;
+    private readonly Func<FormationCatalog> _catalogProvider;
     private readonly Action<TeamSlotViewModel> _onPickCharacter;
     private readonly Action<TeamSlotViewModel> _onPickAr;
     private readonly Action<TeamSlotViewModel> _onClearCharacter;
@@ -106,11 +106,11 @@ public sealed class TeamSlotViewModel : ObservableObject
             if (IsSupport)
             {
                 if (string.IsNullOrWhiteSpace(_supportPreviewCharKey)) return null;
-                var sc = _catalog.FindCharacter(_supportPreviewCharKey, _supportPreviewVariantId);
+                var sc = _catalogProvider().FindCharacter(_supportPreviewCharKey, _supportPreviewVariantId);
                 return BitmapHelper.LoadFrozenIcon(sc?.IconPath, 112);
             }
             if (!HasCharacter) return null;
-            var entry = _catalog.FindCharacter(CharacterKey, VariantId, LowStarElement);
+            var entry = _catalogProvider().FindCharacter(CharacterKey, VariantId, LowStarElement);
             return BitmapHelper.LoadFrozenIcon(entry?.IconPath, 112);
         }
     }
@@ -121,7 +121,7 @@ public sealed class TeamSlotViewModel : ObservableObject
         {
             if (IsSupport) return _supportPreviewName;
             if (!HasCharacter) return "";
-            var entry = _catalog.FindCharacter(CharacterKey, VariantId, LowStarElement);
+            var entry = _catalogProvider().FindCharacter(CharacterKey, VariantId, LowStarElement);
             return entry?.DisplayTitle ?? $"{CharacterKey} #{VariantId:D2}";
         }
     }
@@ -132,7 +132,7 @@ public sealed class TeamSlotViewModel : ObservableObject
         {
             if (IsSupport) return string.IsNullOrWhiteSpace(_supportPreviewName) ? "助战位" : $"助战：{_supportPreviewName}";
             if (!HasCharacter) return "选择角色";
-            var entry = _catalog.FindCharacter(CharacterKey, VariantId, LowStarElement);
+            var entry = _catalogProvider().FindCharacter(CharacterKey, VariantId, LowStarElement);
             return entry is not null ? $"{entry.DisplayTitle}\n{entry.Subtitle}" : CharacterTitle;
         }
     }
@@ -142,7 +142,7 @@ public sealed class TeamSlotViewModel : ObservableObject
         get
         {
             if (!HasAr) return null;
-            var ar = _catalog.FindAr(ArId);
+            var ar = _catalogProvider().FindAr(ArId);
             return BitmapHelper.LoadFrozenIcon(ar?.IconPath, 112);
         }
     }
@@ -152,7 +152,7 @@ public sealed class TeamSlotViewModel : ObservableObject
         get
         {
             if (!HasAr) return "";
-            var ar = _catalog.FindAr(ArId);
+            var ar = _catalogProvider().FindAr(ArId);
             return ar?.DisplayName ?? ArId;
         }
     }
@@ -163,7 +163,7 @@ public sealed class TeamSlotViewModel : ObservableObject
         {
             if (IsSupport) return "助战 AR 由下方规则筛选";
             if (!HasAr) return "选择 AR";
-            var ar = _catalog.FindAr(ArId);
+            var ar = _catalogProvider().FindAr(ArId);
             return ar is not null && ar.HasDropBoost ? $"{ar.DisplayName}\n{ar.EffectSummary}" : ArTitle;
         }
     }
@@ -176,7 +176,7 @@ public sealed class TeamSlotViewModel : ObservableObject
 
     public TeamSlotViewModel(
         int position,
-        FormationCatalog catalog,
+        Func<FormationCatalog> catalogProvider,
         Action<TeamSlotViewModel> onPickCharacter,
         Action<TeamSlotViewModel> onPickAr,
         Action<TeamSlotViewModel> onClearCharacter,
@@ -184,7 +184,7 @@ public sealed class TeamSlotViewModel : ObservableObject
         Action<TeamSlotViewModel> onSetSupport)
     {
         Position = position;
-        _catalog = catalog;
+        _catalogProvider = catalogProvider;
         _onPickCharacter = onPickCharacter;
         _onPickAr = onPickAr;
         _onClearCharacter = onClearCharacter;
@@ -227,6 +227,12 @@ public sealed class TeamSlotViewModel : ObservableObject
         LowStarElement = IsSupport ? "" : LowStarElement,
         ArId = IsSupport ? "" : ArId,
     };
+
+    internal void NotifyCatalogReady()
+    {
+        NotifyDisplayChanged();
+        NotifyArChanged();
+    }
 
     private void NotifyDisplayChanged()
     {
@@ -319,7 +325,7 @@ public sealed class SupportRuleRowViewModel : ObservableObject
         "ATK", "HP", "Level", "Skill", "S.A.Lv", "AR_Lv", "SATK", "SHP", "SLevel", "SSkill",
     };
 
-    private readonly FormationCatalog _catalog;
+    private readonly Func<FormationCatalog> _catalogProvider;
     private readonly Action _onChanged;
     private readonly Action<SupportRuleRowViewModel> _onRemoveRow;
     private readonly Action<SupportRuleRowViewModel> _onPickCharacter;
@@ -438,12 +444,12 @@ public sealed class SupportRuleRowViewModel : ObservableObject
         {
             if (IsCharacterField && !string.IsNullOrWhiteSpace(Value))
             {
-                var c = _catalog.FindCharacter(Value, VariantId, Element);
+                var c = _catalogProvider().FindCharacter(Value, VariantId, Element);
                 return BitmapHelper.LoadFrozenIcon(c?.IconPath, 48);
             }
             if (IsArField && !string.IsNullOrWhiteSpace(Value))
             {
-                var ar = _catalog.FindAr(Value);
+                var ar = _catalogProvider().FindAr(Value);
                 return BitmapHelper.LoadFrozenIcon(ar?.IconPath, 48);
             }
             return null;
@@ -456,14 +462,14 @@ public sealed class SupportRuleRowViewModel : ObservableObject
         {
             if (IsCharacterField && !string.IsNullOrWhiteSpace(Value))
             {
-                var c = _catalog.FindCharacter(Value, VariantId, Element);
+                var c = _catalogProvider().FindCharacter(Value, VariantId, Element);
                 return c is not null
                     ? (VariantId > 0 ? c.DisplayTitle : c.DisplayNameZh)
                     : Value;
             }
             if (IsArField && !string.IsNullOrWhiteSpace(Value))
             {
-                var ar = _catalog.FindAr(Value);
+                var ar = _catalogProvider().FindAr(Value);
                 return ar?.DisplayName ?? Value;
             }
             return "";
@@ -474,13 +480,13 @@ public sealed class SupportRuleRowViewModel : ObservableObject
     public RelayCommand PickCardCommand { get; }
 
     public SupportRuleRowViewModel(
-        FormationCatalog catalog,
+        Func<FormationCatalog> catalogProvider,
         Action onChanged,
         Action<SupportRuleRowViewModel> onRemoveRow,
         Action<SupportRuleRowViewModel> onPickCharacter,
         Action<SupportRuleRowViewModel> onPickAr)
     {
-        _catalog = catalog;
+        _catalogProvider = catalogProvider;
         _onChanged = onChanged;
         _onRemoveRow = onRemoveRow;
         _onPickCharacter = onPickCharacter;
@@ -547,6 +553,8 @@ public sealed class SupportRuleRowViewModel : ObservableObject
         NotifyCardPreview();
     }
 
+    internal void NotifyCatalogReady() => NotifyCardPreview();
+
     private void NotifyCardPreview()
     {
         OnPropertyChanged(nameof(CardIcon));
@@ -584,8 +592,10 @@ public sealed class CopilotViewModel : ObservableObject
 
     private readonly string _appRoot;
     private readonly IDialogService _dialogs;
-    private readonly FormationCatalog _catalog;
+    private FormationCatalog? _catalog;
+    private bool _communitiesPopulated;
     private readonly Action? _onPresetsChanged;
+    private readonly ObservableCollection<CommunityOptionViewModel> _communityOptions = [];
 
     private PresetSummary? _selectedPreset;
     private TeamPresetDocument _workingDoc = TeamPresetDocument.CreateDefault();
@@ -610,23 +620,30 @@ public sealed class CopilotViewModel : ObservableObject
     public ObservableCollection<PresetSummary> Presets { get; } = [];
     public ObservableCollection<TeamSlotViewModel> FrontSlots { get; } = [];
     public ObservableCollection<TeamSlotViewModel> SubSlots { get; } = [];
-    public ObservableCollection<CommunityOptionViewModel> CommunityOptions { get; } = [];
+    public ObservableCollection<CommunityOptionViewModel> CommunityOptions
+    {
+        get
+        {
+            EnsureCatalogLoaded();
+            return _communityOptions;
+        }
+    }
     public ObservableCollection<SupportRuleRowViewModel> RuleRows { get; } = [];
 
-    public FormationCatalog Catalog => _catalog;
+    public bool IsCatalogLoaded => _catalog is not null;
+    public FormationCatalog Catalog => EnsureCatalogLoaded();
 
     public CopilotViewModel(string appRoot, IDialogService dialogs, Action? onPresetsChanged = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
         _dialogs = dialogs;
         _onPresetsChanged = onPresetsChanged;
-        _catalog = FormationCatalog.Load(_appRoot);
 
         for (int pos = 1; pos <= 6; pos++)
         {
             var slotVm = new TeamSlotViewModel(
                 pos,
-                _catalog,
+                EnsureCatalogLoaded,
                 OnPickSlotCharacter,
                 OnPickSlotAr,
                 OnClearSlotCharacter,
@@ -635,10 +652,6 @@ public sealed class CopilotViewModel : ObservableObject
             if (pos <= 4) FrontSlots.Add(slotVm);
             else SubSlots.Add(slotVm);
         }
-
-        CommunityOptions.Add(new CommunityOptionViewModel("", "不指定", ""));
-        foreach (var c in _catalog.Communities)
-            CommunityOptions.Add(new CommunityOptionViewModel(c.Id, c.DisplayNameZh, c.IconPath));
 
         RefreshCommand = new RelayCommand(Refresh);
         CopyDiagnosticsCommand = new RelayCommand(CopyDiagnostics);
@@ -654,6 +667,34 @@ public sealed class CopilotViewModel : ObservableObject
         ClearFightScriptCommand = new RelayCommand(() => FightScriptText = "");
 
         Refresh();
+    }
+
+    public FormationCatalog EnsureCatalogLoaded()
+    {
+        if (_catalog is not null)
+            return _catalog;
+
+        var loaded = FormationCatalog.Load(_appRoot);
+        _catalog = loaded;
+
+        if (!_communitiesPopulated)
+        {
+            _communitiesPopulated = true;
+            _communityOptions.Clear();
+            _communityOptions.Add(new CommunityOptionViewModel("", "不指定", ""));
+            foreach (var c in loaded.Communities)
+                _communityOptions.Add(new CommunityOptionViewModel(c.Id, c.DisplayNameZh, c.IconPath));
+        }
+
+        RefreshDerivedPreviews();
+        foreach (var slot in AllSlots)
+            slot.NotifyCatalogReady();
+        foreach (var row in RuleRows)
+            row.NotifyCatalogReady();
+
+        OnPropertyChanged(nameof(IsCatalogLoaded));
+        OnPropertyChanged(nameof(Catalog));
+        return loaded;
     }
 
     public RelayCommand RefreshCommand { get; }
@@ -1018,7 +1059,7 @@ public sealed class CopilotViewModel : ObservableObject
             {
                 if (string.IsNullOrWhiteSpace(f.Field)) continue;
                 var row = new SupportRuleRowViewModel(
-                    _catalog, MarkDirtyAndRefreshPreview, RemoveRuleRow, PickRowCharacter, PickRowAr);
+                    EnsureCatalogLoaded, MarkDirtyAndRefreshPreview, RemoveRuleRow, PickRowCharacter, PickRowAr);
                 row.ApplyFromModel(f);
                 RuleRows.Add(row);
             }
@@ -1097,7 +1138,7 @@ public sealed class CopilotViewModel : ObservableObject
     public void AddRuleRow()
     {
         var row = new SupportRuleRowViewModel(
-            _catalog, MarkDirtyAndRefreshPreview, RemoveRuleRow, PickRowCharacter, PickRowAr);
+            EnsureCatalogLoaded, MarkDirtyAndRefreshPreview, RemoveRuleRow, PickRowCharacter, PickRowAr);
         row.ApplyFromModel(new SupportFilterBlock
         {
             Field = "ATK",
@@ -1116,7 +1157,7 @@ public sealed class CopilotViewModel : ObservableObject
 
     private void PickRowCharacter(SupportRuleRowViewModel row)
     {
-        var res = _dialogs.PickCharacterCard(_catalog, "选择角色", allowClear: !string.IsNullOrWhiteSpace(row.Value));
+        var res = _dialogs.PickCharacterCard(EnsureCatalogLoaded(), "选择角色", allowClear: !string.IsNullOrWhiteSpace(row.Value));
         if (!res.Confirmed) return;
         if (res.Cleared)
         {
@@ -1133,7 +1174,7 @@ public sealed class CopilotViewModel : ObservableObject
 
     private void PickRowAr(SupportRuleRowViewModel row)
     {
-        var res = _dialogs.PickArCard(_catalog, "选择 AR", allowClear: !string.IsNullOrWhiteSpace(row.Value));
+        var res = _dialogs.PickArCard(EnsureCatalogLoaded(), "选择 AR", allowClear: !string.IsNullOrWhiteSpace(row.Value));
         if (!res.Confirmed) return;
         if (res.Cleared)
         {
@@ -1187,7 +1228,7 @@ public sealed class CopilotViewModel : ObservableObject
         {
             if (charFilter is not null)
             {
-                var entry = _catalog.FindCharacter(charFilter.Value, charFilter.VariantId, charFilter.Element);
+                var entry = _catalog?.FindCharacter(charFilter.Value, charFilter.VariantId, charFilter.Element);
                 var title = entry is not null
                     ? (charFilter.VariantId > 0 ? entry.DisplayTitle : entry.DisplayNameZh)
                     : charFilter.Value;
@@ -1206,7 +1247,7 @@ public sealed class CopilotViewModel : ObservableObject
     private void OnPickSlotCharacter(TeamSlotViewModel slot)
     {
         if (slot.IsSupport) return;
-        var res = _dialogs.PickCharacterCard(_catalog, "选择角色", allowClear: slot.HasCharacter);
+        var res = _dialogs.PickCharacterCard(EnsureCatalogLoaded(), "选择角色", allowClear: slot.HasCharacter);
         if (!res.Confirmed) return;
         if (res.Cleared)
         {
@@ -1223,7 +1264,7 @@ public sealed class CopilotViewModel : ObservableObject
     private void OnPickSlotAr(TeamSlotViewModel slot)
     {
         if (slot.IsSupport) return;
-        var res = _dialogs.PickArCard(_catalog, "选择 AR", allowClear: slot.HasAr);
+        var res = _dialogs.PickArCard(EnsureCatalogLoaded(), "选择 AR", allowClear: slot.HasAr);
         if (!res.Confirmed) return;
         if (res.Cleared)
         {

@@ -285,10 +285,10 @@ def main():
     os.chdir(_resolve_project_root())
     logger.debug(f"AgentServer 正在启动，通道 ID 为: {Agent_Identifier}")
 
+    from utils import info_share, data_io, register_tasker_lifecycle_sink
+
     # ================= 检查是否为本周第一次运行 =================
     try:
-        from utils import info_share, data_io
-
         current_year, current_week, _ = datetime.now().isocalendar()
         run_state = data_io.read_app_state("run_state", {})
         if not isinstance(run_state, dict):
@@ -314,12 +314,18 @@ def main():
         logger.error(f"检查本周首次运行失败: {e}")
     # ============================================================
 
-    AgentServer.start_up(Agent_Identifier)
+    register_tasker_lifecycle_sink(AgentServer, shared=info_share)
+    try:
+        AgentServer.start_up(Agent_Identifier)
 
-    logger.debug("AgentServer已启动，等待 MAA 任务触发...")
+        logger.debug("AgentServer已启动，等待 MAA 任务触发...")
 
-    AgentServer.join()
-    AgentServer.shut_down()
+        AgentServer.join()
+    finally:
+        try:
+            info_share.clear_all_sessions()
+        finally:
+            AgentServer.shut_down()
 
 
 if __name__ == "__main__":

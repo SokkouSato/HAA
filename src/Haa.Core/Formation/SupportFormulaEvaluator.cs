@@ -11,15 +11,19 @@ public sealed record FormulaEvalResult(
 /// <summary>
 /// Safe recursive-descent arithmetic evaluator for custom support ranking formulas
 /// (e.g. "0.4 * HP + 0.6 * ATK", "ATK + 500 * ARLV", "max(HP, ATK)").
-/// Canonical variables use pure-alphabet English abbreviations (no dots or underscores):
-/// HP, ATK, LV, SKL, SA, ARLV, SHP, SATK, SLV, SSKL, FRD.
-/// Matches Python support_rules.eval_score_expression semantics.
+/// Unified semantics with Python support_rules.eval_score_expression:
+/// - Shared 23-entry case-insensitive alias table (including underscore aliases:
+///   AR_Lv, SA_Lv, S_A_Lv, is_friend). Dotted identifiers like S.A.Lv are rejected.
+/// - Binary operators: +, -, *, /, % (Python floored modulo).
+/// - Division and modulo by zero (and non-finite results) are rejected.
+/// - Functions: min/max require >= 2 args; abs requires exactly 1 arg.
 /// </summary>
 public static class SupportFormulaEvaluator
 {
     public const string VariableLegend =
         "HP(生命) / ATK(攻击) / LV(等级) / SKL(技能) / SA(神器) / ARLV(AR等级) / SHP(种子HP) / SATK(种子ATK) / SLV(种子等级) / SSKL(种子技能) / FRD(战友1或0)";
 
+    // Keep 100% identical to Python support_rules._VAR_ALIASES (23 entries).
     private static readonly Dictionary<string, string> VariableAliases = new(StringComparer.OrdinalIgnoreCase)
     {
         ["hp"] = "HP",
@@ -31,7 +35,10 @@ public static class SupportFormulaEvaluator
         ["sa"] = "S.A.Lv",
         ["sal"] = "S.A.Lv",
         ["salv"] = "S.A.Lv",
+        ["sa_lv"] = "S.A.Lv",
+        ["s_a_lv"] = "S.A.Lv",
         ["arlv"] = "AR_Lv",
+        ["ar_lv"] = "AR_Lv",
         ["slv"] = "SLevel",
         ["slevel"] = "SLevel",
         ["sskl"] = "SSkill",
@@ -41,7 +48,10 @@ public static class SupportFormulaEvaluator
         ["frd"] = "is_friend",
         ["friend"] = "is_friend",
         ["isfriend"] = "is_friend",
+        ["is_friend"] = "is_friend",
     };
+
+    public static IReadOnlyDictionary<string, string> Aliases => VariableAliases;
 
     public static readonly IReadOnlyDictionary<string, double> SampleStats = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
     {
@@ -71,9 +81,9 @@ public static class SupportFormulaEvaluator
             var parser = new Parser(expr, values, used);
             var score = parser.ParseExpression();
             parser.EnsureEnd();
-            if (double.IsNaN(score) || double.IsInfinity(score))
+            if (!double.IsFinite(score))
                 return new FormulaEvalResult(false, 0, "公式结果无效", used);
-            return new FormulaEvalResult(true, score, "", used);
+            return new FormulaEvalResult(true, score == 0.0 ? 0.0 : score, "", used);
         }
         catch (FormatException ex)
         {
@@ -125,11 +135,29 @@ public static class SupportFormulaEvaluator
                 else if (Match('/'))
                 {
                     var right = ParseUnary();
-                    left = right == 0 ? 0 : left / right;
+                    if (right == 0.0)
+                        throw new FormatException("除数不能为零");
+                    left /= right;
+                }
+                else if (Match('%'))
+                {
+                    var right = ParseUnary();
+                    if (right == 0.0)
+                        throw new FormatException("取模除数不能为零");
+                    left = FloorModulo(left, right);
                 }
                 else break;
             }
             return left;
+        }
+
+        private static double FloorModulo(double a, double b)
+        {
+            // Match Python's floored modulo semantics (sign follows divisor b).
+            var r = a % b;
+            if (r != 0.0 && (r < 0.0) != (b < 0.0))
+                r += b;
+            return r == 0.0 ? 0.0 : r;
         }
 
         private double ParseUnary()
@@ -158,7 +186,7 @@ public static class SupportFormulaEvaluator
             if (char.IsDigit(_s[_pos]) || _s[_pos] == '.')
                 return ParseNumber();
 
-            if (char.IsLetter(_s[_pos]))
+            if (char.IsLetter(_s[_pos]) || _s[_pos] == '_')
                 return ParseIdentifierOrCall();
 
             throw new FormatException($"无法识别的字符: '{_s[_pos]}'");
@@ -188,13 +216,13 @@ public static class SupportFormulaEvaluator
         private double ParseIdentifierOrCall()
         {
             var start = _pos;
-            while (_pos < _s.Length && char.IsLetterOrDigit(_s[_pos]))
+            while (_pos < _s.Length && (char.IsLetterOrDigit(_s[_pos]) || _s[_pos] == '_'))
                 _pos++;
             var ident = _s[start.._pos];
             SkipWs();
 
-            if (_pos < _s.Length && _s[_pos] is '.' or '_')
-                throw new FormatException($"变量名禁止包含特殊符号 '{_s[_pos]}'，请使用英文缩写（HP / ATK / LV / SKL / SA / ARLV）");
+            if (_pos < _s.Length && _s[_pos] == '.')
+                throw new FormatException("变量名禁止包含 '.'，请使用标准别名（如 SA / SA_Lv / S_A_Lv / AR_Lv / ARLV）");
 
             if (Match('('))
             {
@@ -211,20 +239,21 @@ public static class SupportFormulaEvaluator
                         throw new FormatException($"函数 {ident} 缺少右括号 ')'");
                     }
                 }
-                if (args.Count == 0)
-                    throw new FormatException($"函数 {ident} 缺少参数");
 
                 return ident.ToLowerInvariant() switch
                 {
-                    "min" => args.Min(),
-                    "max" => args.Max(),
+                    "min" when args.Count >= 2 => args.Min(),
+                    "min" => throw new FormatException($"函数 {ident} 至少需要 2 个参数"),
+                    "max" when args.Count >= 2 => args.Max(),
+                    "max" => throw new FormatException($"函数 {ident} 至少需要 2 个参数"),
                     "abs" when args.Count == 1 => Math.Abs(args[0]),
+                    "abs" => throw new FormatException($"函数 {ident} 需要且仅需要 1 个参数"),
                     _ => throw new FormatException($"不支持的函数: {ident}（仅支持 min / max / abs）"),
                 };
             }
 
             if (!VariableAliases.TryGetValue(ident, out var canonical))
-                throw new FormatException($"未知变量: {ident}（可用: HP, ATK, LV, SKL, SA, ARLV, SHP, SATK, SLV, SSKL, FRD）");
+                throw new FormatException($"未知变量: {ident}（可用: HP, ATK, LV, SKL, SA, ARLV, SHP, SATK, SLV, SSKL, FRD；兼容 AR_Lv / SA_Lv / S_A_Lv / is_friend）");
 
             _used.Add(canonical);
             return _values.TryGetValue(canonical, out var num) ? num : 0.0;

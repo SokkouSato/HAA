@@ -13,6 +13,9 @@ public sealed class UpdateManifest
     [JsonPropertyName("notes")]
     public string Notes { get; set; } = "";
 
+    [JsonPropertyName("resourceVersion")]
+    public string ResourceVersion { get; set; } = "";
+
     [JsonPropertyName("assets")]
     public List<UpdateAsset> Assets { get; set; } = [];
 }
@@ -36,6 +39,18 @@ public sealed class UpdateAsset
 
     [JsonPropertyName("from")]
     public string From { get; set; } = "";
+
+    [JsonPropertyName("resourceVersion")]
+    public string ResourceVersion { get; set; } = "";
+
+    [JsonIgnore]
+    public bool ChecksumManifestMissing { get; set; }
+
+    [JsonIgnore]
+    public string ChecksumManifestError { get; set; } = "";
+
+    [JsonIgnore]
+    public string SourceReleaseTag { get; set; } = "";
 }
 
 public sealed record UpdateCheckResult(
@@ -46,6 +61,45 @@ public sealed record UpdateCheckResult(
     UpdateAsset? SelectedAsset,
     string Notes,
     string Message);
+
+public sealed record CombinedUpdateCheckResult(
+    UpdateCheckResult Software,
+    UpdateCheckResult Resource,
+    bool ResourceCoveredBySoftwareFullPackage,
+    long SavedResourceBytes = 0,
+    string ResourceSkipReason = "");
+
+public enum UpdateVerificationErrorCode
+{
+    MissingChecksumManifest,
+    MissingAssetDigest,
+    InvalidDigestFormat,
+    DigestMismatch,
+    SizeMismatch,
+}
+
+public sealed class UpdateVerificationException : Exception
+{
+    public UpdateVerificationErrorCode ErrorCode { get; }
+    public string AssetName { get; }
+    public string? ExpectedSha256 { get; }
+    public string? ActualSha256 { get; }
+
+    public UpdateVerificationException(
+        UpdateVerificationErrorCode errorCode,
+        string assetName,
+        string message,
+        string? expectedSha256 = null,
+        string? actualSha256 = null,
+        Exception? innerException = null)
+        : base(message, innerException)
+    {
+        ErrorCode = errorCode;
+        AssetName = assetName;
+        ExpectedSha256 = expectedSha256;
+        ActualSha256 = actualSha256;
+    }
+}
 
 public sealed class PendingUpdateRecord
 {
@@ -61,6 +115,77 @@ public sealed class PendingUpdateRecord
     [JsonPropertyName("createdAt")]
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.Now;
 }
+
+public sealed record PendingUpdateRegistrationResult(
+    bool Registered,
+    PendingUpdateRecord ActiveRecord,
+    PendingUpdateRecord? ReplacedRecord,
+    string Reason);
+
+public sealed record UpdaterCapabilities(
+    bool Available,
+    string Version,
+    IReadOnlyList<string> PackageTypes,
+    bool SupportsTransactionalResource)
+{
+    public static UpdaterCapabilities Unavailable { get; } = new(false, "", [], false);
+
+    public bool SupportsPackageType(string packageType) =>
+        PackageTypes.Any(t => string.Equals(t, packageType, StringComparison.OrdinalIgnoreCase));
+}
+
+public enum ResourceUpdateApplyMode
+{
+    StagedForRestart,
+    SkippedHigherPrecedencePending,
+    BlockedUpdaterUpgradeRequired,
+}
+
+public sealed record ResourceUpdateResult(
+    ResourceUpdateApplyMode Mode,
+    string TargetVersion,
+    PendingUpdateRecord? PendingRecord,
+    string Message)
+{
+    public bool RequiresRestart =>
+        Mode is ResourceUpdateApplyMode.StagedForRestart or ResourceUpdateApplyMode.SkippedHigherPrecedencePending;
+}
+
+public sealed class UnconfirmedResourceUpdateRecord
+{
+    [JsonPropertyName("backupDir")]
+    public string BackupDir { get; set; } = "";
+
+    [JsonPropertyName("targetVersion")]
+    public string TargetVersion { get; set; } = "";
+
+    [JsonPropertyName("previousVersion")]
+    public string PreviousVersion { get; set; } = "";
+
+    [JsonPropertyName("createdPaths")]
+    public List<string> CreatedPaths { get; set; } = [];
+
+    [JsonPropertyName("createdDirs")]
+    public List<string> CreatedDirs { get; set; } = [];
+
+    [JsonPropertyName("replacedPaths")]
+    public List<string> ReplacedPaths { get; set; } = [];
+
+    [JsonPropertyName("deletedPaths")]
+    public List<string> DeletedPaths { get; set; } = [];
+
+    [JsonPropertyName("hadFilelist")]
+    public bool HadFilelist { get; set; }
+
+    [JsonPropertyName("appliedAtUtc")]
+    public DateTimeOffset AppliedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed record ResourceRollbackResult(
+    bool RolledBack,
+    string TargetVersion,
+    string PreviousVersion,
+    string Message);
 
 public sealed record PackageIntegrityResult(
     bool IsApplicable,

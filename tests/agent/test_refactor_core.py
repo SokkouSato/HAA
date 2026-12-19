@@ -1,4 +1,4 @@
-"""Regression tests for MAH core state isolation, safety guards, and hot-path optimizations."""
+"""Regression tests for HAA core state isolation, safety guards, and hot-path optimizations."""
 
 import json
 from pathlib import Path
@@ -220,13 +220,20 @@ class ActionSafetyAndPerformanceTests(unittest.TestCase):
             action.page = 9
             return True
 
+        # Isolate post-scan delta navigation: scan stops at page=9 while target is at index 2 -> delta = -1
+        action._scroll_support_to_top = Mock()
+        action._relocate_selected_box = Mock(return_value=[100, 200, 40, 40])
         action._scan_and_select_support = fake_scan
         ctx = Mock()
         ctx.run_action.return_value = NS(success=True)
         ok = action._run(ctx, NS(node_name="Global.AutoCombat.SelectSupport", custom_action_param=json.dumps({"name": "k", "id": 1})))
         self.assertTrue(ok)
-        # Only 1 backward swipe instead of 3 up + 2 down = 5 swipes.
+        # Only 1 backward swipe instead of 3 up + 2 down = 5 swipes, followed by live re-location before click.
         self.assertEqual(ctx.run_action.call_count, 1)
+        swipe_param = ctx.run_action.call_args.kwargs["pipeline_override"]["UtilsSwipe"]["action"]["param"]
+        self.assertEqual(swipe_param["begin"], [500, 180, 5, 5])
+        self.assertEqual(swipe_param["end"], [500, 640, 5, 5])
+        action._relocate_selected_box.assert_called_once_with(ctx)
         ctx.tasker.controller.post_click.assert_called_once()
 
     def test_action_context_respects_stopping_flag(self):
@@ -237,50 +244,6 @@ class ActionSafetyAndPerformanceTests(unittest.TestCase):
         self.assertFalse(mod.ActionContext.click(stopping_ctx, [1, 2, 3, 4]))
         stopping_ctx.tasker.controller.post_screencap.assert_not_called()
         stopping_ctx.run_action.assert_not_called()
-
-    def test_android_archive_excludes_base_ocr_model_by_default(self):
-        import importlib.util
-        import zipfile
-        from unittest.mock import patch
-
-        build_path = Path(__file__).resolve().parents[2] / "MAH" / "tools" / "build_android.py"
-        spec = importlib.util.spec_from_file_location("mah_build_android_test", build_path)
-        build_android = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(build_android)
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "mah"
-            resources = Path(directory) / "mah_res"
-            for name, text in {
-                "assets/interface.json": '{"interface_version":2}',
-                "assets/icon.png": "icon",
-                "LICENSE": "license",
-                "config/maa_option.json": "{}",
-                "agent/main.py": "# agent",
-                "data/default.json": "{}",
-                **{f"assets/resource/base/model/ocr/{n}": "model" for n in ("rec.onnx", "det.onnx", "keys.txt")},
-                **{f"docs/{lang}/welcome.md": "welcome" for lang in ("zh_cn", "en_us", "ja_jp", "zh_tw")},
-            }.items():
-                p = root / name
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(text, encoding="utf-8")
-            for name, text in {
-                "image/character/a.png": "char",
-                "image/ar/b.png": "ar",
-                **{f"index/{n}.json": "{}" for n in ("ui", "characters", "ar")},
-            }.items():
-                p = resources / name
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(text, encoding="utf-8")
-
-            output = root / "build/android/pi"
-            with patch.object(build_android, "ROOT", root):
-                archive = build_android.stage(output, resources, "v-ota", "res-1")
-            self.assertTrue((output / "resource/base/model/ocr/rec.onnx").is_file())
-            with zipfile.ZipFile(archive) as zf:
-                names = set(zf.namelist())
-                self.assertIn("agent/main.py", names)
-                self.assertNotIn("resource/base/model/ocr/rec.onnx", names)
 
     def test_quest_select_rechecks_after_expanding_folder_and_exits_on_bottom_stall(self):
         from types import SimpleNamespace

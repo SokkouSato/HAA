@@ -29,10 +29,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly IDialogService _dialogs;
     private readonly Action<string>? _applyTheme;
     private readonly Action<string>? _applyAccentColor;
+    private readonly AppLaunchOptions _launchOptions;
+    private readonly bool _hadPostUpdateResult;
     private readonly ScheduledTaskService _scheduler;
+    private int _startupAutoRunTriggered;
+    private CopilotViewModel? _copilot;
 
     public event Action? BringToFrontRequested;
     public event Action? TrayPreferencesChanged;
+
+    public AppLaunchOptions LaunchOptions => _launchOptions;
+    public void RequestBringToFront() => BringToFrontRequested?.Invoke();
 
     private int _selectedTabIndex;
     private bool _isTopMost;
@@ -43,7 +50,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public ConnectionViewModel Connection { get; }
     public TaskQueueViewModel TaskQueue { get; }
-    public CopilotViewModel Copilot { get; }
+    public bool IsCopilotInitialized => _copilot is not null;
+    public CopilotViewModel Copilot => _copilot ??= new CopilotViewModel(
+        _appRoot,
+        _dialogs,
+        onPresetsChanged: TaskQueue.RefreshCombatPresetChoices);
     public ToolboxViewModel Toolbox { get; }
     public SettingsViewModel Settings { get; }
 
@@ -58,7 +69,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IUiDispatcher dispatcher,
         IDialogService dialogs,
         Action<string>? applyTheme = null,
-        Action<string>? applyAccentColor = null)
+        Action<string>? applyAccentColor = null,
+        AppLaunchOptions? launchOptions = null,
+        IScheduledTaskCommandRunner? scheduledTaskCommandRunner = null,
+        Func<string>? exePathProvider = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
         _configStore = configStore;
@@ -69,8 +83,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _dialogs = dialogs;
         _applyTheme = applyTheme;
         _applyAccentColor = applyAccentColor;
+        _launchOptions = launchOptions ?? AppLaunchOptions.Default;
         _scheduler = new ScheduledTaskService(() => _configStore.Current.Schedule);
         _scheduler.SlotTriggered += OnScheduledSlotTriggered;
+        _scheduler.LoopError += OnSchedulerLoopError;
 
         Connection = new ConnectionViewModel(configStore, interfaceDoc, discovery, runtimeFactory, dispatcher, dialogs);
         Connection.PropertyChanged += (_, e) =>
@@ -80,7 +96,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         };
 
         TaskQueue = new TaskQueueViewModel(appRoot, configStore, interfaceDoc, Connection, runner, dispatcher, dialogs);
-        Copilot = new CopilotViewModel(appRoot, dialogs, onPresetsChanged: TaskQueue.RefreshCombatPresetChoices);
         Toolbox = new ToolboxViewModel(appRoot, configStore, Connection, discovery, runtimeFactory, dispatcher, dialogs);
         Settings = new SettingsViewModel(
             appRoot,
@@ -94,7 +109,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             onThemeChanged: theme => _applyTheme?.Invoke(theme),
             onUpdateBannerChanged: text => UpdateBannerText = text,
             onUiPreferencesChanged: RefreshUiPreferences,
-            onAccentColorChanged: accent => _applyAccentColor?.Invoke(accent));
+            onAccentColorChanged: accent => _applyAccentColor?.Invoke(accent),
+            scheduledTaskCommandRunner: scheduledTaskCommandRunner,
+            exePathProvider: exePathProvider);
 
         _runner.PhaseChanged += OnRunnerPhaseChanged;
 
@@ -109,11 +126,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ReloadBackgroundImage();
 
         var prevUpdateResult = _updateService.PendingStore.ConsumeResult();
-        if (!string.IsNullOrWhiteSpace(prevUpdateResult))
+        _hadPostUpdateResult = !string.IsNullOrWhiteSpace(prevUpdateResult);
+        if (_hadPostUpdateResult)
         {
             TaskQueue.AppendLogOnUiThread(new HaaLogEntry(
                 DateTime.Now,
-                prevUpdateResult.Contains("失败") ? LogLevel.Error : LogLevel.Success,
+                prevUpdateResult!.Contains("失败") ? LogLevel.Error : LogLevel.Success,
                 "Update",
                 prevUpdateResult));
         }
@@ -189,7 +207,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public int SelectedTabIndex
     {
         get => _selectedTabIndex;
-        set => SetProperty(ref _selectedTabIndex, value);
+        set
+        {
+            if (!SetProperty(ref _selectedTabIndex, value)) return;
+            if (value == 1)
+                Copilot.EnsureCatalogLoaded();
+        }
     }
 
     public bool IsTopMost
@@ -331,6 +354,36 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _ = Settings.CheckUpdateAsync(silentIfLatest: true);
         }
 
+        var shouldAutoRun = _launchOptions.AutoRun ||
+            (_configStore.Current.Ui.AutoStartTasksOnLaunch &&
+             !(_hadPostUpdateResult && _configStore.Current.Ui.SkipAutoRunAfterUpdateRestart));
+
+        if (_launchOptions.AutoRun)
+        {
+            // Prevent in-process scheduler from double-firing the exact minute that --autorun already handles.
+            _scheduler.MarkSlotFiredForCurrentMinute(_configStore.Current.Schedule, _launchOptions.ScheduleSlotIndex);
+
+            if (_launchOptions.ScheduleSlotIndex is int slotIdx)
+            {
+                var sched = _configStore.Current.Schedule;
+                sched.EnsureSlotCount();
+                if (sched.UseCustomProfilePerSlot && slotIdx >= 0 && slotIdx < sched.Slots.Count)
+                {
+                    var slotProfileId = sched.Slots[slotIdx].ProfileId;
+                    if (!string.IsNullOrWhiteSpace(slotProfileId))
+                    {
+                        _dispatcher.Invoke(() =>
+                        {
+                            var target = Settings.Profiles.FirstOrDefault(p =>
+                                string.Equals(p.Id, slotProfileId, StringComparison.OrdinalIgnoreCase));
+                            if (target is not null && !ReferenceEquals(Settings.ActiveProfile, target))
+                                Settings.ActiveProfile = target;
+                        });
+                    }
+                }
+            }
+        }
+
         _scheduler.Start();
 
         if (_configStore.Current.GetActiveProfile().Connection.AutoLaunchEmulatorOnStart)
@@ -352,10 +405,27 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (_configStore.Current.Ui.AutoStartTasksOnLaunch)
+        if (shouldAutoRun && Interlocked.Exchange(ref _startupAutoRunTriggered, 1) == 0)
         {
-            _dispatcher.BeginInvoke(() => _ = TaskQueue.LinkStartOrStopAsync());
+            _dispatcher.BeginInvoke(() =>
+            {
+                if (TaskQueue.IsRunning) return;
+                if (_launchOptions.AutoRun)
+                {
+                    var msg = _launchOptions.ScheduleSlotIndex is int idx
+                        ? $"检测到 --autorun 启动参数（定时 {idx + 1}），自动开始执行任务队列。"
+                        : "检测到 --autorun 启动参数，自动开始执行任务队列。";
+                    TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Info, "Schedule", msg));
+                }
+                _ = TaskQueue.LinkStartOrStopAsync();
+            });
         }
+    }
+
+    private void OnSchedulerLoopError(string message, Exception ex)
+    {
+        _dispatcher.BeginInvoke(() =>
+            TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Warning, "Schedule", message)));
     }
 
     private void OnScheduledSlotTriggered(int slotIndex, ScheduleSlotConfig slot)
@@ -399,6 +469,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _scheduler.SlotTriggered -= OnScheduledSlotTriggered;
+        _scheduler.LoopError -= OnSchedulerLoopError;
         _scheduler.Dispose();
         _runner.PhaseChanged -= OnRunnerPhaseChanged;
         Toolbox.Dispose();

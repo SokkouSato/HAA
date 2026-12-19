@@ -438,6 +438,77 @@ class SupportRuleEngineTests(unittest.TestCase):
         self.assertEqual(clicked_tabs, ["default"])
         self.assertEqual(swipes, [])
 
+    def test_golden_formula_suite_matches_csharp_semantics(self):
+        import json
+        import math
+
+        golden_path = ROOT / "tests" / "shared" / "support_formula_golden.json"
+        self.assertTrue(golden_path.exists(), f"Golden suite missing: {golden_path}")
+        data = json.loads(golden_path.read_text(encoding="utf-8"))
+        tolerance = float(data["tolerance"])
+        default_stats = dict(data["defaultStats"])
+        expected_aliases = dict(data["expectedAliases"])
+
+        # 1. Verify exact alias table parity (23 entries).
+        self.assertEqual(sr._VAR_ALIASES, expected_aliases)
+
+        # 2. Verify every golden case.
+        total = 0
+        passed = 0
+        failures: list[str] = []
+        for case in data["cases"]:
+            total += 1
+            cid = case["id"]
+            expr = case["expr"]
+            expect_valid = bool(case["valid"])
+            stats = dict(case.get("stats", default_stats))
+
+            try:
+                score = sr.eval_score_expression(expr, stats)
+                actual_valid = True
+                err = ""
+            except ValueError as exc:
+                score = 0.0
+                actual_valid = False
+                err = str(exc)
+            except Exception as exc:  # Must never leak TypeError/SyntaxError/ZeroDivisionError
+                failures.append(f"{cid}: expr={expr!r} raised {type(exc).__name__}: {exc}")
+                continue
+
+            if actual_valid != expect_valid:
+                failures.append(
+                    f"{cid}: expr={expr!r} expected valid={expect_valid}, got valid={actual_valid} (err={err!r}, score={score})"
+                )
+                continue
+
+            if expect_valid:
+                expected_score = float(case["expected"])
+                if abs(score - expected_score) > tolerance:
+                    failures.append(f"{cid}: expr={expr!r} expected score={expected_score}, got {score}")
+                    continue
+                if expected_score == 0.0 and math.copysign(1.0, score) < 0:
+                    failures.append(f"{cid}: expr={expr!r} produced negative zero -0.0")
+                    continue
+                if "usedVariables" in case:
+                    expected_used = {v.lower() for v in case["usedVariables"]}
+                    try:
+                        actual_used = {v.lower() for v in sr.extract_expression_variables(expr)}
+                    except Exception as exc:
+                        failures.append(f"{cid}: extract_expression_variables({expr!r}) raised {type(exc).__name__}: {exc}")
+                        continue
+                    if actual_used != expected_used:
+                        failures.append(f"{cid}: expr={expr!r} expected used={sorted(expected_used)}, got {sorted(actual_used)}")
+                        continue
+            elif not err.strip():
+                failures.append(f"{cid}: expr={expr!r} invalid result missing error message")
+                continue
+
+            passed += 1
+
+        mismatches = total - passed
+        print(f"[Metric 3.2/GoldenFormula] cases={total} passed={passed} mismatches={mismatches}")
+        self.assertEqual(mismatches, 0, "\n".join(failures))
+
 
 if __name__ == "__main__":
     unittest.main()

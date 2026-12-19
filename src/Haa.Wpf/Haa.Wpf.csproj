@@ -15,7 +15,7 @@
     <AssemblyName>HAA</AssemblyName>
     <ApplicationIcon>Assets\haa.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>2.0.0</Version>
+    <Version>2.2.0-canary.1</Version>
     <Description>HAA native WPF desktop client</Description>
   </PropertyGroup>
   <ItemGroup>

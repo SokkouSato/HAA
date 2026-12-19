@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 
@@ -32,12 +33,19 @@ public sealed class NativeMaaSession : IMaaSession
     private MaaEventCallback? _sinkDelegate;
     private GCHandle _sinkPin;
     private bool _disposed;
+    private string _runId = "";
 
     public string FrameworkVersion => MaaNative.GetVersionString();
     public bool IsConnected => _controller != nint.Zero && MaaNative.MaaControllerConnected(_controller) != 0;
     public bool IsAgentConnected => _agentClient != nint.Zero && MaaNative.MaaAgentClientConnected(_agentClient) != 0;
+    public string RunId
+    {
+        get => Volatile.Read(ref _runId);
+        set => Volatile.Write(ref _runId, value ?? "");
+    }
 
     public event Action<MaaEventMessage>? TaskerEvent;
+    public event Action<StageTimingRecord>? StageTimingRecorded;
 
     public NativeMaaSession()
     {
@@ -100,68 +108,105 @@ public sealed class NativeMaaSession : IMaaSession
             MaaNative.SetResourceIntOption(_resource, MaaResOption.InferenceDevice, -1);
     }
 
+    private void RecordStageTiming(string stage, long startTimestamp, bool ok, string detail = "")
+    {
+        var handler = StageTimingRecorded;
+        if (handler is null)
+            return;
+
+        var durationMs = Math.Max(0.0, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
+        try
+        {
+            handler(new StageTimingRecord(RunId, stage, durationMs, ok, detail));
+        }
+        catch
+        {
+            // Never let telemetry subscribers disrupt session execution.
+        }
+    }
+
     public async Task<bool> LoadResourcesAsync(IReadOnlyList<string> bundlePaths, CancellationToken ct = default)
     {
         ThrowIfDisposed();
-        MaaNative.MaaResourceClear(_resource);
-
-        foreach (var path in bundlePaths)
+        var startTs = Stopwatch.GetTimestamp();
+        var ok = false;
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var resId = MaaNative.MaaResourcePostBundle(_resource, path);
-            if (resId == 0)
-                return false;
+            MaaNative.MaaResourceClear(_resource);
 
-            var status = await WaitJobAsync(() => MaaNative.MaaResourceStatus(_resource, resId), TimeSpan.FromSeconds(30), ct);
-            if (status != MaaStatus.Succeeded)
-                return false;
+            foreach (var path in bundlePaths)
+            {
+                ct.ThrowIfCancellationRequested();
+                var resId = MaaNative.MaaResourcePostBundle(_resource, path);
+                if (resId == 0)
+                    return false;
+
+                var status = await WaitJobAsync(() => MaaNative.MaaResourceStatus(_resource, resId), TimeSpan.FromSeconds(30), ct);
+                if (status != MaaStatus.Succeeded)
+                    return false;
+            }
+
+            ok = MaaNative.MaaResourceLoaded(_resource) != 0;
+            return ok;
         }
-
-        return MaaNative.MaaResourceLoaded(_resource) != 0;
+        finally
+        {
+            RecordStageTiming("startup", startTs, ok, $"load_resources:bundles={bundlePaths.Count}");
+        }
     }
 
     public async Task<bool> ConnectControllerAsync(MaaConnectOptions options, CancellationToken ct = default)
     {
         ThrowIfDisposed();
-        DestroyController();
+        var startTs = Stopwatch.GetTimestamp();
+        var ok = false;
+        try
+        {
+            DestroyController();
 
-        var screencap = options.ScreencapMethods == 0 ? MaaAdbScreencapMethods.Default : options.ScreencapMethods;
-        var input = options.InputMethods == 0 ? MaaAdbInputMethods.Default : options.InputMethods;
-        var configJson = string.IsNullOrWhiteSpace(options.ConfigJson) ? "{}" : options.ConfigJson;
+            var screencap = options.ScreencapMethods == 0 ? MaaAdbScreencapMethods.Default : options.ScreencapMethods;
+            var input = options.InputMethods == 0 ? MaaAdbInputMethods.Default : options.InputMethods;
+            var configJson = string.IsNullOrWhiteSpace(options.ConfigJson) ? "{}" : options.ConfigJson;
 
-        var ctrl = MaaNative.MaaAdbControllerCreate(
-            options.AdbPath,
-            options.Address,
-            screencap,
-            input,
-            configJson,
-            options.AgentBinaryPath ?? "");
+            var ctrl = MaaNative.MaaAdbControllerCreate(
+                options.AdbPath,
+                options.Address,
+                screencap,
+                input,
+                configJson,
+                options.AgentBinaryPath ?? "");
 
-        if (ctrl == nint.Zero)
-            return false;
+            if (ctrl == nint.Zero)
+                return false;
 
-        lock (_handleLock)
-            _controller = ctrl;
+            lock (_handleLock)
+                _controller = ctrl;
 
-        if (options.DisplayRaw)
-            MaaNative.SetControllerBoolOption(ctrl, MaaCtrlOption.ScreenshotUseRawSize, true);
-        else if (options.DisplayShortSide > 0)
-            MaaNative.SetControllerIntOption(ctrl, MaaCtrlOption.ScreenshotTargetShortSide, options.DisplayShortSide);
+            if (options.DisplayRaw)
+                MaaNative.SetControllerBoolOption(ctrl, MaaCtrlOption.ScreenshotUseRawSize, true);
+            else if (options.DisplayShortSide > 0)
+                MaaNative.SetControllerIntOption(ctrl, MaaCtrlOption.ScreenshotTargetShortSide, options.DisplayShortSide);
 
-        var connId = MaaNative.MaaControllerPostConnection(ctrl);
-        if (connId == 0)
-            return false;
+            var connId = MaaNative.MaaControllerPostConnection(ctrl);
+            if (connId == 0)
+                return false;
 
-        var timeout = options.Timeout ?? TimeSpan.FromSeconds(15);
-        var status = await WaitJobAsync(() => MaaNative.MaaControllerStatus(ctrl, connId), timeout, ct);
-        if (status != MaaStatus.Succeeded || MaaNative.MaaControllerConnected(ctrl) == 0)
-            return false;
+            var timeout = options.Timeout ?? TimeSpan.FromSeconds(15);
+            var status = await WaitJobAsync(() => MaaNative.MaaControllerStatus(ctrl, connId), timeout, ct);
+            if (status != MaaStatus.Succeeded || MaaNative.MaaControllerConnected(ctrl) == 0)
+                return false;
 
-        MaaNative.MaaTaskerBindController(_tasker, ctrl);
-        if (_agentClient != nint.Zero)
-            MaaNative.MaaAgentClientRegisterControllerSink(_agentClient, ctrl);
+            MaaNative.MaaTaskerBindController(_tasker, ctrl);
+            if (_agentClient != nint.Zero)
+                MaaNative.MaaAgentClientRegisterControllerSink(_agentClient, ctrl);
 
-        return true;
+            ok = true;
+            return true;
+        }
+        finally
+        {
+            RecordStageTiming("startup", startTs, ok, "connect_controller");
+        }
     }
 
     public string PrepareAgentClient(bool useTcp = true, string? preferredIdentifier = null, int timeoutMs = 20000)
@@ -228,18 +273,28 @@ public sealed class NativeMaaSession : IMaaSession
         if (client == nint.Zero)
             throw new InvalidOperationException("AgentClient not prepared.");
 
-        MaaNative.MaaAgentClientSetTimeout(client, (long)Math.Max(1000, timeout.TotalMilliseconds));
-
-        // Run native blocking connect on threadpool with cancellation/timeout guard.
-        var connectTask = Task.Run(() => MaaNative.MaaAgentClientConnect(client) != 0);
-        var completed = await Task.WhenAny(connectTask, Task.Delay(timeout + TimeSpan.FromSeconds(2), ct));
-        if (completed != connectTask)
+        var startTs = Stopwatch.GetTimestamp();
+        var ok = false;
+        try
         {
-            try { MaaNative.MaaAgentClientDisconnect(client); } catch { }
-            return false;
-        }
+            MaaNative.MaaAgentClientSetTimeout(client, (long)Math.Max(1000, timeout.TotalMilliseconds));
 
-        return await connectTask;
+            // Run native blocking connect on threadpool with cancellation/timeout guard.
+            var connectTask = Task.Run(() => MaaNative.MaaAgentClientConnect(client) != 0);
+            var completed = await Task.WhenAny(connectTask, Task.Delay(timeout + TimeSpan.FromSeconds(2), ct));
+            if (completed != connectTask)
+            {
+                try { MaaNative.MaaAgentClientDisconnect(client); } catch { }
+                return false;
+            }
+
+            ok = await connectTask;
+            return ok;
+        }
+        finally
+        {
+            RecordStageTiming("startup", startTs, ok, "connect_agent");
+        }
     }
 
     public void DisconnectAgent()
@@ -249,7 +304,9 @@ public sealed class NativeMaaSession : IMaaSession
             client = _agentClient;
         if (client != nint.Zero)
         {
+            var startTs = Stopwatch.GetTimestamp();
             try { MaaNative.MaaAgentClientDisconnect(client); } catch { }
+            RecordStageTiming("stop", startTs, true, "disconnect_agent");
         }
     }
 
@@ -285,14 +342,25 @@ public sealed class NativeMaaSession : IMaaSession
         if (ctrl == nint.Zero || MaaNative.MaaControllerConnected(ctrl) == 0)
             return null;
 
-        var capId = MaaNative.MaaControllerPostScreencap(ctrl);
-        if (capId == 0) return null;
+        var startTs = Stopwatch.GetTimestamp();
+        var ok = false;
+        try
+        {
+            var capId = MaaNative.MaaControllerPostScreencap(ctrl);
+            if (capId == 0) return null;
 
-        var status = await WaitJobAsync(() => MaaNative.MaaControllerStatus(ctrl, capId), TimeSpan.FromSeconds(10), ct);
-        if (status != MaaStatus.Succeeded)
-            return null;
+            var status = await WaitJobAsync(() => MaaNative.MaaControllerStatus(ctrl, capId), TimeSpan.FromSeconds(10), ct);
+            if (status != MaaStatus.Succeeded)
+                return null;
 
-        return ReadCachedImageFromController(ctrl);
+            var frame = ReadCachedImageFromController(ctrl);
+            ok = frame is not null;
+            return frame;
+        }
+        finally
+        {
+            RecordStageTiming("screenshot", startTs, ok, "post_screencap");
+        }
     }
 
     public MaaImageFrame? TryGetCachedFrame(int maxWidth = 320)
@@ -304,8 +372,11 @@ public sealed class NativeMaaSession : IMaaSession
         if (ctrl == nint.Zero || MaaNative.MaaControllerConnected(ctrl) == 0)
             return null;
 
+        var startTs = Stopwatch.GetTimestamp();
         var frame = ReadCachedImageFromController(ctrl);
-        return frame is not null && maxWidth > 0 ? frame.Downscale(maxWidth) : frame;
+        var result = frame is not null && maxWidth > 0 ? frame.Downscale(maxWidth) : frame;
+        RecordStageTiming("screenshot", startTs, result is not null, $"cached_frame:maxW={maxWidth}");
+        return result;
     }
 
     private static MaaImageFrame? ReadCachedImageFromController(nint ctrl)
@@ -514,6 +585,7 @@ public sealed class NativeMaaSession : IMaaSession
     {
         if (_disposed) return;
         _disposed = true;
+        var startTs = Stopwatch.GetTimestamp();
 
         try { PostStop(); } catch { }
         DestroyAgentClient();
@@ -536,5 +608,7 @@ public sealed class NativeMaaSession : IMaaSession
 
         if (_sinkPin.IsAllocated)
             _sinkPin.Free();
+
+        RecordStageTiming("stop", startTs, true, "dispose");
     }
 }
