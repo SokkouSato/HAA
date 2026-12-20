@@ -153,6 +153,9 @@ public sealed record ResourceUpdateResult(
 
 public sealed class UnconfirmedResourceUpdateRecord
 {
+    [JsonPropertyName("inProgress")]
+    public bool InProgress { get; set; }
+
     [JsonPropertyName("backupDir")]
     public string BackupDir { get; set; } = "";
 
@@ -180,6 +183,12 @@ public sealed class UnconfirmedResourceUpdateRecord
     [JsonPropertyName("appliedAtUtc")]
     public DateTimeOffset AppliedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
+
+public sealed record DeferredResourceHotfixHint(
+    [property: JsonPropertyName("resourceVersion")] string ResourceVersion,
+    [property: JsonPropertyName("targetSoftwareVersion")] string TargetSoftwareVersion,
+    [property: JsonPropertyName("notedAtUtc")] DateTimeOffset NotedAtUtc,
+    [property: JsonPropertyName("releaseNotesSummary")] string ReleaseNotesSummary = "");
 
 public sealed record ResourceRollbackResult(
     bool RolledBack,

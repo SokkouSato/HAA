@@ -719,6 +719,218 @@ public static class RunnerTests
             var stopMs = timings.First(t => t.Stage == "stop").DurationMs;
             Console.WriteLine($"    [Metric 4.0/Telemetry] runId={outcome.RunId} stages={timings.Count} startupMs={startupMs:0.00} screenshotMs={shotMs:0.00} stopMs={stopMs:0.00} debugCaptures={debugCaptureDelta} uniqueRunId=true");
         });
+
+        runner.Add("Runner.P1_2_SingleInstanceGuard_ForwardsScheduleTriggerPayloadOverIpcAndKeepsActivationCompat", () =>
+        {
+            var uniqueMutex = $@"Global\HAA_TEST_P12_IPC_{Guid.NewGuid():N}";
+            var receivedPayloads = new List<ScheduleTriggerPayload>();
+            var payloadLock = new object();
+            var firstPayloadArrived = new ManualResetEventSlim(false);
+            var secondPayloadArrived = new ManualResetEventSlim(false);
+            int activationCount = 0;
+            var activated = new ManualResetEventSlim(false);
+
+            using (var primary = SingleInstanceGuard.TryAcquire(uniqueMutex))
+            {
+                Assert.True(primary.IsPrimaryInstance);
+                primary.StartActivationListener(
+                    onActivationRequested: () =>
+                    {
+                        Interlocked.Increment(ref activationCount);
+                        activated.Set();
+                    },
+                    onScheduleTriggerReceived: payload =>
+                    {
+                        int count;
+                        lock (payloadLock)
+                        {
+                            receivedPayloads.Add(payload);
+                            count = receivedPayloads.Count;
+                        }
+                        if (count == 1) firstPayloadArrived.Set();
+                        else if (count >= 2) secondPayloadArrived.Set();
+                    });
+
+                using var secondary = SingleInstanceGuard.TryAcquire(uniqueMutex);
+                Assert.False(secondary.IsPrimaryInstance);
+
+                var ts1 = new DateTime(2026, 12, 20, 4, 6, 5, DateTimeKind.Local);
+                var p1 = new ScheduleTriggerPayload(AutoRun: true, ScheduleSlotIndex: 2, TriggeredAtLocal: ts1);
+                Assert.True(secondary.TrySignalPrimaryInstance(p1), "Secondary --autorun must forward IPC payload to primary.");
+                Assert.True(firstPayloadArrived.Wait(TimeSpan.FromSeconds(3)), "Primary did not receive first IPC payload.");
+
+                var ts2 = new DateTime(2026, 12, 20, 4, 6, 8, DateTimeKind.Local);
+                var p2 = new ScheduleTriggerPayload(AutoRun: true, ScheduleSlotIndex: 4, TriggeredAtLocal: ts2);
+                Assert.True(secondary.TrySignalPrimaryInstance(p2), "Rapid second IPC payload must also succeed.");
+                Assert.True(secondPayloadArrived.Wait(TimeSpan.FromSeconds(3)), "Primary did not receive second IPC payload.");
+
+                // Schedule IPC forwarding must NOT spuriously fire interactive activation callback
+                Assert.Equal(0, Volatile.Read(ref activationCount));
+
+                // Interactive activation event remains 100% backward compatible
+                Assert.True(secondary.TrySignalPrimaryInstance());
+                Assert.True(activated.Wait(TimeSpan.FromSeconds(2)));
+                Assert.Equal(1, Volatile.Read(ref activationCount));
+
+                lock (payloadLock)
+                {
+                    Assert.Equal(2, receivedPayloads.Count);
+                    Assert.True(receivedPayloads[0].AutoRun);
+                    Assert.Equal(2, receivedPayloads[0].ScheduleSlotIndex);
+                    Assert.Equal(ts1, receivedPayloads[0].TriggeredAtLocal);
+                    Assert.True(receivedPayloads[1].AutoRun);
+                    Assert.Equal(4, receivedPayloads[1].ScheduleSlotIndex);
+                    Assert.Equal(ts2, receivedPayloads[1].TriggeredAtLocal);
+                }
+            }
+
+            Console.WriteLine("    [Metric P1-2/Core-IPC] forwardedPayloads=2 activationCompat=true");
+        });
+
+        runner.Add("Runner.P1_2_ScheduledTaskService_LateWakeCatchUp_GraceWindowMidnightWrapDedupAndDisabledGuards", () =>
+        {
+            // 1. Cross-minute late wake: 04:04:55 -> 04:06:05 triggers 04:05 enabled slot exactly ONCE; subsequent eval & IPC deduped
+            {
+                var cfg = new ScheduleConfig();
+                cfg.EnsureSlotCount();
+                cfg.Slots[0].Enabled = true;
+                cfg.Slots[0].Hour = 4;
+                cfg.Slots[0].Minute = 5;
+
+                var now = new DateTime(2026, 12, 20, 4, 4, 55, DateTimeKind.Local);
+                var svc = new ScheduledTaskService(() => cfg, () => now);
+
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                now = new DateTime(2026, 12, 20, 4, 6, 5, DateTimeKind.Local);
+                var lateFired = svc.EvaluateOnce();
+                Assert.Equal(1, lateFired.Count);
+                Assert.Equal(0, lateFired[0].Index);
+
+                // Subsequent eval & warm IPC with same (date, slot, HH:mm) -> 0 duplicates
+                now = new DateTime(2026, 12, 20, 4, 6, 20, DateTimeKind.Local);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                var dupIpc = svc.TryClaimExternalTrigger(
+                    new ScheduleTriggerPayload(true, 0, new DateTime(2026, 12, 20, 4, 6, 25, DateTimeKind.Local)));
+                Assert.False(dupIpc.ShouldRun);
+                Assert.Equal("duplicate", dupIpc.SkipReason);
+                Assert.Equal("2026-12-20|0|04:05", dupIpc.DedupKey);
+            }
+
+            // 2. Grace window boundary: inclusive 15m00s fires once; beyond 15m01s fires 0 times
+            {
+                var cfg = new ScheduleConfig();
+                cfg.EnsureSlotCount();
+                cfg.Slots[0].Enabled = true;
+                cfg.Slots[0].Hour = 4;
+                cfg.Slots[0].Minute = 5;
+
+                // Beyond window (04:04:55 -> 04:20:01) -> 0 fires
+                var nowBeyond = new DateTime(2026, 12, 20, 4, 4, 55, DateTimeKind.Local);
+                var svcBeyond = new ScheduledTaskService(() => cfg, () => nowBeyond);
+                Assert.Equal(0, svcBeyond.EvaluateOnce().Count);
+                nowBeyond = new DateTime(2026, 12, 20, 4, 20, 1, DateTimeKind.Local);
+                Assert.Equal(0, svcBeyond.EvaluateOnce().Count);
+
+                // Exact inclusive boundary (04:04:55 -> 04:20:00) -> 1 fire
+                var nowExact = new DateTime(2026, 12, 20, 4, 4, 55, DateTimeKind.Local);
+                var svcExact = new ScheduledTaskService(() => cfg, () => nowExact);
+                Assert.Equal(0, svcExact.EvaluateOnce().Count);
+                nowExact = new DateTime(2026, 12, 20, 4, 20, 0, DateTimeKind.Local);
+                Assert.Equal(1, svcExact.EvaluateOnce().Count);
+            }
+
+            // 3. Midnight wraparound (23:58:50 -> 00:02:10) triggers 23:59 slot once and retains yesterday's key against double-fire
+            {
+                var cfg = new ScheduleConfig();
+                cfg.EnsureSlotCount();
+                cfg.Slots[1].Enabled = true;
+                cfg.Slots[1].Hour = 23;
+                cfg.Slots[1].Minute = 59;
+
+                var now = new DateTime(2026, 12, 19, 23, 58, 50, DateTimeKind.Local);
+                var svc = new ScheduledTaskService(() => cfg, () => now);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                now = new DateTime(2026, 12, 20, 0, 2, 10, DateTimeKind.Local);
+                var midnightHit = svc.EvaluateOnce();
+                Assert.Equal(1, midnightHit.Count);
+                Assert.Equal(1, midnightHit[0].Index);
+
+                // Next poll & IPC after midnight must still dedup against 2026-12-19|1|23:59
+                now = new DateTime(2026, 12, 20, 0, 2, 25, DateTimeKind.Local);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+                var dupMidnightIpc = svc.TryClaimExternalTrigger(
+                    new ScheduleTriggerPayload(true, 1, new DateTime(2026, 12, 20, 0, 2, 30, DateTimeKind.Local)));
+                Assert.False(dupMidnightIpc.ShouldRun);
+                Assert.Equal("duplicate", dupMidnightIpc.SkipReason);
+                Assert.Equal("2026-12-19|1|23:59", dupMidnightIpc.DedupKey);
+            }
+
+            // 4. Unified dedup: external cold/IPC claim BEFORE EvaluateOnce prevents both exact-minute and late-wake duplicates
+            {
+                var cfg = new ScheduleConfig();
+                cfg.EnsureSlotCount();
+                cfg.Slots[0].Enabled = true;
+                cfg.Slots[0].Hour = 4;
+                cfg.Slots[0].Minute = 5;
+
+                var now = new DateTime(2026, 12, 20, 4, 4, 55, DateTimeKind.Local);
+                var svc = new ScheduledTaskService(() => cfg, () => now);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                var claim = svc.TryClaimExternalTrigger(
+                    new ScheduleTriggerPayload(true, 0, new DateTime(2026, 12, 20, 4, 5, 5, DateTimeKind.Local)));
+                Assert.True(claim.ShouldRun);
+                Assert.Equal("2026-12-20|0|04:05", claim.DedupKey);
+
+                // Regular eval at 04:05:20 -> 0
+                now = new DateTime(2026, 12, 20, 4, 5, 20, DateTimeKind.Local);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                // Late-wake eval at 04:06:05 -> 0
+                now = new DateTime(2026, 12, 20, 4, 6, 5, DateTimeKind.Local);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                // Second external IPC trigger -> 0
+                var dup2 = svc.TryClaimExternalTrigger(
+                    new ScheduleTriggerPayload(true, 0, new DateTime(2026, 12, 20, 4, 6, 10, DateTimeKind.Local)));
+                Assert.False(dup2.ShouldRun);
+                Assert.Equal("duplicate", dup2.SkipReason);
+            }
+
+            // 5. Disabled-slot & all-slots-disabled guards -> 0 fires everywhere
+            {
+                var cfg = new ScheduleConfig();
+                cfg.EnsureSlotCount();
+                cfg.Slots[0].Enabled = false;
+                cfg.Slots[0].Hour = 4;
+                cfg.Slots[0].Minute = 5;
+
+                var now = new DateTime(2026, 12, 20, 4, 4, 55, DateTimeKind.Local);
+                var svc = new ScheduledTaskService(() => cfg, () => now);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                now = new DateTime(2026, 12, 20, 4, 5, 10, DateTimeKind.Local);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                now = new DateTime(2026, 12, 20, 4, 6, 5, DateTimeKind.Local);
+                Assert.Equal(0, svc.EvaluateOnce().Count);
+
+                var disabledSlotDecision = svc.TryClaimExternalTrigger(
+                    new ScheduleTriggerPayload(true, 0, new DateTime(2026, 12, 20, 4, 5, 10, DateTimeKind.Local)));
+                Assert.False(disabledSlotDecision.ShouldRun);
+                Assert.Equal("slot_disabled", disabledSlotDecision.SkipReason);
+
+                var allDisabledBareDecision = svc.TryClaimExternalTrigger(
+                    new ScheduleTriggerPayload(true, null, new DateTime(2026, 12, 20, 4, 5, 10, DateTimeKind.Local)));
+                Assert.False(allDisabledBareDecision.ShouldRun);
+                Assert.Equal("schedule_disabled", allDisabledBareDecision.SkipReason);
+            }
+
+            Console.WriteLine("    [Metric P1-2/Core-LateWake] lateWakeHit=1 beyondWindow=0 midnightWrapHit=1 unifiedDup=0 disabledSlot=0 allDisabled=0");
+        });
     }
 
     private sealed class FakeScheduledTaskCommandRunner(Func<string, IReadOnlyList<string>, ScheduledTaskCommandResult> handler)

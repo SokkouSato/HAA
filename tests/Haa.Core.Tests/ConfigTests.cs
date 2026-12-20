@@ -961,6 +961,246 @@ public static class ConfigTests
                 Assert.Equal(baselineJson, JsonSerializer.Serialize(profile, ConfigStore.SerializerOptions));
             }
         });
+
+        runner.AddAsync("Config.P1_4_ImmutableSnapshot_ConcurrentMutationsStress_ZeroExceptionsNoCorruptJsonAndLatestRevisionPersisted", async () =>
+        {
+            // Part A: Verify WriterLoopAsync writes the immutable snapshot captured on the owner thread
+            // at ScheduleSave() time, NOT subsequent unscheduled mutations to mutable Current.
+            var snapDir = CreateTempDir();
+            try
+            {
+                var snapOptions = new ConfigStoreOptions
+                {
+                    DebounceDelay = TimeSpan.FromMilliseconds(120),
+                    DisposeFlushTimeout = TimeSpan.FromSeconds(3)
+                };
+
+                using var store = new ConfigStore(snapDir, doc, snapOptions);
+                var profile = store.Current.GetActiveProfile();
+                profile.Connection.Address = "127.0.0.1:snap-baseline";
+                store.SaveImmediate(); // rev 1
+
+                profile.Connection.Address = "127.0.0.1:snap-scheduled";
+                store.ScheduleSave(); // rev 2: immutable UTF-8 JSON bytes captured right here
+
+                // Mutate Current immediately BEFORE debounce elapses, WITHOUT calling ScheduleSave()
+                profile.Connection.Address = "127.0.0.1:unscheduled-mutation";
+                profile.Tasks[0].Options["unscheduled_key"] = new OptionValue { Value = "must-not-appear" };
+                profile.Tasks.Add(new TaskEntryConfig
+                {
+                    InstanceId = "unscheduled-task-id",
+                    TaskTypeId = "Combat.Entry",
+                    Entry = "Combat.Entry",
+                    DisplayName = "Unscheduled Copy",
+                    Enabled = false
+                });
+
+                var flushed = await store.WaitForFlushAsync(TimeSpan.FromSeconds(3));
+                Assert.True(flushed);
+                Assert.Equal(2L, store.LatestRevision);
+                Assert.Equal(2L, store.FlushedRevision);
+
+                var diskJson = File.ReadAllText(store.ConfigPath);
+                var diskConfig = JsonSerializer.Deserialize<HaaConfig>(diskJson, ConfigStore.SerializerOptions);
+                Assert.NotNull(diskConfig);
+                var diskProfile = diskConfig!.GetActiveProfile();
+                Assert.Equal("127.0.0.1:snap-scheduled", diskProfile.Connection.Address);
+                Assert.False(diskProfile.Tasks[0].Options.ContainsKey("unscheduled_key"));
+                Assert.False(diskProfile.Tasks.Any(t => t.InstanceId == "unscheduled-task-id"));
+            }
+            finally
+            {
+                CleanupDir(snapDir);
+            }
+
+            // Part B: 250 rapid mutations to Profiles[0].Tasks and Options while WriterLoopAsync writes continuously
+            // + concurrent disk reader asserting 0 corrupt JSON files.
+            var stressDir = CreateTempDir();
+            try
+            {
+                const int totalMutations = 250;
+                var stressOptions = new ConfigStoreOptions
+                {
+                    DebounceDelay = TimeSpan.Zero,
+                    InitialRetryDelay = TimeSpan.FromMilliseconds(20),
+                    MaxRetryDelay = TimeSpan.FromMilliseconds(80),
+                    MaxRetryAttempts = 3,
+                    ErrorNotificationInterval = TimeSpan.Zero,
+                    DisposeFlushTimeout = TimeSpan.FromSeconds(5)
+                };
+
+                var failures = new List<ConfigSaveErrorEventArgs>();
+                int savedCount = 0;
+                int readerCount = 0;
+                var readerErrors = new List<string>();
+                using var readerCts = new CancellationTokenSource();
+
+                long expectedLatestRevision;
+                int expectedTaskCount;
+                string expectedFinalAddress;
+                string expectedFinalDisplayName;
+                string expectedFinalOptionVal;
+                string expectedFinalInputVal;
+
+                using (var store = new ConfigStore(stressDir, doc, stressOptions))
+                {
+                    store.SaveFailed += e =>
+                    {
+                        lock (failures)
+                            failures.Add(e);
+                    };
+                    store.Saved += _ => Interlocked.Increment(ref savedCount);
+
+                    var profile = store.Current.GetActiveProfile();
+                    profile.Connection.Address = "127.0.0.1:stress-init";
+                    store.SaveImmediate(); // rev 1
+
+                    var readerTask = Task.Run(() =>
+                    {
+                        while (!readerCts.IsCancellationRequested)
+                        {
+                            try
+                            {
+                                using var fs = new FileStream(
+                                    store.ConfigPath,
+                                    FileMode.Open,
+                                    FileAccess.Read,
+                                    FileShare.ReadWrite | FileShare.Delete);
+                                using var sr = new StreamReader(fs);
+                                var content = sr.ReadToEnd();
+                                if (string.IsNullOrWhiteSpace(content))
+                                {
+                                    lock (readerErrors)
+                                        readerErrors.Add("Observed empty config file during concurrent read.");
+                                }
+                                else
+                                {
+                                    var parsed = JsonSerializer.Deserialize<HaaConfig>(content, ConfigStore.SerializerOptions);
+                                    if (parsed is null)
+                                    {
+                                        lock (readerErrors)
+                                            readerErrors.Add("Deserialized null HaaConfig during concurrent read.");
+                                    }
+                                    Interlocked.Increment(ref readerCount);
+                                }
+                            }
+                            catch (IOException)
+                            {
+                                // Transient sharing violation during atomic replace is expected on Windows.
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                                // Transient access conflict during atomic replace.
+                            }
+                            catch (Exception ex)
+                            {
+                                lock (readerErrors)
+                                    readerErrors.Add($"{ex.GetType().Name}: {ex.Message}");
+                            }
+
+                            Thread.Sleep(1);
+                        }
+                    });
+
+                    var addedIds = new List<string>();
+                    for (int i = 1; i <= totalMutations; i++)
+                    {
+                        profile.Connection.Address = $"127.0.0.1:stress-{i}";
+                        var targetTask = profile.Tasks[0];
+                        targetTask.DisplayName = $"StressTask-{i}";
+                        targetTask.Enabled = (i % 2 == 0);
+                        targetTask.Options[$"opt_{i % 10}"] = new OptionValue
+                        {
+                            Value = $"val-{i}",
+                            Inputs = new Dictionary<string, string>(StringComparer.Ordinal)
+                            {
+                                ["step"] = i.ToString()
+                            }
+                        };
+
+                        if (i % 5 == 0)
+                        {
+                            var id = $"stress-extra-{i}";
+                            profile.Tasks.Add(new TaskEntryConfig
+                            {
+                                InstanceId = id,
+                                TaskTypeId = "Combat.Entry",
+                                Entry = "Combat.Entry",
+                                DisplayName = $"Extra-{i}",
+                                Enabled = i % 10 == 0
+                            });
+                            addedIds.Add(id);
+                        }
+                        else if (i % 7 == 0 && addedIds.Count > 0)
+                        {
+                            var removeId = addedIds[0];
+                            addedIds.RemoveAt(0);
+                            profile.Tasks.RemoveAll(t => t.InstanceId == removeId);
+                        }
+
+                        if (profile.Tasks.Count > 1 && i % 11 == 0)
+                        {
+                            var last = profile.Tasks[^1];
+                            profile.Tasks.RemoveAt(profile.Tasks.Count - 1);
+                            profile.Tasks.Insert(1, last);
+                        }
+
+                        store.Current.Ui.BackgroundOpacity = 0.2 + (i % 8) * 0.1;
+                        store.ScheduleSave();
+                    }
+
+                    expectedLatestRevision = store.LatestRevision;
+                    expectedTaskCount = profile.Tasks.Count;
+                    expectedFinalAddress = $"127.0.0.1:stress-{totalMutations}";
+                    expectedFinalDisplayName = $"StressTask-{totalMutations}";
+                    expectedFinalOptionVal = $"val-{totalMutations}";
+                    expectedFinalInputVal = totalMutations.ToString();
+
+                    var flushed = await store.WaitForFlushAsync(TimeSpan.FromSeconds(10));
+                    readerCts.Cancel();
+                    await readerTask;
+
+                    Assert.True(flushed, "Stress mutations must flush cleanly to disk.");
+                    Assert.Equal(expectedLatestRevision, store.FlushedRevision);
+                    Assert.Equal(totalMutations + 1L, store.LatestRevision);
+                    Assert.False(store.HasUnsavedChanges);
+                    Assert.Equal(0, store.ConsecutiveSaveFailures);
+                    Assert.Null(store.LastSaveError);
+                    Assert.True(savedCount >= 1, "Background WriterLoopAsync should have executed writes during stress loop.");
+
+                    lock (failures)
+                    {
+                        var nonIoFailures = failures.Where(f => f.Exception is not IOException).ToList();
+                        Assert.Equal(0, nonIoFailures.Count, $"Expected 0 non-IO SaveFailed events (e.g. collection-modified races), got {nonIoFailures.Count}: {nonIoFailures.FirstOrDefault()?.Exception}");
+                    }
+
+                    lock (readerErrors)
+                        Assert.Equal(0, readerErrors.Count, $"Observed corrupt reads: {string.Join(" | ", readerErrors.Take(3))}");
+                }
+
+                // Final disk file must parse cleanly and match latest revision
+                var finalJson = File.ReadAllText(Path.Combine(stressDir, "config", "haa.json"));
+                var finalConfig = JsonSerializer.Deserialize<HaaConfig>(finalJson, ConfigStore.SerializerOptions);
+                Assert.NotNull(finalConfig);
+                var finalProfile = finalConfig!.GetActiveProfile();
+                Assert.Equal(expectedTaskCount, finalProfile.Tasks.Count);
+                Assert.Equal(expectedFinalAddress, finalProfile.Connection.Address);
+                var finalTask0 = finalProfile.Tasks[0];
+                Assert.Equal(expectedFinalDisplayName, finalTask0.DisplayName);
+                Assert.Equal(expectedFinalOptionVal, finalTask0.Options[$"opt_{totalMutations % 10}"].Value);
+                Assert.Equal(expectedFinalInputVal, finalTask0.Options[$"opt_{totalMutations % 10}"].Inputs!["step"]);
+
+                using var reloaded = new ConfigStore(stressDir, doc);
+                Assert.False(reloaded.LoadedFromBackup);
+                Assert.Equal(expectedFinalAddress, reloaded.Current.GetActiveProfile().Connection.Address);
+
+                Console.WriteLine($"    [Metric P1-4/ConfigSnap] mutations={totalMutations} savedWrites={savedCount} concurrentReads={readerCount} transientIoRetries={failures.Count} nonIoFailures=0 corruptReads=0 finalRev={expectedLatestRevision}");
+            }
+            finally
+            {
+                CleanupDir(stressDir);
+            }
+        });
     }
 
     private sealed class FakeRunnerSession : IMaaSession

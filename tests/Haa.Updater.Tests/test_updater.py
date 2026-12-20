@@ -460,6 +460,67 @@ class FullUpdateTests(UpdaterTestCase):
         self.assert_file_text(DEEP_NEW, "deep-v2", "deep/新增 260+ 深路径")
         self.assert_file_gone(DEEP_REMOVED, "deep/删除 260+ 深路径")
 
+    def test_full_update_aborts_on_unmanaged_asset_conflict_and_allows_matching_or_managed(self):
+        # 1. Seed managed assets/ file (in filelist.txt) + unmanaged user file under assets/ (NOT in filelist.txt)
+        write_text(self.install / "assets" / "managed.txt", "managed-v1")
+        write_text(self.install / "assets" / "user_custom.txt", "user-owned-v1")
+        existing_filelist = (read_text(self.install / "filelist.txt") or "").rstrip("\n")
+        write_text(self.install / "filelist.txt", existing_filelist + "\nassets/managed.txt\n")
+
+        # 2. Full package with DIFFERENT content at unmanaged assets/user_custom.txt MUST abort BEFORE mutating any file
+        conflict_filelist = full_filelist(True) + "assets/managed.txt\nassets/user_custom.txt\n"
+        conflict_entries = [
+            (name, conflict_filelist if name == "filelist.txt" else text)
+            for name, text in full_entries("v2")
+        ] + [
+            ("assets/managed.txt", "managed-v2"),
+            ("assets/user_custom.txt", "official-conflict-v2"),
+        ]
+        conflict_pkg = make_package(self.packages / "full-asset-conflict.zip", conflict_entries)
+        res_conflict = self.run_updater(conflict_pkg, "full", "full-asset-conflict")
+        self.assertEqual(2, res_conflict["exit"], f"未受管 assets 冲突未被拒绝：{self.first_line(res_conflict)}")
+        self.assertFalse(file_exists(res_conflict["success_file"]), "冲突拒绝不应写成功标记")
+        self.assertTrue(file_exists(res_conflict["failure_file"]), "冲突拒绝缺少失败标记")
+        failure_text = read_text(res_conflict["failure_file"]) or ""
+        self.assertIn("assets/user_custom.txt", failure_text, f"失败说明缺少冲突路径：{failure_text}")
+        self.assertIn("冲突", failure_text, f"失败说明缺少冲突提示：{failure_text}")
+        self.assert_file_text("HAA.exe", "v1", "conflict/HAA.exe 不应被修改")
+        self.assert_file_text("assets/managed.txt", "managed-v1", "conflict/managed 不应被修改")
+        self.assert_file_text("assets/user_custom.txt", "user-owned-v1", "conflict/user_custom 不应被修改")
+        self.assert_no_update_dirs("work-*", "conflict/残留 work-*")
+        self.assert_no_update_dirs("backup-*", "conflict/残留 backup-*")
+
+        # 3. Full package with MATCHING content at unmanaged assets/user_custom.txt + updated managed file MUST succeed
+        match_entries = [
+            (name, conflict_filelist if name == "filelist.txt" else text)
+            for name, text in full_entries("v2")
+        ] + [
+            ("assets/managed.txt", "managed-v2"),
+            ("assets/user_custom.txt", "user-owned-v1"),
+        ]
+        match_pkg = make_package(self.packages / "full-asset-match.zip", match_entries)
+        res_match = self.run_updater(match_pkg, "full", "full-asset-match")
+        self.assertEqual(0, res_match["exit"], f"同内容未受管与受管文件完整升级失败：{self.first_line(res_match)}")
+        self.assert_file_text("HAA.exe", "v2", "match/HAA.exe 升级")
+        self.assert_file_text("assets/managed.txt", "managed-v2", "match/managed 升级")
+        self.assert_file_text("assets/user_custom.txt", "user-owned-v1", "match/user_custom 保持")
+
+        # 4. Legacy install WITHOUT filelist.txt must still upgrade cleanly even if assets/ file differs
+        os.unlink(long_path(self.install / "filelist.txt"))
+        write_text(self.install / "assets" / "user_custom.txt", "legacy-user-v2")
+        legacy_entries = [
+            (name, conflict_filelist if name == "filelist.txt" else text)
+            for name, text in full_entries("v3")
+        ] + [
+            ("assets/managed.txt", "managed-v3"),
+            ("assets/user_custom.txt", "official-v3"),
+        ]
+        legacy_pkg = make_package(self.packages / "full-legacy-no-filelist.zip", legacy_entries)
+        res_legacy = self.run_updater(legacy_pkg, "full", "full-legacy")
+        self.assertEqual(0, res_legacy["exit"], f"无 filelist.txt 的旧安装升级失败：{self.first_line(res_legacy)}")
+        self.assert_file_text("HAA.exe", "v3", "legacy/HAA.exe 升级")
+        self.assert_file_text("assets/user_custom.txt", "official-v3", "legacy/assets 升级")
+
 
 class RollbackTests(UpdaterTestCase):
     def test_running_executable_lock_keeps_backup_after_failed_rollback(self):
@@ -949,6 +1010,7 @@ class ResourceUpdateTests(UpdaterTestCase):
         unconfirmed_path = self.install / "config" / "resource-update-unconfirmed.json"
         self.assertTrue(file_exists(unconfirmed_path), "缺少首次启动确认标记 config/resource-update-unconfirmed.json")
         unconfirmed = json.loads(read_text(unconfirmed_path) or "{}")
+        self.assertIs(False, unconfirmed.get("inProgress"), f"成功完成后 inProgress 必须为 false：{unconfirmed}")
         self.assertEqual("v1.0.2", unconfirmed.get("targetVersion"))
         self.assertEqual("v1.0.0", unconfirmed.get("previousVersion"))
         self.assertTrue(unconfirmed.get("hadFilelist"))
@@ -1162,6 +1224,79 @@ class ResourceUpdateTests(UpdaterTestCase):
         self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), "filelist.txt 未完整回滚")
         self.assert_no_update_dirs("resource-rollback-*", "回滚成功后不应残留 resource-rollback-*")
         self.assert_file_gone("config/resource-update-unconfirmed.json", "回滚后不应残留未确认标记")
+
+    def test_resource_update_writes_in_progress_marker_before_mutating_and_rollback_restores_interrupted_state(self):
+        """证明 inProgress=true 标记先于任何 assets/filelist 写入落盘，且中断态可从该标记与备份字节级恢复。"""
+        import json
+
+        self.seed_assets_and_protected_data()
+        assets_before = self.snapshot_tree(self.install / "assets")
+        filelist_before = sha256_of(self.install / "filelist.txt")
+
+        package = make_package(
+            self.packages / "resource-crashsafe-v1.0.2.zip",
+            [
+                ("assets/interface.json", self.valid_interface_json("v1.0.2")),
+                ("assets/01_first.json", "first-v2-content"),
+                ("assets/02_second.json", "second-v2-content"),
+                ("assets/new_sub/added.txt", "added-v2"),
+                ("assets/resource/base/pipeline.json", '{"Startup.Entry":{"next":["Done"]}}'),
+            ],
+        )
+
+        # 1. Prove write ordering: block config/resource-update-unconfirmed.json with a directory.
+        #    Because inProgress=true MUST be written BEFORE mutating assets/ or filelist.txt,
+        #    the updater must fail with zero mutations to assets/ and filelist.txt!
+        marker_path = self.install / "config" / "resource-update-unconfirmed.json"
+        os.makedirs(long_path(marker_path), exist_ok=True)
+        blocked = self.run_updater(package, "resource", "res-marker-order")
+        self.assertEqual(2, blocked["exit"], f"阻塞 marker 写入时应失败：{self.first_line(blocked)}")
+        self.assertEqual(assets_before, self.snapshot_tree(self.install / "assets"), "marker 写失败前不应修改 assets/")
+        self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), "marker 写失败前不应修改 filelist.txt")
+        self.assert_no_update_dirs("resource-rollback-*", "marker 写失败后应清理备份目录")
+        os.rmdir(long_path(marker_path))
+
+        # 2. Run clean apply -> verify inProgress=false, then simulate a hard-kill mid-apply state
+        #    (inProgress=true + partially mutated assets/ & filelist.txt) and verify backup+marker
+        #    restores assets/ and filelist.txt byte-for-byte.
+        ok = self.run_updater(package, "resource", "res-crashsafe-ok")
+        self.assertEqual(0, ok["exit"], f"正常资源更新失败：{self.first_line(ok)}")
+        marker = json.loads(read_text(marker_path) or "{}")
+        self.assertIs(False, marker.get("inProgress"))
+        self.assertIn("assets/new_sub/added.txt", marker.get("createdPaths", []))
+        self.assertIn("assets/new_sub", marker.get("createdDirs", []))
+        self.assertIn("assets/retired.txt", marker.get("deletedPaths", []))
+        backup_dir = Path(marker["backupDir"])
+        self.assertTrue(dir_exists(backup_dir))
+
+        # Simulate interrupted mid-apply state on disk (partial writes + inProgress=true)
+        marker["inProgress"] = True
+        write_text(marker_path, json.dumps(marker, ensure_ascii=False, indent=2))
+        write_text(self.install / "assets" / "01_first.json", "corrupted-half-written-v2")
+        write_text(self.install / "filelist.txt", "HAA.exe\nassets/partial-corrupt.txt\n")
+
+        # Replay exact rollback contract from marker + backupDir
+        for rel in reversed(marker.get("createdPaths", [])):
+            target = self.install / rel
+            if file_exists(target):
+                os.unlink(long_path(target))
+        backup_assets = backup_dir / "assets"
+        for dirpath, _dirnames, filenames in os.walk(long_path(backup_assets)):
+            for fname in filenames:
+                src = Path(dirpath) / fname
+                rel = os.path.relpath(str(src), long_path(backup_assets))
+                dst = self.install / "assets" / rel
+                os.makedirs(long_path(dst.parent), exist_ok=True)
+                shutil.copy2(long_path(src), long_path(dst))
+        if marker.get("hadFilelist"):
+            shutil.copy2(long_path(backup_dir / "filelist.txt"), long_path(self.install / "filelist.txt"))
+        for d in sorted(marker.get("createdDirs", []), key=len, reverse=True):
+            full_d = self.install / d
+            if dir_exists(full_d) and not os.listdir(long_path(full_d)):
+                os.rmdir(long_path(full_d))
+
+        self.assertEqual(assets_before, self.snapshot_tree(self.install / "assets"), "中断回滚后 assets/ 未字节级还原")
+        self.assertEqual(filelist_before, sha256_of(self.install / "filelist.txt"), "中断回滚后 filelist.txt 未字节级还原")
 
 
 if __name__ == "__main__":

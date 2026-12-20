@@ -920,6 +920,141 @@ public static class UpdateTests
                 try { Directory.Delete(root, true); } catch { }
             }
         });
+
+        runner.Add("P1_3.ResourceHotfixHintStore_SaveLoadClearAndAutoClearWhenInstalledCatchesUp", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), $"haa-p13-hint-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            try
+            {
+                var store = new ResourceHotfixHintStore(root);
+                Assert.True(store.Load() is null);
+                Assert.False(File.Exists(store.HintFilePath));
+
+                var notedAt = DateTimeOffset.UtcNow;
+                var hint = new DeferredResourceHotfixHint("v1.0.7", "2.2.0", notedAt, "紧急修复活动关卡识别");
+                store.Save(hint);
+                Assert.True(File.Exists(store.HintFilePath));
+
+                var loaded = store.Load();
+                Assert.NotNull(loaded);
+                Assert.Equal("v1.0.7", loaded!.ResourceVersion);
+                Assert.Equal("2.2.0", loaded.TargetSoftwareVersion);
+                Assert.Equal("紧急修复活动关卡识别", loaded.ReleaseNotesSummary);
+
+                // Still applicable while installed resource < hint.ResourceVersion
+                var stillApplicable = store.LoadIfStillApplicable("v1.0.6");
+                Assert.NotNull(stillApplicable);
+                Assert.Equal("v1.0.7", stillApplicable!.ResourceVersion);
+                Assert.True(File.Exists(store.HintFilePath));
+
+                // Auto-clears once installed resource >= hint.ResourceVersion
+                Assert.True(store.LoadIfStillApplicable("v1.0.7") is null);
+                Assert.False(File.Exists(store.HintFilePath));
+
+                // Also auto-clears for newer installed resource version
+                store.Save("v1.0.7", "2.2.0");
+                Assert.True(File.Exists(store.HintFilePath));
+                Assert.True(store.LoadIfStillApplicable("v1.0.8") is null);
+                Assert.False(File.Exists(store.HintFilePath));
+
+                // Explicit Clear()
+                store.Save("v1.0.9", "2.3.0");
+                Assert.True(File.Exists(store.HintFilePath));
+                store.Clear();
+                Assert.False(File.Exists(store.HintFilePath));
+                Assert.True(store.Load() is null);
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        });
+
+        runner.Add("CodexR2.ResourceRollbackStore_InProgressTrue_AutoRollsBackPartialApplyByteForByte", () =>
+        {
+            var root = Path.Combine(Path.GetTempPath(), $"haa-r2-inprog-{Guid.NewGuid():N}");
+            var backupDir = Path.Combine(root, "update", "resource-rollback-interrupted-01");
+            Directory.CreateDirectory(Path.Combine(root, "assets", "new_dir"));
+            Directory.CreateDirectory(Path.Combine(backupDir, "assets"));
+            try
+            {
+                var pendingStore = new PendingUpdateStore(root);
+                var rbStore = new ResourceRollbackStore(root);
+
+                var goodInterfaceJson = CreateValidResourceInterfaceJson("v1.0.5");
+                var originalFilelist = "HAA.exe\nassets/interface.json\nassets/01_first.json\nassets/retired.txt\n";
+
+                // Seed preserved backup from pre-crash state
+                File.WriteAllText(Path.Combine(backupDir, "assets", "interface.json"), goodInterfaceJson);
+                File.WriteAllText(Path.Combine(backupDir, "assets", "01_first.json"), "first-v1.0.5-exact");
+                File.WriteAllText(Path.Combine(backupDir, "assets", "retired.txt"), "retired-v1.0.5-exact");
+                File.WriteAllText(Path.Combine(backupDir, "filelist.txt"), originalFilelist);
+
+                // Simulate sudden power-loss mid-apply:
+                // interface.json is still parseable, but 01_first.json/filelist.txt were partially mutated,
+                // retired.txt deleted, new_dir/created_before_crash.txt + stray .haa-tmp created,
+                // and a resource pending record was not yet cleared.
+                File.WriteAllText(Path.Combine(root, "assets", "interface.json"), goodInterfaceJson);
+                File.WriteAllText(Path.Combine(root, "assets", "01_first.json"), "first-v1.0.6-partial");
+                File.WriteAllText(Path.Combine(root, "assets", "new_dir", "created_before_crash.txt"), "partial-new");
+                File.WriteAllText(Path.Combine(root, "assets", "new_dir", ".partial.1234.haa-tmp"), "stray-tmp");
+                File.WriteAllText(Path.Combine(root, "filelist.txt"), "HAA.exe\nassets/corrupt-partial.txt\n");
+                var resPkg = Path.Combine(root, "HAA-resource-v1.0.6.zip");
+                File.WriteAllText(resPkg, "stub");
+                pendingStore.Register("v1.0.6", resPkg, "resource");
+
+                rbStore.WriteUnconfirmed(new UnconfirmedResourceUpdateRecord
+                {
+                    InProgress = true,
+                    BackupDir = backupDir,
+                    TargetVersion = "v1.0.6",
+                    PreviousVersion = "v1.0.5",
+                    CreatedPaths = ["assets/new_dir/created_before_crash.txt", "assets/new_dir/not_yet_created.txt"],
+                    CreatedDirs = ["assets/new_dir"],
+                    ReplacedPaths = ["assets/01_first.json", "assets/interface.json"],
+                    DeletedPaths = ["assets/retired.txt"],
+                    HadFilelist = true,
+                    AppliedAtUtc = DateTimeOffset.UtcNow,
+                });
+
+                // ConfirmAndCleanup MUST refuse to confirm an inProgress=true record
+                Assert.False(rbStore.ConfirmAndCleanup());
+                Assert.True(rbStore.HasUnconfirmedUpdate);
+
+                // TryRollbackIfInterrupted immediately rolls back byte-for-byte
+                var res = rbStore.TryRollbackIfInterrupted(pendingStore);
+                Assert.NotNull(res);
+                Assert.True(res!.RolledBack);
+                Assert.False(rbStore.HasUnconfirmedUpdate);
+                Assert.False(Directory.Exists(backupDir));
+                Assert.True(pendingStore.Read() is null, "Interrupted resource pending entry must be cleared");
+                Assert.Equal(goodInterfaceJson, File.ReadAllText(Path.Combine(root, "assets", "interface.json")));
+                Assert.Equal("first-v1.0.5-exact", File.ReadAllText(Path.Combine(root, "assets", "01_first.json")));
+                Assert.Equal("retired-v1.0.5-exact", File.ReadAllText(Path.Combine(root, "assets", "retired.txt")));
+                Assert.Equal(originalFilelist, File.ReadAllText(Path.Combine(root, "filelist.txt")));
+                Assert.False(File.Exists(Path.Combine(root, "assets", "new_dir", "created_before_crash.txt")));
+                Assert.False(Directory.Exists(Path.Combine(root, "assets", "new_dir")));
+
+                var consumed = pendingStore.ConsumeResult();
+                Assert.Contains("中断", consumed);
+                Assert.Contains("回滚", consumed);
+
+                // Non-inProgress marker returns null from TryRollbackIfInterrupted
+                rbStore.WriteUnconfirmed(new UnconfirmedResourceUpdateRecord
+                {
+                    InProgress = false,
+                    BackupDir = backupDir,
+                    TargetVersion = "v1.0.6",
+                    PreviousVersion = "v1.0.5",
+                });
+                Assert.True(rbStore.TryRollbackIfInterrupted(pendingStore) is null);
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        });
     }
 
     private static string CreateValidResourceInterfaceJson(string version, string resourcePath = "resource/base") =>

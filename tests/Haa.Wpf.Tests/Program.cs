@@ -2322,6 +2322,885 @@ testRunner.AddAsync("P0_1.SettingsViewModel_UnavailableUpdater_FailsClosedWithUp
     finally { Cleanup(tempDir); }
 });
 
+[MethodImpl(MethodImplOptions.NoInlining)]
+static List<WeakReference<System.Windows.Media.Imaging.BitmapSource>> AppendDistinct320x180FramesForP11(
+    TaskQueueViewModel queue,
+    int count,
+    List<string> row0ChangedProps)
+{
+    var refs = new List<WeakReference<System.Windows.Media.Imaging.BitmapSource>>(count);
+    for (int i = 0; i < count; i++)
+    {
+        var frame = CreateModule12PatternFrame(
+            320,
+            180,
+            (byte)((i * 19 + 11) & 0xFF),
+            (byte)((i * 37 + 43) & 0xFF),
+            (byte)((240 - i * 9) & 0xFF));
+        queue.AppendLogOnUiThread(new HaaLogEntry(
+            DateTime.Now,
+            LogLevel.Success,
+            "HAA",
+            $"未吸底缩略图步骤 #{i}",
+            Thumbnail: frame));
+
+        var added = queue.VisibleLogs[^1];
+        if (i == 0)
+            added.PropertyChanged += (_, e) => { if (e.PropertyName is not null) row0ChangedProps.Add(e.PropertyName); };
+        if (added.Thumbnail is not null)
+            refs.Add(new WeakReference<System.Windows.Media.Imaging.BitmapSource>(added.Thumbnail));
+    }
+    return refs;
+}
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static List<WeakReference<MaaImageFrame>> EnqueueImageBurstForP11(TaskQueueViewModel queue, int count, string prefix)
+{
+    var refs = new List<WeakReference<MaaImageFrame>>(count);
+    for (int i = 0; i < count; i++)
+    {
+        var frame = CreateModule12PatternFrame(
+            320,
+            180,
+            (byte)((i * 13 + 7) & 0xFF),
+            (byte)((i * 29 + 31) & 0xFF),
+            (byte)((250 - i * 2) & 0xFF));
+        refs.Add(new WeakReference<MaaImageFrame>(frame));
+        queue.OnRunnerLogEmitted(new HaaLogEntry(
+            DateTime.Now,
+            LogLevel.Success,
+            "HAA",
+            $"{prefix} #{i}",
+            Thumbnail: frame));
+    }
+    return refs;
+}
+
+testRunner.Add("P1_1.UnpinnedLogView_EvictsVisibleRowThumbnailsSynchronouslyAndPreservesHadThumbnail", () =>
+{
+    using var vm = CreateMainVm(out var dir, out _, out _, out _);
+    try
+    {
+        vm.Settings.MaxLogThumbnails = 2;
+        vm.TaskQueue.CompactLogs = false;
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+        vm.TaskQueue.IsLogViewPinnedToBottom = false;
+
+        var row0ChangedProps = new List<string>();
+        var thumbRefs = AppendDistinct320x180FramesForP11(vm.TaskQueue, 20, row0ChangedProps);
+
+        // BEFORE returning to bottom: cache AND VisibleLogs live BitmapSource references must both stay <= 2
+        Assert.False(vm.TaskQueue.IsLogViewPinnedToBottom);
+        Assert.Equal(20, vm.TaskQueue.VisibleLogs.Count);
+        Assert.Equal(2, vm.TaskQueue.PreviewCacheCount);
+        Assert.Equal(2, vm.TaskQueue.IndexedVisiblePreviewCount);
+
+        var distinctLiveBitmaps = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var row in vm.TaskQueue.VisibleLogs)
+        {
+            if (row.Thumbnail is not null)
+                distinctLiveBitmaps.Add(row.Thumbnail);
+        }
+        Assert.True(distinctLiveBitmaps.Count <= 2, $"Expected <= 2 distinct live BitmapSource before returning to bottom, got {distinctLiveBitmaps.Count}");
+        Assert.Equal(2, distinctLiveBitmaps.Count);
+        Assert.Equal(2, vm.TaskQueue.VisibleLogs.Count(l => l.HasThumbnail));
+
+        for (int i = 0; i < 18; i++)
+        {
+            var row = vm.TaskQueue.VisibleLogs[i];
+            Assert.True(row.Thumbnail is null, $"Evicted row #{i} must have null Thumbnail while unpinned");
+            Assert.False(row.HasThumbnail);
+            Assert.True(row.HadThumbnail, $"Evicted row #{i} must keep HadThumbnail=true for scroll anchor stability");
+            Assert.True(row.HasEvictedThumbnail);
+            Assert.True(row.PreviewId is null);
+            Assert.True(row.GetCompressedPreviewJpeg() is null);
+            Assert.True(row.GetFullPreviewBitmap() is null);
+        }
+        for (int i = 18; i < 20; i++)
+        {
+            var row = vm.TaskQueue.VisibleLogs[i];
+            Assert.NotNull(row.Thumbnail);
+            Assert.True(row.HasThumbnail);
+            Assert.True(row.HadThumbnail);
+            Assert.False(row.HasEvictedThumbnail);
+            Assert.NotNull(row.PreviewId);
+            Assert.NotNull(row.GetFullPreviewBitmap());
+        }
+
+        Assert.True(row0ChangedProps.Contains(nameof(LogItemViewModel.Thumbnail)));
+        Assert.True(row0ChangedProps.Contains(nameof(LogItemViewModel.HasThumbnail)));
+        Assert.True(row0ChangedProps.Contains(nameof(LogItemViewModel.HasEvictedThumbnail)));
+
+        // Evicted BitmapSources must be unreferenced and GC-collectible BEFORE returning to bottom
+        Assert.Equal(20, thumbRefs.Count);
+        for (int gcPass = 0; gcPass < 3; gcPass++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
+        int evictedAlive = 0;
+        for (int i = 0; i < 18; i++)
+        {
+            if (thumbRefs[i].TryGetTarget(out _))
+                evictedAlive++;
+        }
+        Assert.Equal(0, evictedAlive, $"Expected 0 live evicted BitmapSource refs before returning to bottom, found {evictedAlive}");
+        Assert.True(thumbRefs[18].TryGetTarget(out _));
+        Assert.True(thumbRefs[19].TryGetTarget(out _));
+
+        // After returning to bottom: stays <= 2 and retains HadThumbnail on evicted rows
+        vm.TaskQueue.IsLogViewPinnedToBottom = true;
+        Assert.Equal(2, vm.TaskQueue.PreviewCacheCount);
+        Assert.Equal(2, vm.TaskQueue.IndexedVisiblePreviewCount);
+        var distinctAfterRepin = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (var row in vm.TaskQueue.VisibleLogs)
+        {
+            if (row.Thumbnail is not null)
+                distinctAfterRepin.Add(row.Thumbnail);
+        }
+        Assert.True(distinctAfterRepin.Count <= 2);
+        Assert.Equal(2, distinctAfterRepin.Count);
+        Assert.True(vm.TaskQueue.VisibleLogs[0].HadThumbnail && vm.TaskQueue.VisibleLogs[0].Thumbnail is null);
+
+        // Cap shrink while unpinned & ClearLogs synchronously clear remaining bitmaps and index
+        vm.TaskQueue.IsLogViewPinnedToBottom = false;
+        vm.Settings.MaxLogThumbnails = 1;
+        Assert.Equal(1, vm.TaskQueue.PreviewCacheCount);
+        Assert.Equal(1, vm.TaskQueue.IndexedVisiblePreviewCount);
+        Assert.Equal(1, vm.TaskQueue.VisibleLogs.Count(l => l.Thumbnail is not null));
+        Assert.True(vm.TaskQueue.VisibleLogs[18].Thumbnail is null && vm.TaskQueue.VisibleLogs[18].HadThumbnail);
+        Assert.NotNull(vm.TaskQueue.VisibleLogs[19].Thumbnail);
+
+        var lastSurvivor = vm.TaskQueue.VisibleLogs[19];
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+        Assert.Equal(0, vm.TaskQueue.PreviewCacheCount);
+        Assert.Equal(0, vm.TaskQueue.IndexedVisiblePreviewCount);
+        Assert.True(lastSurvivor.Thumbnail is null);
+
+        Console.WriteLine($"    [Metric P1-1/UnpinnedEvict] cacheCountBeforeRepin=2 distinctBitmapsBeforeRepin={distinctLiveBitmaps.Count} evictedAliveAfterGc={evictedAlive}/18 distinctAfterRepin={distinctAfterRepin.Count}");
+    }
+    finally { Cleanup(dir); }
+});
+
+testRunner.Add("P1_1.PendingDispatchQueue_BackpressureDropsExcessImagesWhilePreservingAllText", () =>
+{
+    var tempDir = Path.Combine(Path.GetTempPath(), $"haa-p11-backpressure-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tempDir);
+    try
+    {
+        var dialogs = new FakeDialogService();
+        var env = new FakeEmulatorEnv();
+        var session = new FakeSession();
+        var configStore = new ConfigStore(tempDir, interfaceDoc, TimeSpan.FromMilliseconds(20));
+        var discovery = new EmulatorDiscovery(env);
+        var runtimeFactory = new FakeRuntimeFactory(session);
+        var runner = new TaskRunner(tempDir, runtimeFactory, discovery, postActionSystem: new NoopPostActionSystem());
+        var updateSvc = new UpdateService(tempDir, "2.0.0");
+        var dispatcher = new ManualQueueDispatcher();
+
+        using var vm = new MainViewModel(
+            tempDir, configStore, interfaceDoc, discovery, runtimeFactory, runner, updateSvc, dispatcher, dialogs);
+
+        vm.Settings.MaxLogThumbnails = 40;
+        vm.TaskQueue.CompactLogs = false;
+        vm.TaskQueue.ShowDetailedLogs = true;
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+
+        // Case A: 100-frame burst while UI dispatcher is paused -> congested budget drops excess frames first, 0 lost text
+        dispatcher.IsPaused = true;
+        var burstRefs = EnqueueImageBurstForP11(vm.TaskQueue, 100, "背压文本");
+
+        Assert.Equal(100, vm.TaskQueue.PendingLogCount);
+        Assert.True(
+            vm.TaskQueue.PendingImageFrameCount <= TaskQueueViewModel.CongestedPendingImageFrames,
+            $"Pending image frames ({vm.TaskQueue.PendingImageFrameCount}) exceeded congested budget ({TaskQueueViewModel.CongestedPendingImageFrames})");
+        Assert.Equal(TaskQueueViewModel.CongestedPendingImageFrames, vm.TaskQueue.PendingImageFrameCount);
+        Assert.Equal(100L - TaskQueueViewModel.CongestedPendingImageFrames, vm.TaskQueue.DroppedPendingImageCount);
+
+        // Dropped raw MaaImageFrame buffers must be GC-collectible BEFORE UI flush even runs
+        for (int gcPass = 0; gcPass < 3; gcPass++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
+        int droppedFramesAlive = 0;
+        for (int i = 0; i < 100 - TaskQueueViewModel.CongestedPendingImageFrames; i++)
+        {
+            if (burstRefs[i].TryGetTarget(out _))
+                droppedFramesAlive++;
+        }
+        Assert.Equal(0, droppedFramesAlive, $"Expected 0 live dropped MaaImageFrame refs while paused, found {droppedFramesAlive}");
+
+        // Flush on UI thread: 100% of text records preserved (0 lost), only budgeted newest frames encoded
+        dispatcher.FlushAll();
+        Assert.Equal(0, vm.TaskQueue.PendingLogCount);
+        Assert.Equal(0, vm.TaskQueue.PendingImageFrameCount);
+        Assert.Equal(100, vm.TaskQueue.VisibleLogs.Count);
+        for (int i = 0; i < 100; i++)
+            Assert.Equal($"背压文本 #{i}", vm.TaskQueue.VisibleLogs[i].Message);
+
+        Assert.Equal(TaskQueueViewModel.CongestedPendingImageFrames, vm.TaskQueue.PreviewCacheCount);
+        Assert.Equal(TaskQueueViewModel.CongestedPendingImageFrames, vm.TaskQueue.VisibleLogs.Count(l => l.HasThumbnail));
+        for (int i = 0; i < 100 - TaskQueueViewModel.CongestedPendingImageFrames; i++)
+        {
+            Assert.True(vm.TaskQueue.VisibleLogs[i].Thumbnail is null);
+            Assert.False(vm.TaskQueue.VisibleLogs[i].HadThumbnail);
+        }
+        for (int i = 100 - TaskQueueViewModel.CongestedPendingImageFrames; i < 100; i++)
+        {
+            Assert.NotNull(vm.TaskQueue.VisibleLogs[i].Thumbnail);
+            Assert.True(vm.TaskQueue.VisibleLogs[i].HadThumbnail);
+            AssertValidJpegSoiEoi(vm.TaskQueue.VisibleLogs[i].GetCompressedPreviewJpeg()!, $"bp-survivor-{i}");
+        }
+
+        // Case B: Small cap (MaxLogThumbnails = 2) caps pending frames at 2 even below congestion threshold
+        dispatcher.IsPaused = false;
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+        vm.Settings.MaxLogThumbnails = 2;
+        dispatcher.IsPaused = true;
+        _ = EnqueueImageBurstForP11(vm.TaskQueue, 20, "小上限背压");
+
+        Assert.Equal(20, vm.TaskQueue.PendingLogCount);
+        Assert.Equal(2, vm.TaskQueue.PendingImageFrameCount);
+        dispatcher.FlushAll();
+        Assert.Equal(20, vm.TaskQueue.VisibleLogs.Count);
+        Assert.Equal(2, vm.TaskQueue.PreviewCacheCount);
+        Assert.Equal(2, vm.TaskQueue.VisibleLogs.Count(l => l.HasThumbnail));
+        for (int i = 0; i < 20; i++)
+            Assert.Equal($"小上限背压 #{i}", vm.TaskQueue.VisibleLogs[i].Message);
+
+        // Case C: MaxLogThumbnails = 0 strips 100% of pending images while keeping 100% of text
+        dispatcher.IsPaused = false;
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+        vm.Settings.MaxLogThumbnails = 0;
+        dispatcher.IsPaused = true;
+        _ = EnqueueImageBurstForP11(vm.TaskQueue, 10, "零上限背压");
+
+        Assert.Equal(10, vm.TaskQueue.PendingLogCount);
+        Assert.Equal(0, vm.TaskQueue.PendingImageFrameCount);
+        dispatcher.FlushAll();
+        Assert.Equal(10, vm.TaskQueue.VisibleLogs.Count);
+        Assert.Equal(0, vm.TaskQueue.PreviewCacheCount);
+        Assert.Equal(0, vm.TaskQueue.VisibleLogs.Count(l => l.HasThumbnail));
+
+        Console.WriteLine($"    [Metric P1-1/Backpressure] burstTextPreserved=100/100 pendingImagesCapped={TaskQueueViewModel.CongestedPendingImageFrames} droppedFramesAliveWhilePaused={droppedFramesAlive} smallCapPending=2 zeroCapPending=0");
+    }
+    finally { Cleanup(tempDir); }
+});
+
+testRunner.AddAsync("P1_4.MainViewModel_SaveFailedShowsUnsavedWarning_AndRetrySaveConfigCommandRecovers", async () =>
+{
+    var tempDir = Path.Combine(Path.GetTempPath(), $"haa-p14-configsnap-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tempDir);
+    try
+    {
+        var options = new ConfigStoreOptions
+        {
+            DebounceDelay = TimeSpan.FromMilliseconds(20),
+            InitialRetryDelay = TimeSpan.FromMilliseconds(30),
+            MaxRetryDelay = TimeSpan.FromMilliseconds(60),
+            MaxRetryAttempts = 2,
+            ErrorNotificationInterval = TimeSpan.FromSeconds(5),
+            DisposeFlushTimeout = TimeSpan.FromSeconds(3)
+        };
+
+        var dialogs = new FakeDialogService();
+        var env = new FakeEmulatorEnv();
+        var session = new FakeSession();
+        var configStore = new ConfigStore(tempDir, interfaceDoc, options);
+        var discovery = new EmulatorDiscovery(env);
+        var runtimeFactory = new FakeRuntimeFactory(session);
+        var runner = new TaskRunner(tempDir, runtimeFactory, discovery, postActionSystem: new NoopPostActionSystem());
+        var updateSvc = new UpdateService(tempDir, "2.0.0");
+
+        using (var vm = new MainViewModel(
+            tempDir, configStore, interfaceDoc, discovery, runtimeFactory, runner, updateSvc, new ImmediateDispatcher(), dialogs))
+        {
+            var profile = configStore.Current.GetActiveProfile();
+            profile.Connection.Address = "127.0.0.1:p14-init";
+            configStore.SaveImmediate();
+
+            Assert.False(vm.HasUnsavedConfigChanges);
+            Assert.Equal("", vm.ConfigSaveErrorMessage);
+
+            var changedProps = new List<string>();
+            vm.PropertyChanged += (_, e) => { if (e.PropertyName is not null) changedProps.Add(e.PropertyName); };
+
+            using (var locker = new FileStream(configStore.ConfigPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                profile.Connection.Address = "127.0.0.1:p14-retried";
+                configStore.ScheduleSave();
+
+                var flushedWhileLocked = await configStore.WaitForFlushAsync(TimeSpan.FromSeconds(5));
+                Assert.False(flushedWhileLocked, "Write must fail while haa.json is locked.");
+                Assert.True(configStore.HasUnsavedChanges);
+                Assert.True(vm.HasUnsavedConfigChanges, "MainViewModel must expose HasUnsavedConfigChanges=true on SaveFailed.");
+                Assert.False(string.IsNullOrWhiteSpace(vm.ConfigSaveErrorMessage), "ConfigSaveErrorMessage must be populated on SaveFailed.");
+                Assert.True(changedProps.Contains(nameof(MainViewModel.HasUnsavedConfigChanges)));
+                Assert.True(changedProps.Contains(nameof(MainViewModel.ConfigSaveErrorMessage)));
+
+                // Clicking Retry while still locked must NOT throw and must retain the warning state.
+                vm.RetrySaveConfigCommand.Execute(null);
+                Assert.True(vm.HasUnsavedConfigChanges);
+                Assert.False(string.IsNullOrWhiteSpace(vm.ConfigSaveErrorMessage));
+            }
+
+            // Lock released -> one-click RetrySaveConfigCommand persists latest value and clears warning.
+            vm.RetrySaveConfigCommand.Execute(null);
+            Assert.False(vm.HasUnsavedConfigChanges, "HasUnsavedConfigChanges must clear after RetrySaveConfigCommand succeeds.");
+            Assert.Equal("", vm.ConfigSaveErrorMessage);
+            Assert.False(configStore.HasUnsavedChanges);
+            Assert.Equal(configStore.LatestRevision, configStore.FlushedRevision);
+        }
+
+        using var reloaded = new ConfigStore(tempDir, interfaceDoc);
+        Assert.False(reloaded.LoadedFromBackup);
+        Assert.Equal("127.0.0.1:p14-retried", reloaded.Current.GetActiveProfile().Connection.Address);
+    }
+    finally { Cleanup(tempDir); }
+});
+
+testRunner.AddAsync("P1_3.SettingsViewModel_DefersUncoveredResourceHotfixDuringFullPending_SurfacesWithAutoCheckFalseAndAutoClears", async () =>
+{
+    var tempDir = Path.Combine(Path.GetTempPath(), $"haa-p13-wpf-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(Path.Combine(tempDir, "assets", "resource", "base"));
+    Directory.CreateDirectory(Path.Combine(tempDir, "updater"));
+    File.WriteAllText(Path.Combine(tempDir, "updater", "HAA.Updater.exe"), "capable-stub");
+    try
+    {
+        static string MakeInterfaceJson(string ver) =>
+            $$"""{"interface_version":2,"name":"HAA","version":"{{ver}}","resource":[{"name":"CN","path":["resource/base"]}],"task":[{"name":"启动游戏","entry":"Startup.Entry","default_check":true}]}""";
+
+        File.WriteAllText(Path.Combine(tempDir, "assets", "interface.json"), MakeInterfaceJson("v1.0.5"));
+        File.WriteAllText(Path.Combine(tempDir, "assets", "resource", "base", "pipeline.json"), """{"Startup.Entry":{"next":[]}}""");
+
+        // Build full software v2.2.0 (covering resource v1.0.6) and uncovered resource hotfix v1.0.7
+        var fullZipPath = Path.Combine(tempDir, "HAA-2.2.0-win-x64.zip");
+        using (var z = System.IO.Compression.ZipFile.Open(fullZipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            using (var sw = new StreamWriter(z.CreateEntry("HAA/HAA.exe").Open())) sw.Write("fake-haa-exe-220");
+            using (var sw = new StreamWriter(z.CreateEntry("HAA/filelist.txt").Open())) sw.Write("HAA.exe\nassets/interface.json\n");
+            using (var sw = new StreamWriter(z.CreateEntry("HAA/assets/interface.json").Open())) sw.Write(MakeInterfaceJson("v1.0.6"));
+        }
+        var fullBytes = File.ReadAllBytes(fullZipPath);
+        var fullSha = UpdateService.ComputeSha256Hex(fullZipPath);
+
+        var resZipPath = Path.Combine(tempDir, "HAA-resource-v1.0.7.zip");
+        using (var z = System.IO.Compression.ZipFile.Open(resZipPath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            using (var sw = new StreamWriter(z.CreateEntry("assets/interface.json").Open())) sw.Write(MakeInterfaceJson("v1.0.7"));
+            using (var sw = new StreamWriter(z.CreateEntry("assets/resource/base/pipeline.json").Open())) sw.Write("""{"Startup.Entry":{"next":["Hotfix"]}}""");
+        }
+        var resBytes = File.ReadAllBytes(resZipPath);
+        var resSha = UpdateService.ComputeSha256Hex(resZipPath);
+
+        const string feedUrl = UpdatePreferences.DefaultGitHubFeedUrl;
+        const string sumsHotfixUrl = "https://github.com/SokkouSato/HAA/releases/download/v2.2.1/SHA256SUMS.txt";
+        const string sumsFullUrl = "https://github.com/SokkouSato/HAA/releases/download/v2.2.0/SHA256SUMS.txt";
+        const string fullUrl = "https://github.com/SokkouSato/HAA/releases/download/v2.2.0/HAA-2.2.0-win-x64.zip";
+        const string resHotfixUrl = "https://github.com/SokkouSato/HAA/releases/download/v2.2.1/HAA-resource-v1.0.7.zip";
+        const string resBundledUrl = "https://github.com/SokkouSato/HAA/releases/download/v2.2.0/HAA-resource-v1.0.6.zip";
+
+        var sumsHotfixText = $"{resSha}  HAA-resource-v1.0.7.zip\n";
+        var sumsFullText = $"{fullSha}  HAA-2.2.0-win-x64.zip\n{new string('a', 64)}  HAA-resource-v1.0.6.zip\n";
+        var releasesJson = $$"""
+        [
+          {
+            "tag_name": "v2.2.1",
+            "draft": false,
+            "prerelease": false,
+            "body": "紧急资源热修 v1.0.7",
+            "assets": [
+              { "name": "HAA-resource-v1.0.7.zip", "browser_download_url": "{{resHotfixUrl}}", "size": {{resBytes.Length}} },
+              { "name": "SHA256SUMS.txt", "browser_download_url": "{{sumsHotfixUrl}}", "size": {{sumsHotfixText.Length}} }
+            ]
+          },
+          {
+            "tag_name": "v2.2.0",
+            "draft": false,
+            "prerelease": false,
+            "body": "软件更新 2.2.0（含资源 v1.0.6）",
+            "assets": [
+              { "name": "HAA-2.2.0-win-x64.zip", "browser_download_url": "{{fullUrl}}", "size": {{fullBytes.Length}} },
+              { "name": "HAA-resource-v1.0.6.zip", "browser_download_url": "{{resBundledUrl}}", "size": 1024 },
+              { "name": "SHA256SUMS.txt", "browser_download_url": "{{sumsFullUrl}}", "size": {{sumsFullText.Length}} }
+            ]
+          }
+        ]
+        """;
+
+        var hits = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var routes = new Dictionary<string, (HttpStatusCode Status, byte[] Body, string MediaType)>(StringComparer.OrdinalIgnoreCase)
+        {
+            [feedUrl] = (HttpStatusCode.OK, Encoding.UTF8.GetBytes(releasesJson), "application/json"),
+            [sumsHotfixUrl] = (HttpStatusCode.OK, Encoding.UTF8.GetBytes(sumsHotfixText), "text/plain"),
+            [sumsFullUrl] = (HttpStatusCode.OK, Encoding.UTF8.GetBytes(sumsFullText), "text/plain"),
+            [fullUrl] = (HttpStatusCode.OK, fullBytes, "application/zip"),
+            [resHotfixUrl] = (HttpStatusCode.OK, resBytes, "application/zip"),
+        };
+
+        using var http = new HttpClient(new InlineRouteHttpHandler(url =>
+        {
+            hits.AddOrUpdate(url, 1, (_, prev) => prev + 1);
+            return routes.TryGetValue(url, out var r) ? r : (HttpStatusCode.NotFound, [], "text/plain");
+        }));
+
+        var doc105 = new InterfaceLoader().Load(Path.Combine(tempDir, "assets"), "zh_cn", bypassCache: true);
+        var dialogs = new FakeDialogService();
+        var env = new FakeEmulatorEnv();
+        var session = new FakeSession();
+        var configStore = new ConfigStore(tempDir, doc105, TimeSpan.FromMilliseconds(20));
+        configStore.Current.Update.AutoCheck = false;
+        configStore.Current.Update.AutoDownload = true;
+        configStore.SaveImmediate();
+
+        var discovery = new EmulatorDiscovery(env);
+        var runtimeFactory = new FakeRuntimeFactory(session);
+        var runner = new TaskRunner(tempDir, runtimeFactory, discovery, postActionSystem: new NoopPostActionSystem());
+        var updateSvc = new UpdateService(
+            tempDir,
+            "2.0.0",
+            http,
+            updaterCapabilityProbe: _ => new UpdaterCapabilities(true, "0.3.0", ["full", "ota", "resource"], true));
+
+        // 1. Software full (2.2.0, covers v1.0.6) + newer uncovered resource hotfix (v1.0.7):
+        //    Auto-download MUST download software ONLY (resourceDownloads == 0), persist hint, and surface deferred notice!
+        using (var vm = new MainViewModel(
+            tempDir, configStore, doc105, discovery, runtimeFactory, runner, updateSvc,
+            new ImmediateDispatcher(), dialogs))
+        {
+            vm.Settings.UpdateFeedUrl = feedUrl;
+            vm.Settings.ResourceUpdateFeedUrl = "";
+            vm.Settings.AutoDownloadUpdates = true;
+
+            await vm.Settings.CheckUpdateAsync(silentIfLatest: false);
+
+            Assert.Equal(1, hits.GetValueOrDefault(fullUrl));
+            Assert.Equal(0, hits.GetValueOrDefault(resHotfixUrl));
+            Assert.False(vm.Settings.LastResourceCoveredBySoftwareFullPackage);
+            Assert.NotNull(updateSvc.Pending);
+            Assert.Equal("full", updateSvc.Pending!.PackageType);
+            Assert.Equal("2.2.0", updateSvc.Pending.TargetVersion);
+            Assert.True(vm.Settings.HasDeferredResourceHotfix);
+            Assert.Equal("v1.0.7", vm.Settings.DeferredResourceHotfix!.ResourceVersion);
+            Assert.Contains("v1.0.7", vm.Settings.DeferredResourceHotfixNotice);
+            Assert.Contains("v1.0.7", vm.Settings.UpdateStatus);
+            Assert.Contains("v1.0.7", vm.UpdateBannerText);
+
+            var hintStore = new ResourceHotfixHintStore(tempDir);
+            Assert.True(File.Exists(hintStore.HintFilePath));
+            Assert.Equal("v1.0.7", hintStore.Load()!.ResourceVersion);
+
+            // Even manual DownloadResourceUpdateAsync while full is pending must skip downloading resource ZIP
+            await vm.Settings.DownloadResourceUpdateAsync();
+            Assert.Equal(0, hits.GetValueOrDefault(resHotfixUrl));
+            Assert.True(vm.Settings.HasDeferredResourceHotfix);
+        }
+
+        // 2. Simulate reboot after software update succeeded (Pending == null, AutoCheckUpdates == false, installed resource == v1.0.6 < v1.0.7)
+        updateSvc.PendingStore.Clear();
+        File.WriteAllText(Path.Combine(tempDir, "assets", "interface.json"), MakeInterfaceJson("v1.0.6"));
+        var doc106 = new InterfaceLoader().Load(Path.Combine(tempDir, "assets"), "zh_cn", bypassCache: true);
+        using (var cfgReboot = new ConfigStore(tempDir, doc106, TimeSpan.FromMilliseconds(20)))
+        {
+            cfgReboot.Current.Update.AutoCheck = false;
+            var updateSvcReboot = new UpdateService(tempDir, "2.2.0");
+            using var vmReboot = new MainViewModel(
+                tempDir, cfgReboot, doc106, discovery, runtimeFactory, runner, updateSvcReboot,
+                new ImmediateDispatcher(), new FakeDialogService());
+
+            Assert.False(vmReboot.Settings.AutoCheckUpdates);
+            Assert.True(updateSvcReboot.Pending is null);
+            Assert.True(vmReboot.Settings.HasDeferredResourceHotfix, "Deferred resource hotfix must surface on startup even when AutoCheckUpdates == false");
+            Assert.Contains("v1.0.7", vmReboot.Settings.DeferredResourceHotfixNotice);
+            Assert.Contains("v1.0.7", vmReboot.Settings.UpdateStatus);
+            Assert.Contains("v1.0.7", vmReboot.UpdateBannerText);
+        }
+
+        // 3. Simulate resource update to v1.0.7 completed -> hint auto-clears on startup!
+        File.WriteAllText(Path.Combine(tempDir, "assets", "interface.json"), MakeInterfaceJson("v1.0.7"));
+        var doc107 = new InterfaceLoader().Load(Path.Combine(tempDir, "assets"), "zh_cn", bypassCache: true);
+        using (var cfgDone = new ConfigStore(tempDir, doc107, TimeSpan.FromMilliseconds(20)))
+        {
+            cfgDone.Current.Update.AutoCheck = false;
+            var updateSvcDone = new UpdateService(tempDir, "2.2.0");
+            using var vmDone = new MainViewModel(
+                tempDir, cfgDone, doc107, discovery, runtimeFactory, runner, updateSvcDone,
+                new ImmediateDispatcher(), new FakeDialogService());
+
+            Assert.False(vmDone.Settings.HasDeferredResourceHotfix);
+            Assert.Equal("", vmDone.Settings.DeferredResourceHotfixNotice);
+            Assert.False(File.Exists(new ResourceHotfixHintStore(tempDir).HintFilePath), "Hint file must auto-clear once installed resource catches up");
+        }
+
+        Console.WriteLine($"    [Metric P1-3/DeferredHotfix] softwareDownloads={hits.GetValueOrDefault(fullUrl)} resourceDownloads={hits.GetValueOrDefault(resHotfixUrl)} surfacedWithAutoCheckFalse=true autoClearedAtTarget=true");
+    }
+    finally { Cleanup(tempDir); }
+});
+
+testRunner.Add("CodexR2.AppExecutePendingUpdateOrLoadInterface_InProgressTrue_AutoRollsBackBeforeLoad", () =>
+{
+    var tempRoot = Path.Combine(Path.GetTempPath(), $"haa-r2-app-inprog-{Guid.NewGuid():N}");
+    var backupDir = Path.Combine(tempRoot, "update", "resource-rollback-20261220-interrupted");
+    Directory.CreateDirectory(Path.Combine(tempRoot, "assets", "new_dir"));
+    Directory.CreateDirectory(Path.Combine(tempRoot, "assets", "resource", "base"));
+    Directory.CreateDirectory(Path.Combine(backupDir, "assets", "resource", "base"));
+    Directory.CreateDirectory(Path.Combine(tempRoot, "updater"));
+    File.WriteAllText(Path.Combine(tempRoot, "updater", "HAA.Updater.exe"), "stub");
+    try
+    {
+        var goodInterfaceJson = """{"interface_version":2,"name":"HAA","version":"v1.0.5","resource":[{"name":"CN","path":["resource/base"]}],"task":[{"name":"启动游戏","entry":"Startup.Entry"}]}""";
+        var partialNewInterfaceJson = """{"interface_version":2,"name":"HAA","version":"v1.0.6","resource":[{"name":"CN","path":["resource/base"]}],"task":[{"name":"启动游戏","entry":"Startup.Entry"}]}""";
+        var origFilelist = "HAA.exe\nassets/interface.json\nassets/01_asset.txt\nassets/retired.txt\n";
+
+        // Preserved clean backup from before crash
+        File.WriteAllText(Path.Combine(backupDir, "assets", "interface.json"), goodInterfaceJson);
+        File.WriteAllText(Path.Combine(backupDir, "assets", "resource", "base", "pipeline.json"), """{"Startup.Entry":{}}""");
+        File.WriteAllText(Path.Combine(backupDir, "assets", "01_asset.txt"), "good-v1.0.5");
+        File.WriteAllText(Path.Combine(backupDir, "assets", "retired.txt"), "retired-v1.0.5");
+        File.WriteAllText(Path.Combine(backupDir, "filelist.txt"), origFilelist);
+
+        // Live disk simulates sudden crash mid-apply: interface.json itself is still valid JSON,
+        // so ONLY inProgress==true triggers immediate rollback BEFORE InterfaceLoader.Load() and BEFORE pending recovery!
+        File.WriteAllText(Path.Combine(tempRoot, "assets", "interface.json"), partialNewInterfaceJson);
+        File.WriteAllText(Path.Combine(tempRoot, "assets", "resource", "base", "pipeline.json"), """{"Startup.Entry":{}}""");
+        File.WriteAllText(Path.Combine(tempRoot, "assets", "01_asset.txt"), "half-written-v1.0.6");
+        File.WriteAllText(Path.Combine(tempRoot, "assets", "new_dir", "created_partial.txt"), "partial-new");
+        File.WriteAllText(Path.Combine(tempRoot, "assets", "new_dir", ".partial.1234.haa-tmp"), "stray");
+        File.WriteAllText(Path.Combine(tempRoot, "filelist.txt"), "HAA.exe\nassets/partial.txt\n");
+
+        var updateSvc = new UpdateService(tempRoot, "2.0.0");
+        var pendingPkg = Path.Combine(tempRoot, "HAA-resource-v1.0.6.zip");
+        File.WriteAllText(pendingPkg, "stub");
+        updateSvc.PendingStore.Register("v1.0.6", pendingPkg, "resource");
+        updateSvc.RollbackStore.WriteUnconfirmed(new UnconfirmedResourceUpdateRecord
+        {
+            InProgress = true,
+            BackupDir = backupDir,
+            TargetVersion = "v1.0.6",
+            PreviousVersion = "v1.0.5",
+            CreatedPaths = ["assets/new_dir/created_partial.txt"],
+            CreatedDirs = ["assets/new_dir"],
+            ReplacedPaths = ["assets/interface.json", "assets/01_asset.txt"],
+            DeletedPaths = ["assets/retired.txt"],
+            HadFilelist = true,
+            AppliedAtUtc = DateTimeOffset.UtcNow,
+        });
+
+        var handedOff = Haa.Wpf.App.ExecutePendingUpdateOrLoadInterface(
+            tempRoot,
+            smokeUiMode: false,
+            updateSvc,
+            out var loadedDoc,
+            dryRunNoStart: true);
+
+        Assert.False(handedOff, "Interrupted resource rollback must clear stuck resource pending and boot into restored resources");
+        Assert.NotNull(loadedDoc);
+        Assert.Equal("v1.0.5", loadedDoc!.Version);
+        Assert.Equal("good-v1.0.5", File.ReadAllText(Path.Combine(tempRoot, "assets", "01_asset.txt")));
+        Assert.Equal("retired-v1.0.5", File.ReadAllText(Path.Combine(tempRoot, "assets", "retired.txt")));
+        Assert.Equal(origFilelist, File.ReadAllText(Path.Combine(tempRoot, "filelist.txt")));
+        Assert.False(File.Exists(Path.Combine(tempRoot, "assets", "new_dir", "created_partial.txt")));
+        Assert.False(Directory.Exists(Path.Combine(tempRoot, "assets", "new_dir")));
+        Assert.False(updateSvc.RollbackStore.HasUnconfirmedUpdate);
+        Assert.False(Directory.Exists(backupDir));
+        Assert.True(updateSvc.Pending is null);
+
+        var notice = updateSvc.PendingStore.ConsumeResult();
+        Assert.Contains("中断", notice);
+        Assert.Contains("回滚", notice);
+
+        Console.WriteLine("    [Metric CodexR2/AppInterruptedRollback] rolledBackBeforeLoad=true restoredVersion=v1.0.5 clearedStuckPending=true");
+    }
+    finally { Cleanup(tempRoot); }
+});
+
+testRunner.AddAsync("P1_2.MainViewModel_ColdStartWarmIpcLateWakeDedupAndDisabledSlotGuards", async () =>
+{
+    var tempDir = Path.Combine(Path.GetTempPath(), $"haa-p12-wpf-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(tempDir);
+    try
+    {
+        var adbFile = Path.Combine(tempDir, "adb.exe");
+        File.WriteAllText(adbFile, "stub");
+
+        // 1. Cold start --autorun --schedule-slot 1 (enabled slot -> runs 1 time, deduped against regular/late eval & warm IPC)
+        int coldEnabledRuns = 0;
+        {
+            var coldDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clock = new DateTime(2026, 12, 20, 4, 5, 10, DateTimeKind.Local);
+            var dialogs = new FakeDialogService();
+            var env = new FakeEmulatorEnv();
+            var session = new FakeSession
+            {
+                RunTaskHandler = (_, _) =>
+                {
+                    Interlocked.Increment(ref coldEnabledRuns);
+                    coldDone.TrySetResult();
+                    return Task.FromResult(new MaaTaskRunResult(true, MaaStatus.Succeeded));
+                }
+            };
+
+            var configStore = new ConfigStore(tempDir, interfaceDoc, TimeSpan.FromMilliseconds(20));
+            configStore.Current.Update.AutoCheck = false;
+            configStore.Current.Ui.AutoStartTasksOnLaunch = false;
+
+            var schedProfile = HaaProfile.CreateDefault("p_cold_sched", "冷启动定时方案");
+            LegacyConfigMigrator.EnsureProfileTasksMatchInterface(schedProfile, interfaceDoc);
+            schedProfile.Connection.AdbPath = adbFile;
+            schedProfile.Connection.Address = "emulator-5554";
+            foreach (var t in schedProfile.Tasks)
+                t.Enabled = t.Entry == "Startup.Entry";
+            configStore.Current.Profiles.Add(schedProfile);
+
+            configStore.Current.Schedule.EnsureSlotCount();
+            configStore.Current.Schedule.UseCustomProfilePerSlot = true;
+            configStore.Current.Schedule.Slots[0].Enabled = true;
+            configStore.Current.Schedule.Slots[0].Hour = 4;
+            configStore.Current.Schedule.Slots[0].Minute = 5;
+            configStore.Current.Schedule.Slots[0].ProfileId = "p_cold_sched";
+
+            var discovery = new EmulatorDiscovery(env);
+            var runtimeFactory = new FakeRuntimeFactory(session);
+            var runner = new TaskRunner(
+                repoRoot,
+                runtimeFactory,
+                discovery,
+                agentLauncher: new FakeAgentLauncher(),
+                postActionSystem: new NoopPostActionSystem());
+            var updateSvc = new UpdateService(tempDir, "2.0.0");
+
+            using var vmCold = new MainViewModel(
+                tempDir,
+                configStore,
+                interfaceDoc,
+                discovery,
+                runtimeFactory,
+                runner,
+                updateSvc,
+                new ImmediateDispatcher(),
+                dialogs,
+                launchOptions: AppLaunchOptions.Parse(["--autorun", "--schedule-slot", "1"]),
+                schedulerClock: () => clock);
+
+            await vmCold.RunPostStartupTasksAsync();
+            var hit = await Task.WhenAny(coldDone.Task, Task.Delay(5000));
+            Assert.True(ReferenceEquals(hit, coldDone.Task), "Cold-start enabled --autorun slot did not execute.");
+            Assert.Equal("p_cold_sched", vmCold.Settings.ActiveProfile.Id);
+
+            // Regular eval, late-wake eval, and warm IPC for same (2026-12-20, slot 0, 04:05) -> 0 duplicates!
+            clock = new DateTime(2026, 12, 20, 4, 5, 25, DateTimeKind.Local);
+            Assert.Equal(0, vmCold.Scheduler.EvaluateOnce().Count);
+            clock = new DateTime(2026, 12, 20, 4, 6, 5, DateTimeKind.Local);
+            Assert.Equal(0, vmCold.Scheduler.EvaluateOnce().Count);
+            Assert.False(vmCold.HandleForwardedScheduleTrigger(
+                new ScheduleTriggerPayload(true, 0, new DateTime(2026, 12, 20, 4, 6, 10, DateTimeKind.Local))));
+
+            await Task.Delay(120);
+            Assert.Equal(1, Volatile.Read(ref coldEnabledRuns));
+        }
+
+        // 2. Cold start --autorun --schedule-slot 1 when slot 0 is DISABLED -> 0 runs!
+        int coldDisabledRuns = 0;
+        {
+            var clock = new DateTime(2026, 12, 20, 4, 5, 10, DateTimeKind.Local);
+            var dialogs = new FakeDialogService();
+            var env = new FakeEmulatorEnv();
+            var session = new FakeSession
+            {
+                RunTaskHandler = (_, _) =>
+                {
+                    Interlocked.Increment(ref coldDisabledRuns);
+                    return Task.FromResult(new MaaTaskRunResult(true, MaaStatus.Succeeded));
+                }
+            };
+
+            var subDir = Path.Combine(tempDir, "cold-disabled");
+            Directory.CreateDirectory(subDir);
+            var configStore = new ConfigStore(subDir, interfaceDoc, TimeSpan.FromMilliseconds(20));
+            configStore.Current.Update.AutoCheck = false;
+            configStore.Current.Ui.AutoStartTasksOnLaunch = false;
+            configStore.Current.Schedule.EnsureSlotCount();
+            configStore.Current.Schedule.Slots[0].Enabled = false;
+            configStore.Current.Schedule.Slots[0].Hour = 4;
+            configStore.Current.Schedule.Slots[0].Minute = 5;
+
+            var discovery = new EmulatorDiscovery(env);
+            var runtimeFactory = new FakeRuntimeFactory(session);
+            var runner = new TaskRunner(
+                repoRoot,
+                runtimeFactory,
+                discovery,
+                agentLauncher: new FakeAgentLauncher(),
+                postActionSystem: new NoopPostActionSystem());
+            var updateSvc = new UpdateService(subDir, "2.0.0");
+
+            using var vmDisabled = new MainViewModel(
+                subDir,
+                configStore,
+                interfaceDoc,
+                discovery,
+                runtimeFactory,
+                runner,
+                updateSvc,
+                new ImmediateDispatcher(),
+                dialogs,
+                launchOptions: AppLaunchOptions.Parse(["--autorun", "--schedule-slot", "1"]),
+                schedulerClock: () => clock);
+            vmDisabled.Connection.AdbPath = adbFile;
+            vmDisabled.Connection.Address = "emulator-5554";
+            foreach (var t in vmDisabled.TaskQueue.Tasks)
+                t.IsEnabled = t.Model.Entry == "Startup.Entry";
+
+            await vmDisabled.RunPostStartupTasksAsync();
+            await Task.Delay(120);
+            Assert.Equal(0, Volatile.Read(ref coldDisabledRuns));
+        }
+
+        // 3. Warm IPC forward via SingleInstanceGuard named pipe -> HandleForwardedScheduleTrigger + late wake + dedup + disabled slot
+        int warmRuns = 0;
+        {
+            var firstWarmRun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var secondLateWakeRun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clock = new DateTime(2026, 12, 20, 4, 4, 55, DateTimeKind.Local);
+            var dialogs = new FakeDialogService();
+            var env = new FakeEmulatorEnv();
+            var session = new FakeSession
+            {
+                RunTaskHandler = (_, _) =>
+                {
+                    var n = Interlocked.Increment(ref warmRuns);
+                    if (n == 1) firstWarmRun.TrySetResult();
+                    else if (n == 2) secondLateWakeRun.TrySetResult();
+                    return Task.FromResult(new MaaTaskRunResult(true, MaaStatus.Succeeded));
+                }
+            };
+
+            var subDir = Path.Combine(tempDir, "warm-ipc");
+            Directory.CreateDirectory(subDir);
+            var configStore = new ConfigStore(subDir, interfaceDoc, TimeSpan.FromMilliseconds(20));
+            configStore.Current.Update.AutoCheck = false;
+            configStore.Current.Ui.AutoStartTasksOnLaunch = false;
+
+            var warmProfile = HaaProfile.CreateDefault("p_warm_ipc", "热实例IPC定时方案");
+            LegacyConfigMigrator.EnsureProfileTasksMatchInterface(warmProfile, interfaceDoc);
+            warmProfile.Connection.AdbPath = adbFile;
+            warmProfile.Connection.Address = "emulator-5554";
+            foreach (var t in warmProfile.Tasks)
+                t.Enabled = t.Entry == "Startup.Entry";
+            configStore.Current.Profiles.Add(warmProfile);
+
+            configStore.Current.Schedule.EnsureSlotCount();
+            configStore.Current.Schedule.UseCustomProfilePerSlot = true;
+            // Slot 0: enabled 04:05 (warm IPC target)
+            configStore.Current.Schedule.Slots[0].Enabled = true;
+            configStore.Current.Schedule.Slots[0].Hour = 4;
+            configStore.Current.Schedule.Slots[0].Minute = 5;
+            configStore.Current.Schedule.Slots[0].ProfileId = "p_warm_ipc";
+            // Slot 1: disabled 04:05 (must NOT fire)
+            configStore.Current.Schedule.Slots[1].Enabled = false;
+            configStore.Current.Schedule.Slots[1].Hour = 4;
+            configStore.Current.Schedule.Slots[1].Minute = 5;
+            // Slot 2: enabled 05:05 (late-wake catch-up target: 05:04:55 -> 05:06:05)
+            configStore.Current.Schedule.Slots[2].Enabled = true;
+            configStore.Current.Schedule.Slots[2].Hour = 5;
+            configStore.Current.Schedule.Slots[2].Minute = 5;
+            configStore.Current.Schedule.Slots[2].ProfileId = "p_warm_ipc";
+            // Slot 3: enabled 06:00 (beyond-window target: 05:59:55 -> 06:16:00 -> 0 fires)
+            configStore.Current.Schedule.Slots[3].Enabled = true;
+            configStore.Current.Schedule.Slots[3].Hour = 6;
+            configStore.Current.Schedule.Slots[3].Minute = 0;
+
+            var discovery = new EmulatorDiscovery(env);
+            var runtimeFactory = new FakeRuntimeFactory(session);
+            var runner = new TaskRunner(
+                repoRoot,
+                runtimeFactory,
+                discovery,
+                agentLauncher: new FakeAgentLauncher(),
+                postActionSystem: new NoopPostActionSystem());
+            var updateSvc = new UpdateService(subDir, "2.0.0");
+
+            using var vmWarm = new MainViewModel(
+                subDir,
+                configStore,
+                interfaceDoc,
+                discovery,
+                runtimeFactory,
+                runner,
+                updateSvc,
+                new ImmediateDispatcher(),
+                dialogs,
+                launchOptions: AppLaunchOptions.Default,
+                schedulerClock: () => clock);
+
+            // Seed baseline eval at 04:04:55
+            Assert.Equal(0, vmWarm.Scheduler.EvaluateOnce().Count);
+
+            var uniqueMutex = $@"Global\HAA_TEST_P12_WPF_{Guid.NewGuid():N}";
+            var ipcHandled = new ManualResetEventSlim(false);
+            using var primaryGuard = SingleInstanceGuard.TryAcquire(uniqueMutex);
+            Assert.True(primaryGuard.IsPrimaryInstance);
+            primaryGuard.StartActivationListener(
+                onActivationRequested: () => vmWarm.RequestBringToFront(),
+                onScheduleTriggerReceived: payload =>
+                {
+                    vmWarm.HandleForwardedScheduleTrigger(payload);
+                    ipcHandled.Set();
+                });
+
+            // Secondary --autorun --schedule-slot 1 forwards payload to running primary
+            using var secondaryGuard = SingleInstanceGuard.TryAcquire(uniqueMutex);
+            Assert.False(secondaryGuard.IsPrimaryInstance);
+            Assert.True(secondaryGuard.TrySignalPrimaryInstance(
+                new ScheduleTriggerPayload(true, 0, new DateTime(2026, 12, 20, 4, 5, 8, DateTimeKind.Local))));
+            Assert.True(ipcHandled.Wait(TimeSpan.FromSeconds(3)), "Primary did not handle forwarded IPC payload.");
+
+            var hit1 = await Task.WhenAny(firstWarmRun.Task, Task.Delay(5000));
+            Assert.True(ReferenceEquals(hit1, firstWarmRun.Task), "Warm IPC forwarded trigger did not run task queue.");
+            Assert.Equal("p_warm_ipc", vmWarm.Settings.ActiveProfile.Id);
+            await Task.Delay(120);
+            Assert.Equal(1, Volatile.Read(ref warmRuns));
+
+            // Duplicate warm IPC for same (2026-12-20, slot 0, 04:05) -> 0
+            Assert.False(vmWarm.HandleForwardedScheduleTrigger(
+                new ScheduleTriggerPayload(true, 0, new DateTime(2026, 12, 20, 4, 5, 30, DateTimeKind.Local))));
+
+            // Cross-minute late wake jump 04:04:55 -> 04:06:05 for already-IPC-claimed slot 0 -> 0 duplicates!
+            clock = new DateTime(2026, 12, 20, 4, 6, 5, DateTimeKind.Local);
+            Assert.Equal(0, vmWarm.Scheduler.EvaluateOnce().Count);
+
+            // Disabled slot 1 via warm IPC -> 0
+            Assert.False(vmWarm.HandleForwardedScheduleTrigger(
+                new ScheduleTriggerPayload(true, 1, new DateTime(2026, 12, 20, 4, 5, 10, DateTimeKind.Local))));
+
+            // Unclaimed enabled slot 2: late-wake jump 05:04:55 -> 05:06:05 -> runs ONCE!
+            clock = new DateTime(2026, 12, 20, 5, 4, 55, DateTimeKind.Local);
+            Assert.Equal(0, vmWarm.Scheduler.EvaluateOnce().Count);
+            clock = new DateTime(2026, 12, 20, 5, 6, 5, DateTimeKind.Local);
+            var lateTriggered = vmWarm.Scheduler.EvaluateOnce();
+            Assert.Equal(1, lateTriggered.Count);
+            Assert.Equal(2, lateTriggered[0].Index);
+
+            var hit2 = await Task.WhenAny(secondLateWakeRun.Task, Task.Delay(5000));
+            Assert.True(ReferenceEquals(hit2, secondLateWakeRun.Task), "Late-wake catch-up on slot 2 did not run task queue.");
+            await Task.Delay(120);
+            Assert.Equal(2, Volatile.Read(ref warmRuns));
+
+            // Beyond grace window for slot 3 (05:59:55 -> 06:16:00) -> 0!
+            clock = new DateTime(2026, 12, 20, 5, 59, 55, DateTimeKind.Local);
+            Assert.Equal(0, vmWarm.Scheduler.EvaluateOnce().Count);
+            clock = new DateTime(2026, 12, 20, 6, 16, 0, DateTimeKind.Local);
+            Assert.Equal(0, vmWarm.Scheduler.EvaluateOnce().Count);
+            await Task.Delay(120);
+            Assert.Equal(2, Volatile.Read(ref warmRuns));
+        }
+
+        Console.WriteLine($"    [Metric P1-2/WPF-LateWakeIPC] coldEnabledRuns={coldEnabledRuns} coldDisabledRuns={coldDisabledRuns} warmIpcAndLateWakeRuns={warmRuns}");
+    }
+    finally { Cleanup(tempDir); }
+});
+
 return await testRunner.RunAsync();
 
 sealed class InlineScheduledTaskRunner(Func<string, IReadOnlyList<string>, ScheduledTaskCommandResult> handler)
@@ -2345,5 +3224,43 @@ sealed class InlineRouteHttpHandler(Func<string, (HttpStatusCode Status, byte[] 
         resp.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mediaType);
         resp.Content.Headers.ContentLength = body.Length;
         return Task.FromResult(resp);
+    }
+}
+
+sealed class ManualQueueDispatcher : IUiDispatcher
+{
+    private readonly Queue<Action> _queue = new();
+
+    public bool IsPaused { get; set; }
+
+    public bool CheckAccess() => true;
+
+    public void Invoke(Action action) => action();
+
+    public void BeginInvoke(Action action, System.Windows.Threading.DispatcherPriority priority = System.Windows.Threading.DispatcherPriority.Normal)
+    {
+        if (!IsPaused)
+        {
+            action();
+            return;
+        }
+        lock (_queue)
+            _queue.Enqueue(action);
+    }
+
+    public int FlushAll()
+    {
+        int executed = 0;
+        while (true)
+        {
+            Action? next;
+            lock (_queue)
+                next = _queue.Count > 0 ? _queue.Dequeue() : null;
+            if (next is null)
+                break;
+            next();
+            executed++;
+        }
+        return executed;
     }
 }

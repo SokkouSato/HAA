@@ -31,6 +31,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly Action<string>? _applyAccentColor;
     private readonly AppLaunchOptions _launchOptions;
     private readonly bool _hadPostUpdateResult;
+    private readonly Func<DateTime> _schedulerClock;
     private readonly ScheduledTaskService _scheduler;
     private int _startupAutoRunTriggered;
     private CopilotViewModel? _copilot;
@@ -39,12 +40,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public event Action? TrayPreferencesChanged;
 
     public AppLaunchOptions LaunchOptions => _launchOptions;
+    internal ScheduledTaskService Scheduler => _scheduler;
     public void RequestBringToFront() => BringToFrontRequested?.Invoke();
 
     private int _selectedTabIndex;
     private bool _isTopMost;
     private string _updateBannerText = "";
     private string _integrityWarning = "";
+    private bool _hasUnsavedConfigChanges;
+    private string _configSaveErrorMessage = "";
     private string _loadedBackgroundPath = "";
     private BitmapSource? _backgroundImage;
 
@@ -72,7 +76,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Action<string>? applyAccentColor = null,
         AppLaunchOptions? launchOptions = null,
         IScheduledTaskCommandRunner? scheduledTaskCommandRunner = null,
-        Func<string>? exePathProvider = null)
+        Func<string>? exePathProvider = null,
+        Func<DateTime>? schedulerClock = null,
+        TimeSpan? schedulerLateWakeGraceWindow = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
         _configStore = configStore;
@@ -84,7 +90,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _applyTheme = applyTheme;
         _applyAccentColor = applyAccentColor;
         _launchOptions = launchOptions ?? AppLaunchOptions.Default;
-        _scheduler = new ScheduledTaskService(() => _configStore.Current.Schedule);
+        _schedulerClock = schedulerClock ?? (() => DateTime.Now);
+        _scheduler = new ScheduledTaskService(
+            () => _configStore.Current.Schedule,
+            clock: _schedulerClock,
+            lateWakeGraceWindow: schedulerLateWakeGraceWindow);
         _scheduler.SlotTriggered += OnScheduledSlotTriggered;
         _scheduler.LoopError += OnSchedulerLoopError;
 
@@ -114,6 +124,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             exePathProvider: exePathProvider);
 
         _runner.PhaseChanged += OnRunnerPhaseChanged;
+        _configStore.SaveFailed += OnConfigSaveFailed;
+        _configStore.Saved += OnConfigSaved;
 
         ToggleTopMostCommand = new RelayCommand(() => IsTopMost = !IsTopMost);
         OpenUpdateSectionCommand = new RelayCommand(() =>
@@ -122,6 +134,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Settings.SelectedCategory = Settings.Categories.FirstOrDefault(c => c.Key == "Update");
         });
         DismissIntegrityWarningCommand = new RelayCommand(() => IntegrityWarning = "");
+        RetrySaveConfigCommand = new RelayCommand(RetrySaveConfig);
+
+        if (_configStore.HasUnsavedChanges && _configStore.LastSaveError is not null)
+        {
+            _hasUnsavedConfigChanges = true;
+            _configSaveErrorMessage = BuildConfigSaveErrorMessage(_configStore.LastSaveError.Message);
+        }
 
         ReloadBackgroundImage();
 
@@ -140,6 +159,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand ToggleTopMostCommand { get; }
     public RelayCommand OpenUpdateSectionCommand { get; }
     public RelayCommand DismissIntegrityWarningCommand { get; }
+    public RelayCommand RetrySaveConfigCommand { get; }
 
     public string TitleText
     {
@@ -244,6 +264,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     public bool HasIntegrityWarning => !string.IsNullOrWhiteSpace(_integrityWarning);
+
+    public bool HasUnsavedConfigChanges
+    {
+        get => _hasUnsavedConfigChanges;
+        private set => SetProperty(ref _hasUnsavedConfigChanges, value);
+    }
+
+    public string ConfigSaveErrorMessage
+    {
+        get => _configSaveErrorMessage;
+        private set => SetProperty(ref _configSaveErrorMessage, value);
+    }
+
     public bool ShowTrayIcon => _configStore.Current.Ui.ShowTrayIcon;
     public bool MinimizeToTray => _configStore.Current.Ui.MinimizeToTray;
 
@@ -354,35 +387,59 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _ = Settings.CheckUpdateAsync(silentIfLatest: true);
         }
 
-        var shouldAutoRun = _launchOptions.AutoRun ||
-            (_configStore.Current.Ui.AutoStartTasksOnLaunch &&
-             !(_hadPostUpdateResult && _configStore.Current.Ui.SkipAutoRunAfterUpdateRestart));
+        bool autoRunClaimed = false;
+        int? claimedSlotIndex = _launchOptions.ScheduleSlotIndex;
 
         if (_launchOptions.AutoRun)
         {
-            // Prevent in-process scheduler from double-firing the exact minute that --autorun already handles.
-            _scheduler.MarkSlotFiredForCurrentMinute(_configStore.Current.Schedule, _launchOptions.ScheduleSlotIndex);
-
-            if (_launchOptions.ScheduleSlotIndex is int slotIdx)
+            var coldPayload = new ScheduleTriggerPayload(
+                AutoRun: true,
+                ScheduleSlotIndex: _launchOptions.ScheduleSlotIndex,
+                TriggeredAtLocal: _schedulerClock());
+            var decision = _scheduler.TryClaimExternalTrigger(coldPayload, _configStore.Current.Schedule);
+            if (decision.ShouldRun)
             {
-                var sched = _configStore.Current.Schedule;
-                sched.EnsureSlotCount();
-                if (sched.UseCustomProfilePerSlot && slotIdx >= 0 && slotIdx < sched.Slots.Count)
+                autoRunClaimed = true;
+                claimedSlotIndex = decision.ResolvedSlotIndex;
+
+                if (claimedSlotIndex is int slotIdx)
                 {
-                    var slotProfileId = sched.Slots[slotIdx].ProfileId;
-                    if (!string.IsNullOrWhiteSpace(slotProfileId))
+                    var sched = _configStore.Current.Schedule;
+                    sched.EnsureSlotCount();
+                    if (sched.UseCustomProfilePerSlot && slotIdx >= 0 && slotIdx < sched.Slots.Count)
                     {
-                        _dispatcher.Invoke(() =>
+                        var slotProfileId = sched.Slots[slotIdx].ProfileId;
+                        if (!string.IsNullOrWhiteSpace(slotProfileId))
                         {
-                            var target = Settings.Profiles.FirstOrDefault(p =>
-                                string.Equals(p.Id, slotProfileId, StringComparison.OrdinalIgnoreCase));
-                            if (target is not null && !ReferenceEquals(Settings.ActiveProfile, target))
-                                Settings.ActiveProfile = target;
-                        });
+                            _dispatcher.Invoke(() =>
+                            {
+                                var target = Settings.Profiles.FirstOrDefault(p =>
+                                    string.Equals(p.Id, slotProfileId, StringComparison.OrdinalIgnoreCase));
+                                if (target is not null && !ReferenceEquals(Settings.ActiveProfile, target))
+                                    Settings.ActiveProfile = target;
+                            });
+                        }
                     }
                 }
             }
+            else
+            {
+                var skipMsg = decision.SkipReason switch
+                {
+                    "slot_disabled" => $"检测到 --autorun 启动参数（定时 {(_launchOptions.ScheduleSlotIndex ?? 0) + 1}），该定时槽位未启用，已跳过自动执行。",
+                    "schedule_disabled" => "检测到 --autorun 启动参数，当前未启用任何定时槽位，已跳过自动执行。",
+                    "duplicate" => $"检测到 --autorun 启动参数（{decision.DedupKey}），该时段已触发，已去重跳过。",
+                    _ => $"检测到 --autorun 启动参数，条件不满足（{decision.SkipReason}），已跳过自动执行。"
+                };
+                _dispatcher.BeginInvoke(() =>
+                    TaskQueue.AppendLogOnUiThread(new HaaLogEntry(_schedulerClock(), LogLevel.Info, "Schedule", skipMsg)));
+            }
         }
+
+        var shouldAutoRun = autoRunClaimed ||
+            (!_launchOptions.AutoRun &&
+             _configStore.Current.Ui.AutoStartTasksOnLaunch &&
+             !(_hadPostUpdateResult && _configStore.Current.Ui.SkipAutoRunAfterUpdateRestart));
 
         _scheduler.Start();
 
@@ -412,14 +469,45 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 if (TaskQueue.IsRunning) return;
                 if (_launchOptions.AutoRun)
                 {
-                    var msg = _launchOptions.ScheduleSlotIndex is int idx
+                    var msg = claimedSlotIndex is int idx
                         ? $"检测到 --autorun 启动参数（定时 {idx + 1}），自动开始执行任务队列。"
                         : "检测到 --autorun 启动参数，自动开始执行任务队列。";
-                    TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Info, "Schedule", msg));
+                    TaskQueue.AppendLogOnUiThread(new HaaLogEntry(_schedulerClock(), LogLevel.Info, "Schedule", msg));
                 }
                 _ = TaskQueue.LinkStartOrStopAsync();
             });
         }
+    }
+
+    /// <summary>
+    /// Handles a forwarded `--autorun` schedule trigger payload sent by a secondary HAA instance over IPC.
+    /// Enforces slot enablement and unified `(scheduledDate, slotIndex, hour, minute)` deduplication.
+    /// </summary>
+    public bool HandleForwardedScheduleTrigger(ScheduleTriggerPayload payload)
+    {
+        if (payload is null || !payload.AutoRun)
+            return false;
+
+        var decision = _scheduler.TryClaimExternalTrigger(payload, _configStore.Current.Schedule);
+        if (!decision.ShouldRun)
+        {
+            var skipMsg = decision.SkipReason switch
+            {
+                "slot_disabled" => $"收到第二实例 --autorun 转发（定时 {(payload.ScheduleSlotIndex ?? 0) + 1}），该定时槽位未启用，已跳过。",
+                "schedule_disabled" => "收到第二实例 --autorun 转发，当前未启用任何定时槽位，已跳过。",
+                "duplicate" => $"收到第二实例 --autorun 转发（{decision.DedupKey}），该时段已触发，已去重跳过。",
+                _ => $"收到第二实例 --autorun 转发，条件不满足（{decision.SkipReason}），已跳过。"
+            };
+            _dispatcher.BeginInvoke(() =>
+                TaskQueue.AppendLogOnUiThread(new HaaLogEntry(_schedulerClock(), LogLevel.Info, "Schedule", skipMsg)));
+            return false;
+        }
+
+        var logMsg = decision.ResolvedSlotIndex is int idx
+            ? $"收到第二实例 --autorun 转发（定时 {idx + 1}），开始执行定时任务。"
+            : "收到第二实例 --autorun 转发，开始执行任务队列。";
+        DispatchScheduledRun(decision.ResolvedSlotIndex, decision.Slot, logMsg);
+        return true;
     }
 
     private void OnSchedulerLoopError(string message, Exception ex)
@@ -429,12 +517,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     private void OnScheduledSlotTriggered(int slotIndex, ScheduleSlotConfig slot)
+        => DispatchScheduledRun(slotIndex, slot, logMessage: null);
+
+    private void DispatchScheduledRun(int? slotIndex, ScheduleSlotConfig? slot, string? logMessage)
     {
         _dispatcher.BeginInvoke(async () =>
         {
+            if (!string.IsNullOrWhiteSpace(logMessage))
+                TaskQueue.AppendLogOnUiThread(new HaaLogEntry(_schedulerClock(), LogLevel.Info, "Schedule", logMessage));
+
             var sched = _configStore.Current.Schedule;
-            if (sched.NotifyBeforeRun)
-                _dialogs.ShowToast("HAA 定时执行", $"定时 {slotIndex + 1}（{slot.Hour:D2}:{slot.Minute:D2}）已触发，开始执行任务。");
+            if (sched.NotifyBeforeRun && slotIndex is int idx && slot is not null)
+                _dialogs.ShowToast("HAA 定时执行", $"定时 {idx + 1}（{slot.Hour:D2}:{slot.Minute:D2}）已触发，开始执行任务。");
 
             if (sched.ForceStart && sched.ShowWindowBeforeForceStart)
                 BringToFrontRequested?.Invoke();
@@ -447,7 +541,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     await Task.Delay(200);
             }
 
-            if (sched.UseCustomProfilePerSlot && !string.IsNullOrWhiteSpace(slot.ProfileId))
+            if (sched.UseCustomProfilePerSlot && slot is not null && !string.IsNullOrWhiteSpace(slot.ProfileId))
             {
                 var target = Settings.Profiles.FirstOrDefault(p => string.Equals(p.Id, slot.ProfileId, StringComparison.OrdinalIgnoreCase));
                 if (target is not null && !ReferenceEquals(Settings.ActiveProfile, target))
@@ -466,8 +560,67 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(TitleText));
     }
 
+    private void OnConfigSaveFailed(ConfigSaveErrorEventArgs args)
+    {
+        var message = BuildConfigSaveErrorMessage(args);
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (!_configStore.HasUnsavedChanges)
+                return;
+
+            HasUnsavedConfigChanges = true;
+            ConfigSaveErrorMessage = message;
+        });
+    }
+
+    private void OnConfigSaved(HaaConfig _)
+    {
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (_configStore.HasUnsavedChanges)
+                return;
+
+            HasUnsavedConfigChanges = false;
+            ConfigSaveErrorMessage = "";
+        });
+    }
+
+    private void RetrySaveConfig()
+    {
+        try
+        {
+            _configStore.SaveNow();
+            var stillUnsaved = _configStore.HasUnsavedChanges;
+            HasUnsavedConfigChanges = stillUnsaved;
+            if (!stillUnsaved)
+                ConfigSaveErrorMessage = "";
+        }
+        catch (Exception ex)
+        {
+            var message = BuildConfigSaveErrorMessage(ex.Message);
+            HasUnsavedConfigChanges = true;
+            ConfigSaveErrorMessage = message;
+            TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Error, "Config", message));
+        }
+    }
+
+    private static string BuildConfigSaveErrorMessage(ConfigSaveErrorEventArgs args)
+    {
+        var reason = string.IsNullOrWhiteSpace(args.Exception.Message)
+            ? args.Exception.GetType().Name
+            : args.Exception.Message;
+        return args.RetriesExhausted
+            ? $"配置保存失败（已达最大重试次数）：{reason}。当前更改尚未写入磁盘，请检查文件占用或权限后重试。"
+            : $"配置保存失败（第 {args.Attempt} 次尝试，正在重试）：{reason}";
+    }
+
+    private static string BuildConfigSaveErrorMessage(string reason) =>
+        $"配置保存失败：{reason}。当前更改尚未写入磁盘，请检查文件占用或权限后重试。";
+
     public void Dispose()
     {
+        _configStore.SaveFailed -= OnConfigSaveFailed;
+        _configStore.Saved -= OnConfigSaved;
         _scheduler.SlotTriggered -= OnScheduledSlotTriggered;
         _scheduler.LoopError -= OnSchedulerLoopError;
         _scheduler.Dispose();

@@ -48,7 +48,15 @@ public partial class App : Application
             _singleInstanceGuard = SingleInstanceGuard.TryAcquire();
             if (!_singleInstanceGuard.IsPrimaryInstance)
             {
-                if (!_launchOptions.AutoRun)
+                if (_launchOptions.AutoRun)
+                {
+                    var payload = new ScheduleTriggerPayload(
+                        AutoRun: true,
+                        ScheduleSlotIndex: _launchOptions.ScheduleSlotIndex,
+                        TriggeredAtLocal: DateTime.Now);
+                    _singleInstanceGuard.TrySignalPrimaryInstance(payload);
+                }
+                else
                 {
                     if (!_singleInstanceGuard.TrySignalPrimaryInstance())
                         MessageBox.Show("HAA 已在运行中，请勿重复启动。", "HAA", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -116,8 +124,9 @@ public partial class App : Application
         var tWinMs = swStartup.ElapsedMilliseconds;
         MainWindow = window;
 
-        _singleInstanceGuard?.StartActivationListener(() =>
-            Dispatcher.BeginInvoke(() => _mainViewModel?.RequestBringToFront()));
+        _singleInstanceGuard?.StartActivationListener(
+            onActivationRequested: () => Dispatcher.BeginInvoke(() => _mainViewModel?.RequestBringToFront()),
+            onScheduleTriggerReceived: payload => Dispatcher.BeginInvoke(() => _mainViewModel?.HandleForwardedScheduleTrigger(payload)));
 
         window.ContentRendered += async (_, _) =>
         {
@@ -530,6 +539,16 @@ public partial class App : Application
         out InterfaceDocument? interfaceDoc,
         bool dryRunNoStart = false)
     {
+        var rollbackStore = updateService.RollbackStore;
+        if (!smokeUiMode)
+        {
+            var interruptedRollback = rollbackStore.TryRollbackIfInterrupted(updateService.PendingStore);
+            if (interruptedRollback is not null)
+            {
+                Trace.WriteLine($"[HAA] {interruptedRollback.Message}");
+            }
+        }
+
         if (TryRunPendingUpdateRecovery(appRoot, smokeUiMode, updateService, dryRunNoStart))
         {
             interfaceDoc = null;
@@ -539,7 +558,6 @@ public partial class App : Application
         var assetsDir = Path.Combine(appRoot, "assets");
         var savedLanguage = PeekSavedUiLanguage(appRoot);
         var interfaceLoader = new InterfaceLoader();
-        var rollbackStore = updateService.RollbackStore;
 
         try
         {

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
-using System.Text;
 using System.Text.Json;
 using Haa.Core.Interface;
 
@@ -74,6 +73,8 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    private readonly record struct ConfigSnapshot(long Revision, byte[] Utf8Json);
+
     private readonly string _appRoot;
     private readonly string _configPath;
     private readonly string _backupPath;
@@ -91,6 +92,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
     private TaskCompletionSource<bool> _wakeSignal = CreateWakeSignal();
     private long _latestRevision;
     private long _flushedRevision;
+    private ConfigSnapshot? _pendingSnapshot;
     private long _attemptSequence;
     private bool _hasScheduledAttempt;
     private long _scheduledBaseTimestamp;
@@ -209,7 +211,8 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
         {
             MigratedFromLegacy = true;
             NormalizeConfig(migrated, interfaceDoc);
-            WriteAtomicToDisk(JsonSerializer.Serialize(migrated, SerializerOptions));
+            var migratedBytes = JsonSerializer.SerializeToUtf8Bytes(migrated, SerializerOptions);
+            WriteAtomicToDisk(migratedBytes);
             _latestRevision = 1;
             _flushedRevision = 1;
             return migrated;
@@ -256,9 +259,13 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
         }
     }
 
+    private byte[] SerializeSnapshotBytesLocked() =>
+        JsonSerializer.SerializeToUtf8Bytes(Current, SerializerOptions);
+
     /// <summary>
-    /// Increments the monotonic configuration revision and schedules a debounced atomic write
-    /// on the single-writer queue (default 200ms). Runs zero disk I/O on the caller thread.
+    /// Captures an immutable UTF-8 JSON snapshot on the caller/owner thread, increments the
+    /// monotonic configuration revision, and schedules a debounced atomic write on the
+    /// single-writer queue (default 200ms). Runs zero disk I/O on the caller thread.
     /// </summary>
     public void ScheduleSave()
     {
@@ -266,7 +273,9 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
         {
             if (_disposed) return;
 
+            var snapshotBytes = SerializeSnapshotBytesLocked();
             _latestRevision++;
+            _pendingSnapshot = new ConfigSnapshot(_latestRevision, snapshotBytes);
             _retriesExhausted = false;
 
             if (_consecutiveFailures == 0)
@@ -305,7 +314,9 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
             if (_disposed)
                 throw new ObjectDisposedException(nameof(ConfigStore));
 
+            var snapshotBytes = SerializeSnapshotBytesLocked();
             _latestRevision++;
+            _pendingSnapshot = new ConfigSnapshot(_latestRevision, snapshotBytes);
             _retriesExhausted = false;
             _retryAttempt = 0;
             _immediateRequested = true;
@@ -341,6 +352,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
             if (_disposed || _flushedRevision >= _latestRevision)
                 return;
 
+            _pendingSnapshot = new ConfigSnapshot(_latestRevision, SerializeSnapshotBytesLocked());
             _retriesExhausted = false;
             _retryAttempt = 0;
             _immediateRequested = true;
@@ -379,6 +391,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
             if (_flushedRevision >= _latestRevision)
                 return;
 
+            _pendingSnapshot = new ConfigSnapshot(_latestRevision, SerializeSnapshotBytesLocked());
             _retriesExhausted = false;
             _retryAttempt = 0;
             _immediateRequested = true;
@@ -465,9 +478,8 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
             bool shouldWriteNow = false;
             bool shouldExit = false;
             bool isShutdownFlush = false;
-            long targetRevision = 0;
             long attemptSeq = 0;
-            HaaConfig? snapshotConfig = null;
+            ConfigSnapshot? snapshot = null;
 
             lock (_sync)
             {
@@ -475,7 +487,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
 
                 if (_disposing)
                 {
-                    if (hasUnsaved && !_shutdownAttempted)
+                    if (hasUnsaved && !_shutdownAttempted && _pendingSnapshot is { } shutdownSnapshot)
                     {
                         _shutdownAttempted = true;
                         _hasScheduledAttempt = false;
@@ -484,8 +496,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
                         attemptSeq = ++_attemptSequence;
                         shouldWriteNow = true;
                         isShutdownFlush = true;
-                        targetRevision = _latestRevision;
-                        snapshotConfig = Current;
+                        snapshot = shutdownSnapshot;
                     }
                     else
                     {
@@ -500,17 +511,16 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
                     wakeTask = _wakeSignal.Task;
                     waitDelay = Timeout.InfiniteTimeSpan;
                 }
-                else if (_immediateRequested)
+                else if (_immediateRequested && _pendingSnapshot is { } immediateSnapshot)
                 {
                     _immediateRequested = false;
                     _hasScheduledAttempt = false;
                     _writeInProgress = true;
                     attemptSeq = ++_attemptSequence;
                     shouldWriteNow = true;
-                    targetRevision = _latestRevision;
-                    snapshotConfig = Current;
+                    snapshot = immediateSnapshot;
                 }
-                else if (_hasScheduledAttempt)
+                else if (_hasScheduledAttempt && _pendingSnapshot is { } scheduledSnapshot)
                 {
                     var remaining = _scheduledDelay - Stopwatch.GetElapsedTime(_scheduledBaseTimestamp);
                     if (remaining <= TimeSpan.Zero)
@@ -519,8 +529,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
                         _writeInProgress = true;
                         attemptSeq = ++_attemptSequence;
                         shouldWriteNow = true;
-                        targetRevision = _latestRevision;
-                        snapshotConfig = Current;
+                        snapshot = scheduledSnapshot;
                     }
                     else
                     {
@@ -559,18 +568,18 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
                 continue;
             }
 
-            ExecuteWriteAttempt(targetRevision, snapshotConfig!, attemptSeq, isShutdownFlush);
+            ExecuteWriteAttempt(snapshot!.Value, attemptSeq, isShutdownFlush);
         }
 
         CompleteRemainingWaitersOnExit();
     }
 
-    private void ExecuteWriteAttempt(long targetRevision, HaaConfig snapshotConfig, long attemptSeq, bool isShutdownFlush)
+    private void ExecuteWriteAttempt(ConfigSnapshot snapshot, long attemptSeq, bool isShutdownFlush)
     {
+        var targetRevision = snapshot.Revision;
         try
         {
-            var json = JsonSerializer.Serialize(snapshotConfig, SerializerOptions);
-            WriteAtomicToDisk(json);
+            WriteAtomicToDisk(snapshot.Utf8Json);
 
             List<FlushWaiter>? completedWaiters = null;
             lock (_sync)
@@ -578,6 +587,9 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
                 _writeInProgress = false;
                 if (targetRevision > _flushedRevision)
                     _flushedRevision = targetRevision;
+
+                if (_pendingSnapshot is { } pending && pending.Revision <= _flushedRevision)
+                    _pendingSnapshot = null;
 
                 _consecutiveFailures = 0;
                 _retryAttempt = 0;
@@ -607,7 +619,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
                 }
             }
 
-            InvokeSavedSafely(snapshotConfig);
+            InvokeSavedSafely(snapshot.Utf8Json);
 
             if (completedWaiters is not null)
             {
@@ -770,7 +782,7 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
         return TimeSpan.FromTicks(delayTicks);
     }
 
-    private void WriteAtomicToDisk(string json)
+    private void WriteAtomicToDisk(byte[] bytes)
     {
         var dir = Path.GetDirectoryName(_configPath)!;
         Directory.CreateDirectory(dir);
@@ -778,7 +790,6 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
 
         try
         {
-            var bytes = Encoding.UTF8.GetBytes(json);
             using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096))
             {
                 fs.Write(bytes, 0, bytes.Length);
@@ -814,11 +825,17 @@ public sealed class ConfigStore : IDisposable, IAsyncDisposable
         }
     }
 
-    private void InvokeSavedSafely(HaaConfig snapshot)
+    private void InvokeSavedSafely(byte[] snapshotBytes)
     {
+        var handler = Saved;
+        if (handler is null)
+            return;
+
         try
         {
-            Saved?.Invoke(snapshot);
+            var snapshot = JsonSerializer.Deserialize<HaaConfig>(snapshotBytes, SerializerOptions);
+            if (snapshot is not null)
+                handler(snapshot);
         }
         catch
         {

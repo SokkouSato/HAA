@@ -164,9 +164,15 @@ internal static class Program
                     failureMessage += "\r\n回滚失败：" + rollbackError.Message + "\r\n备份保留在：" + _backupDirectory;
                 }
             }
-            else if (_backupDirectory is not null)
+            else
             {
-                TryDeleteDirectory(_backupDirectory);
+                if (_unconfirmedMarkerWritten)
+                {
+                    ClearUnconfirmedResourceMarker(options.RootDirectory);
+                    _unconfirmedMarkerWritten = false;
+                }
+                if (_backupDirectory is not null)
+                    TryDeleteDirectory(_backupDirectory);
             }
             RemoveWork(options.RootDirectory);
             try { WriteResult(options.FailureFile, failureMessage); }
@@ -257,6 +263,16 @@ internal static class Program
         {
             foreach (var required in new[] { "HAA.exe", "filelist.txt" })
                 if (!names.Contains(required)) throw new InvalidDataException($"完整更新包缺少 {required}");
+            var hasFilelist = File.Exists(Path.Combine(options.RootDirectory, "filelist.txt"));
+            var assetsRoot = Path.Combine(options.RootDirectory, "assets");
+            if (hasFilelist)
+            {
+                foreach (var name in names)
+                {
+                    if (name.StartsWith("assets/", StringComparison.OrdinalIgnoreCase) && name.Length > "assets/".Length)
+                        AssertNoUnmanagedAssetConflict(name, work, assetsRoot, managedFiles);
+                }
+            }
             foreach (var file in Directory.EnumerateFiles(options.RootDirectory, "*", SearchOption.AllDirectories))
             {
                 var relative = Relative(options.RootDirectory, file);
@@ -295,16 +311,7 @@ internal static class Program
                 if (IsAlwaysPreserved(name))
                     throw new InvalidDataException($"更新包试图覆盖受保护数据：{name}");
                 // Double-check resolved destination remains strictly inside <root>/assets/
-                var destination = ResolveUnder(assetsRoot, name["assets/".Length..]);
-                if (!managedFiles.Contains(name) && File.Exists(destination))
-                {
-                    using var existing = File.OpenRead(destination);
-                    using var incoming = File.OpenRead(ResolveUnder(work, name));
-                    if (existing.Length != incoming.Length ||
-                        !System.Security.Cryptography.SHA256.HashData(existing).AsSpan()
-                            .SequenceEqual(System.Security.Cryptography.SHA256.HashData(incoming)))
-                        throw new InvalidDataException($"本地自有文件与更新内容冲突，请先备份并移走 {name}");
-                }
+                AssertNoUnmanagedAssetConflict(name, work, assetsRoot, managedFiles);
                 move.Add(name);
             }
 
@@ -340,6 +347,24 @@ internal static class Program
             if (!File.Exists(Path.Combine(work, relative))) move.Remove(relative);
         }
         return new UpdatePlan(remove, move, work);
+    }
+
+    private static void AssertNoUnmanagedAssetConflict(
+        string name,
+        string workDirectory,
+        string assetsRoot,
+        HashSet<string> managedFiles)
+    {
+        var destination = ResolveUnder(assetsRoot, name["assets/".Length..]);
+        if (!managedFiles.Contains(name) && File.Exists(destination))
+        {
+            using var existing = File.OpenRead(destination);
+            using var incoming = File.OpenRead(ResolveUnder(workDirectory, name));
+            if (existing.Length != incoming.Length ||
+                !System.Security.Cryptography.SHA256.HashData(existing).AsSpan()
+                    .SequenceEqual(System.Security.Cryptography.SHA256.HashData(incoming)))
+                throw new InvalidDataException($"本地自有文件与更新内容冲突，请先备份并移走 {name}");
+        }
     }
 
     private static void AddIncoming(string name, HashSet<string> move, HashSet<string> managedFiles, string root)
@@ -420,6 +445,60 @@ internal static class Program
             File.Copy(source, target, true);
         }
 
+        // 1.5 Compute planned mutations and persist crash-safe inProgress=true marker
+        //     AFTER backup completes and BEFORE mutating ANY file in assets/ or filelist.txt.
+        //     If the updater crashes or loses power mid-apply, next startup immediately rolls back from backup.
+        var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
+        var plannedCreatedFiles = new List<string>();
+        var plannedReplacedFiles = new List<string>();
+        var plannedCreatedDirs = new List<string>();
+        var plannedCreatedDirSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var relative in orderedMove)
+        {
+            var input = ResolveUnder(plan.WorkDirectory, relative);
+            if (!File.Exists(input)) continue;
+
+            var target = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+            if (File.Exists(target))
+                plannedReplacedFiles.Add(relative);
+            else
+                plannedCreatedFiles.Add(relative);
+
+            var parentDir = Path.GetFullPath(Path.GetDirectoryName(target)!).TrimEnd(Path.DirectorySeparatorChar);
+            var missing = new Stack<string>();
+            var current = parentDir;
+            while (!string.IsNullOrEmpty(current) &&
+                   !current.Equals(fullRoot, StringComparison.OrdinalIgnoreCase) &&
+                   !Directory.Exists(current))
+            {
+                missing.Push(current);
+                current = Path.GetDirectoryName(current)?.TrimEnd(Path.DirectorySeparatorChar) ?? "";
+            }
+            while (missing.Count > 0)
+            {
+                var dirRel = Relative(root, missing.Pop());
+                if (plannedCreatedDirSet.Add(dirRel))
+                    plannedCreatedDirs.Add(dirRel);
+            }
+        }
+
+        var plannedDeletedFiles = new List<string>();
+        foreach (var relative in orderedRemove)
+        {
+            var target = ResolveUnder(assetsRoot, relative["assets/".Length..]);
+            if (File.Exists(target))
+                plannedDeletedFiles.Add(relative);
+        }
+
+        WriteUnconfirmedResourceMarker(
+            root,
+            backup,
+            inProgress: true,
+            plannedCreatedFiles,
+            plannedCreatedDirs,
+            plannedReplacedFiles,
+            plannedDeletedFiles);
+
         // 2. Replace/create each new/updated asset file atomically via same-directory temp file + Move(overwrite: true).
         //    Any failure leaves the failing target unmutated while prior mutated/created files roll back cleanly.
         foreach (var relative in orderedMove)
@@ -470,9 +549,17 @@ internal static class Program
         //    replacing assets/ lines with the sorted relative assets/ paths from the new resource ZIP).
         UpdateFilelistAtomicallyForResource(root, backup, orderedMove);
 
-        // 5. Persist unconfirmed confirmation marker so the host can confirm on first successful
-        //    InterfaceLoader.Load() or automatically roll back from the preserved backup if startup fails.
-        WriteUnconfirmedResourceMarker(root, backup);
+        // 5. Mark unconfirmed confirmation marker as completed (inProgress: false) so the host can confirm
+        //    on first successful InterfaceLoader.Load() or automatically roll back from the preserved backup.
+        var actualCreatedDirs = CreatedDirectories.Select(d => Relative(root, d)).ToList();
+        WriteUnconfirmedResourceMarker(
+            root,
+            backup,
+            inProgress: false,
+            CreatedFiles,
+            actualCreatedDirs,
+            ReplacedFiles,
+            DeletedManagedFiles);
     }
 
     private static void UpdateFilelistAtomicallyForResource(string root, string backupDir, string[] orderedNewAssets)
@@ -518,7 +605,14 @@ internal static class Program
         }
     }
 
-    private static void WriteUnconfirmedResourceMarker(string root, string backupDir)
+    private static void WriteUnconfirmedResourceMarker(
+        string root,
+        string backupDir,
+        bool inProgress,
+        IReadOnlyList<string> createdPaths,
+        IReadOnlyList<string> createdDirs,
+        IReadOnlyList<string> replacedPaths,
+        IReadOnlyList<string> deletedPaths)
     {
         var markerPath = Path.Combine(root, "config", "resource-update-unconfirmed.json");
         Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
@@ -530,28 +624,29 @@ internal static class Program
                 using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
                 {
                     writer.WriteStartObject();
+                    writer.WriteBoolean("inProgress", inProgress);
                     writer.WriteString("backupDir", backupDir);
                     writer.WriteString("targetVersion", _resourceTargetVersion);
                     writer.WriteString("previousVersion", _resourcePreviousVersion);
 
                     writer.WritePropertyName("createdPaths");
                     writer.WriteStartArray();
-                    foreach (var p in CreatedFiles) writer.WriteStringValue(p);
+                    foreach (var p in createdPaths) writer.WriteStringValue(p);
                     writer.WriteEndArray();
 
                     writer.WritePropertyName("createdDirs");
                     writer.WriteStartArray();
-                    foreach (var d in CreatedDirectories) writer.WriteStringValue(Relative(root, d));
+                    foreach (var d in createdDirs) writer.WriteStringValue(d);
                     writer.WriteEndArray();
 
                     writer.WritePropertyName("replacedPaths");
                     writer.WriteStartArray();
-                    foreach (var p in ReplacedFiles) writer.WriteStringValue(p);
+                    foreach (var p in replacedPaths) writer.WriteStringValue(p);
                     writer.WriteEndArray();
 
                     writer.WritePropertyName("deletedPaths");
                     writer.WriteStartArray();
-                    foreach (var p in DeletedManagedFiles) writer.WriteStringValue(p);
+                    foreach (var p in deletedPaths) writer.WriteStringValue(p);
                     writer.WriteEndArray();
 
                     writer.WriteBoolean("hadFilelist", _hadFilelist);
@@ -626,12 +721,6 @@ internal static class Program
 
     private static void RestoreResourceBackup(string root)
     {
-        if (_unconfirmedMarkerWritten)
-        {
-            ClearUnconfirmedResourceMarker(root);
-            _unconfirmedMarkerWritten = false;
-        }
-
         if (_filelistModified)
         {
             var filelistPath = Path.Combine(root, "filelist.txt");
@@ -695,6 +784,14 @@ internal static class Program
                     Directory.Delete(dir, recursive: false);
             }
             catch { }
+        }
+
+        // Only clear the unconfirmed marker AFTER rollback completes cleanly;
+        // if rollback fails, keeping the inProgress=true marker allows startup recovery on next boot.
+        if (_unconfirmedMarkerWritten)
+        {
+            ClearUnconfirmedResourceMarker(root);
+            _unconfirmedMarkerWritten = false;
         }
     }
 

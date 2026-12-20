@@ -104,6 +104,7 @@ public sealed class LogItemViewModel : ObservableObject
     private int _repeatCount;
     private string _durationText;
     private BitmapSource? _thumbnail;
+    private bool _hadThumbnail;
     private long? _previewId;
     private readonly Func<long, byte[]?>? _previewJpegResolver;
     private string _dateFormat;
@@ -182,12 +183,22 @@ public sealed class LogItemViewModel : ObservableObject
         get => _thumbnail;
         set
         {
+            if (value is not null && !_hadThumbnail)
+            {
+                _hadThumbnail = true;
+                OnPropertyChanged(nameof(HadThumbnail));
+            }
             if (SetProperty(ref _thumbnail, value))
+            {
                 OnPropertyChanged(nameof(HasThumbnail));
+                OnPropertyChanged(nameof(HasEvictedThumbnail));
+            }
         }
     }
 
     public bool HasThumbnail => _thumbnail is not null;
+    public bool HadThumbnail => _hadThumbnail;
+    public bool HasEvictedThumbnail => _hadThumbnail && _thumbnail is null;
 
     public string FormattedLine
     {
@@ -211,7 +222,8 @@ public sealed class LogItemViewModel : ObservableObject
         long? previewId,
         BitmapSource? thumbnail,
         Func<long, byte[]?>? previewJpegResolver,
-        string dateFormat = "HH:mm:ss")
+        string dateFormat = "HH:mm:ss",
+        bool hadThumbnail = false)
     {
         Timestamp = timestamp;
         Level = level;
@@ -223,6 +235,7 @@ public sealed class LogItemViewModel : ObservableObject
         _dateFormat = string.IsNullOrWhiteSpace(dateFormat) ? "HH:mm:ss" : dateFormat;
         _previewId = thumbnail is not null ? previewId : null;
         _thumbnail = thumbnail;
+        _hadThumbnail = hadThumbnail || thumbnail is not null;
         _previewJpegResolver = previewJpegResolver;
     }
 
@@ -232,11 +245,13 @@ public sealed class LogItemViewModel : ObservableObject
     public BitmapSource? GetFullPreviewBitmap()
         => BitmapHelper.DecodeFrozenImage(GetCompressedPreviewJpeg()) ?? _thumbnail;
 
-    public void ClearThumbnails()
+    public void ClearThumbnail()
     {
         PreviewId = null;
         Thumbnail = null;
     }
+
+    public void ClearThumbnails() => ClearThumbnail();
 
     public void UpdateDateFormat(string dateFormat)
     {
@@ -247,13 +262,19 @@ public sealed class LogItemViewModel : ObservableObject
         OnPropertyChanged(nameof(FormattedLine));
     }
 
-    internal void IncrementRepeat(long? newerPreviewId = null, BitmapSource? newerThumbnail = null)
+    internal void IncrementRepeat(long? newerPreviewId = null, BitmapSource? newerThumbnail = null, bool hadNewerThumbnail = false)
     {
         RepeatCount++;
         if (newerThumbnail is not null && newerPreviewId is long id)
         {
             PreviewId = id;
             Thumbnail = newerThumbnail;
+        }
+        else if (hadNewerThumbnail && !_hadThumbnail)
+        {
+            _hadThumbnail = true;
+            OnPropertyChanged(nameof(HadThumbnail));
+            OnPropertyChanged(nameof(HasEvictedThumbnail));
         }
     }
 }
@@ -320,9 +341,11 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     private readonly List<StoredLogRecord> _rawLogs = [];
     private readonly Dictionary<long, (CachedLogPreview Preview, LinkedListNode<long> OrderNode)> _previewCache = [];
     private readonly LinkedList<long> _previewOrder = new();
+    private readonly Dictionary<long, LogItemViewModel> _visibleLogByPreviewId = [];
     private long _nextPreviewId;
 
     internal int PreviewCacheCount => _previewCache.Count;
+    internal int IndexedVisiblePreviewCount => _visibleLogByPreviewId.Count;
 
     public ConnectionViewModel Connection { get; }
     public PostActionViewModel PostAction { get; }
@@ -1271,13 +1294,52 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
     private readonly object _pendingLogLock = new();
     private List<HaaLogEntry> _pendingLogs = [];
+    private readonly Queue<int> _pendingImageIndices = new();
     private bool _logFlushScheduled;
+    private long _droppedPendingImageCount;
+
+    internal const int MaxPendingImageFrames = 8;
+    internal const int PendingLogCongestionThreshold = 64;
+    internal const int CongestedPendingImageFrames = 2;
+
+    internal int PendingLogCount
+    {
+        get { lock (_pendingLogLock) return _pendingLogs.Count; }
+    }
+
+    internal int PendingImageFrameCount
+    {
+        get { lock (_pendingLogLock) return _pendingImageIndices.Count; }
+    }
+
+    internal long DroppedPendingImageCount => Volatile.Read(ref _droppedPendingImageCount);
+
+    private int GetPendingImageFrameBudget(int pendingCount)
+    {
+        var maxCache = GetMaxPreviewCacheCount();
+        if (maxCache <= 0)
+            return 0;
+        var budget = Math.Min(maxCache, MaxPendingImageFrames);
+        if (pendingCount >= PendingLogCongestionThreshold)
+            budget = Math.Min(budget, CongestedPendingImageFrames);
+        return budget;
+    }
+
+    private void StripOldestPendingImageLocked()
+    {
+        var dropIdx = _pendingImageIndices.Dequeue();
+        if (dropIdx >= 0 && dropIdx < _pendingLogs.Count && _pendingLogs[dropIdx].Thumbnail is not null)
+        {
+            _pendingLogs[dropIdx] = _pendingLogs[dropIdx] with { Thumbnail = null };
+            Interlocked.Increment(ref _droppedPendingImageCount);
+        }
+    }
 
     /// <summary>
     /// Runner threads only enqueue; the UI thread drains the queue in one batch at Background priority.
-    /// This keeps collection changes out of layout/measure passes and never blocks the run thread.
+    /// When the pending queue backs up, excess raw image frames are stripped first while preserving 100% of text logs.
     /// </summary>
-    private void OnRunnerLogEmitted(HaaLogEntry entry)
+    internal void OnRunnerLogEmitted(HaaLogEntry entry)
     {
         if (entry.Level == LogLevel.Debug && !entry.IsSectionDivider)
             return;
@@ -1285,7 +1347,35 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         bool schedule;
         lock (_pendingLogLock)
         {
-            _pendingLogs.Add(entry);
+            var projectedCount = _pendingLogs.Count + 1;
+            var imageBudget = GetPendingImageFrameBudget(projectedCount);
+
+            while (_pendingImageIndices.Count > imageBudget)
+                StripOldestPendingImageLocked();
+
+            if (entry.Thumbnail is not null)
+            {
+                if (imageBudget <= 0)
+                {
+                    entry = entry with { Thumbnail = null };
+                    Interlocked.Increment(ref _droppedPendingImageCount);
+                    _pendingLogs.Add(entry);
+                }
+                else
+                {
+                    while (_pendingImageIndices.Count >= imageBudget)
+                        StripOldestPendingImageLocked();
+
+                    var entryIndex = _pendingLogs.Count;
+                    _pendingLogs.Add(entry);
+                    _pendingImageIndices.Enqueue(entryIndex);
+                }
+            }
+            else
+            {
+                _pendingLogs.Add(entry);
+            }
+
             schedule = !_logFlushScheduled;
             _logFlushScheduled = true;
         }
@@ -1301,7 +1391,43 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         {
             batch = _pendingLogs;
             _pendingLogs = [];
+            _pendingImageIndices.Clear();
             _logFlushScheduled = false;
+        }
+
+        if (batch.Count == 0)
+            return;
+
+        // If MaxLogThumbnails shrank while this batch was waiting, strip excess older frames before UI encoding.
+        var maxCache = GetMaxPreviewCacheCount();
+        if (maxCache <= 0)
+        {
+            for (int i = 0; i < batch.Count; i++)
+            {
+                if (batch[i].Thumbnail is not null)
+                {
+                    batch[i] = batch[i] with { Thumbnail = null };
+                    Interlocked.Increment(ref _droppedPendingImageCount);
+                }
+            }
+        }
+        else
+        {
+            int remainingBudget = maxCache;
+            for (int i = batch.Count - 1; i >= 0; i--)
+            {
+                if (batch[i].Thumbnail is null)
+                    continue;
+                if (remainingBudget > 0)
+                {
+                    remainingBudget--;
+                }
+                else
+                {
+                    batch[i] = batch[i] with { Thumbnail = null };
+                    Interlocked.Increment(ref _droppedPendingImageCount);
+                }
+            }
         }
 
         foreach (var entry in batch)
@@ -1314,7 +1440,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
     /// <summary>
     /// Synchronized by TaskQueueView's ScrollViewer. While false (user scrolled up reading logs),
-    /// top-trimming (RemoveAt(0)) and thumbnail eviction are deferred so the viewport never shifts.
+    /// top-trimming (RemoveAt(0)) is deferred so the viewport never shifts, while preview cache eviction
+    /// still clears evicted rows' BitmapSource immediately (keeping a fixed-height placeholder in XAML).
     /// </summary>
     public bool IsLogViewPinnedToBottom
     {
@@ -1324,10 +1451,11 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             if (_isLogViewPinnedToBottom == value)
                 return;
             _isLogViewPinnedToBottom = value;
+            OnPropertyChanged(nameof(IsLogViewPinnedToBottom));
             if (value)
             {
                 while (VisibleLogs.Count > DefaultVisibleLogCap)
-                    VisibleLogs.RemoveAt(0);
+                    RemoveOldestVisibleLog();
                 TrimOldThumbnails();
             }
         }
@@ -1407,25 +1535,70 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         return cached;
     }
 
+    private void RegisterVisiblePreview(LogItemViewModel item)
+    {
+        if (item.PreviewId is long pid)
+            _visibleLogByPreviewId[pid] = item;
+    }
+
+    private void UnregisterVisiblePreview(long? previewId, LogItemViewModel item)
+    {
+        if (previewId is long pid &&
+            _visibleLogByPreviewId.TryGetValue(pid, out var existing) &&
+            ReferenceEquals(existing, item))
+        {
+            _visibleLogByPreviewId.Remove(pid);
+        }
+    }
+
+    private void EvictVisibleThumbnailForPreview(long previewId)
+    {
+        if (_visibleLogByPreviewId.Remove(previewId, out var item) && item.PreviewId == previewId)
+            item.ClearThumbnail();
+    }
+
+    private void RemoveOldestVisibleLog()
+    {
+        if (VisibleLogs.Count == 0)
+            return;
+        var removed = VisibleLogs[0];
+        UnregisterVisiblePreview(removed.PreviewId, removed);
+        VisibleLogs.RemoveAt(0);
+    }
+
     private void RemoveCachedPreview(long previewId)
     {
         if (_previewCache.Remove(previewId, out var slot) && slot.OrderNode.List is not null)
             _previewOrder.Remove(slot.OrderNode);
+        EvictVisibleThumbnailForPreview(previewId);
     }
 
     private void TrimPreviewCacheToCap(int maxThumbs)
     {
         if (maxThumbs <= 0)
         {
-            _previewCache.Clear();
-            _previewOrder.Clear();
+            if (_previewCache.Count > 0)
+            {
+                foreach (var previewId in _previewCache.Keys)
+                    EvictVisibleThumbnailForPreview(previewId);
+                _previewCache.Clear();
+                _previewOrder.Clear();
+            }
+            if (_visibleLogByPreviewId.Count > 0)
+            {
+                foreach (var item in _visibleLogByPreviewId.Values.ToArray())
+                    item.ClearThumbnail();
+                _visibleLogByPreviewId.Clear();
+            }
             return;
         }
 
         while (_previewCache.Count > maxThumbs && _previewOrder.First is { } oldest)
         {
+            var evictedId = oldest.Value;
             _previewOrder.RemoveFirst();
-            _previewCache.Remove(oldest.Value);
+            _previewCache.Remove(evictedId);
+            EvictVisibleThumbnailForPreview(evictedId);
         }
     }
 
@@ -1441,7 +1614,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             cachedPreview?.PreviewId,
             cachedPreview?.Thumbnail,
             ResolveCachedPreviewJpeg,
-            dateFormat);
+            dateFormat,
+            hadThumbnail: cachedPreview is not null || record.PreviewId.HasValue);
 
     public void AppendLogOnUiThread(HaaLogEntry entry)
     {
@@ -1449,6 +1623,10 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             return;
 
         var cachedPreview = StorePreviewInCache(entry.Thumbnail);
+        var maxThumbs = GetMaxPreviewCacheCount();
+        if (_previewCache.Count > maxThumbs)
+            TrimPreviewCacheToCap(maxThumbs);
+
         var record = new StoredLogRecord(
             Timestamp: entry.Timestamp,
             Level: entry.Level,
@@ -1485,17 +1663,25 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             var last = VisibleLogs[^1];
             if (!last.IsSectionDivider && last.Level == record.Level && string.Equals(last.Message, record.Message, StringComparison.Ordinal))
             {
-                last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail);
+                var prevPreviewId = last.PreviewId;
+                last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail, hadNewerThumbnail: record.PreviewId.HasValue);
+                if (last.PreviewId != prevPreviewId)
+                {
+                    UnregisterVisiblePreview(prevPreviewId, last);
+                    RegisterVisiblePreview(last);
+                }
                 if (_isLogViewPinnedToBottom)
                     TrimOldThumbnails();
                 return;
             }
         }
 
-        VisibleLogs.Add(CreateLogItemViewModel(record, cachedPreview, fmt));
+        var item = CreateLogItemViewModel(record, cachedPreview, fmt);
+        VisibleLogs.Add(item);
+        RegisterVisiblePreview(item);
         var activeCap = _isLogViewPinnedToBottom ? DefaultVisibleLogCap : UnpinnedVisibleLogCeiling;
         while (VisibleLogs.Count > activeCap)
-            VisibleLogs.RemoveAt(0);
+            RemoveOldestVisibleLog();
         if (_isLogViewPinnedToBottom)
             TrimOldThumbnails();
     }
@@ -1505,6 +1691,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         var maxThumbs = GetMaxPreviewCacheCount();
         TrimPreviewCacheToCap(maxThumbs);
 
+        _visibleLogByPreviewId.Clear();
         VisibleLogs.Clear();
         var fmt = _configStore.Current.Ui.LogDateFormat;
         foreach (var record in _rawLogs)
@@ -1521,11 +1708,19 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
                 var last = VisibleLogs[^1];
                 if (!last.IsSectionDivider && last.Level == record.Level && string.Equals(last.Message, record.Message, StringComparison.Ordinal))
                 {
-                    last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail);
+                    var prevPreviewId = last.PreviewId;
+                    last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail, hadNewerThumbnail: record.PreviewId.HasValue);
+                    if (last.PreviewId != prevPreviewId)
+                    {
+                        UnregisterVisiblePreview(prevPreviewId, last);
+                        RegisterVisiblePreview(last);
+                    }
                     continue;
                 }
             }
-            VisibleLogs.Add(CreateLogItemViewModel(record, cachedPreview, fmt));
+            var item = CreateLogItemViewModel(record, cachedPreview, fmt);
+            VisibleLogs.Add(item);
+            RegisterVisiblePreview(item);
         }
         TrimOldThumbnails();
     }
@@ -1542,19 +1737,28 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             if (item.PreviewId is long pid)
             {
                 if (!_previewCache.ContainsKey(pid))
-                    item.ClearThumbnails();
+                {
+                    UnregisterVisiblePreview(pid, item);
+                    item.ClearThumbnail();
+                }
                 else if (item.HasThumbnail)
+                {
                     thumbIndices.Add(i);
+                }
             }
             else if (item.HasThumbnail)
             {
-                item.ClearThumbnails();
+                item.ClearThumbnail();
             }
         }
 
         var excess = thumbIndices.Count - maxThumbs;
         for (int i = 0; i < excess; i++)
-            VisibleLogs[thumbIndices[i]].ClearThumbnails();
+        {
+            var item = VisibleLogs[thumbIndices[i]];
+            UnregisterVisiblePreview(item.PreviewId, item);
+            item.ClearThumbnail();
+        }
     }
 
     private void PreviewLogScreenshot(LogItemViewModel? item)
@@ -1580,10 +1784,12 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     private void ClearLogs()
     {
         lock (_pendingLogLock)
+        {
             _pendingLogs.Clear();
+            _pendingImageIndices.Clear();
+        }
         _rawLogs.Clear();
-        _previewCache.Clear();
-        _previewOrder.Clear();
+        TrimPreviewCacheToCap(0);
         VisibleLogs.Clear();
         _dialogs.ShowToast("HAA", "已清空运行日志", systemNotify: false);
     }

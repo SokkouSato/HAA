@@ -141,6 +141,7 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly IScheduledTaskCommandRunner? _scheduledTaskCommandRunner;
     private readonly Func<string>? _exePathProvider;
     private readonly SemaphoreSlim _scheduleSyncGate = new(1, 1);
+    private readonly ResourceHotfixHintStore _hotfixHintStore;
 
     private string _searchQuery = "";
     private string _accentColorInput = "#F0A020";
@@ -159,6 +160,8 @@ public sealed class SettingsViewModel : ObservableObject
     private UpdateCheckResult? _lastCheckResult;
     private UpdateCheckResult? _lastResourceCheckResult;
     private CombinedUpdateCheckResult? _lastCombinedCheckResult;
+    private DeferredResourceHotfixHint? _deferredResourceHotfix;
+    private string _deferredResourceHotfixNotice = "";
 
     public ConnectionViewModel Connection { get; }
     public ObservableCollection<SettingsCategoryItem> Categories { get; } = [];
@@ -256,6 +259,7 @@ public sealed class SettingsViewModel : ObservableObject
         Func<string>? exePathProvider = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
+        _hotfixHintStore = new ResourceHotfixHintStore(_appRoot);
         _configStore = configStore;
         _interfaceDoc = interfaceDoc;
         Connection = connection;
@@ -315,6 +319,7 @@ public sealed class SettingsViewModel : ObservableObject
         OpenAnnouncementCommand = new RelayCommand(OpenAnnouncement);
 
         ApplyFilter();
+        CheckDeferredResourceHotfixOnStartup();
     }
 
     public AsyncRelayCommand CheckUpdateCommand { get; }
@@ -1301,6 +1306,96 @@ public sealed class SettingsViewModel : ObservableObject
     public bool HasPendingUpdate => _updateService.Pending is not null;
     public bool LastResourceCoveredBySoftwareFullPackage => _lastCombinedCheckResult?.ResourceCoveredBySoftwareFullPackage == true;
     public long LastSavedResourceBytes => _lastCombinedCheckResult?.SavedResourceBytes ?? 0;
+    public bool HasDeferredResourceHotfix => _deferredResourceHotfix is not null;
+    public DeferredResourceHotfixHint? DeferredResourceHotfix => _deferredResourceHotfix;
+    public string DeferredResourceHotfixNotice
+    {
+        get => _deferredResourceHotfixNotice;
+        private set => SetProperty(ref _deferredResourceHotfixNotice, value);
+    }
+
+    public void CheckDeferredResourceHotfixOnStartup()
+    {
+        var hint = _hotfixHintStore.LoadIfStillApplicable(ResourceVersion);
+        if (hint is null)
+        {
+            ClearDeferredResourceHotfixState(clearStore: false);
+            return;
+        }
+
+        _deferredResourceHotfix = hint;
+        OnPropertyChanged(nameof(HasDeferredResourceHotfix));
+        OnPropertyChanged(nameof(DeferredResourceHotfix));
+
+        if (HasHigherPrecedenceSoftwarePending(out var pendingSoft))
+        {
+            var notice = $"已暂存软件更新；软件更新完成后将提示安装最新资源热修 {hint.ResourceVersion}";
+            DeferredResourceHotfixNotice = notice;
+            if (string.IsNullOrWhiteSpace(UpdateStatus))
+                UpdateStatus = notice;
+            var softTag = string.IsNullOrWhiteSpace(pendingSoft!.TargetVersion)
+                ? ""
+                : $" v{pendingSoft.TargetVersion.TrimStart('v', 'V')}";
+            _onUpdateBannerChanged($"已暂存软件更新{softTag}；软件更新完成后将提示安装最新资源热修 {hint.ResourceVersion}");
+            return;
+        }
+
+        var readyNotice = $"软件更新已完成，有待安装的最新资源热修 {hint.ResourceVersion}，请点击「检查更新」安装。";
+        DeferredResourceHotfixNotice = readyNotice;
+        UpdateStatus = readyNotice;
+        _onUpdateBannerChanged($"有待安装的最新资源热修 {hint.ResourceVersion}，请点击检查更新");
+    }
+
+    private bool HasHigherPrecedenceSoftwarePending(out PendingUpdateRecord? pending)
+    {
+        pending = _updateService.Pending;
+        if (pending is null || string.IsNullOrWhiteSpace(pending.PackagePath) || !File.Exists(pending.PackagePath))
+        {
+            pending = null;
+            return false;
+        }
+
+        return PendingUpdateStore.GetPackageTypePriority(pending.PackageType) >
+               PendingUpdateStore.GetPackageTypePriority("resource");
+    }
+
+    private void RecordDeferredResourceHotfix(string resourceVersion, string targetSoftwareVersion, string? notes = null)
+    {
+        var summary = SummarizeReleaseNotes(notes);
+        var hint = _hotfixHintStore.Save(resourceVersion, targetSoftwareVersion, summary);
+        _deferredResourceHotfix = hint;
+        var notice = $"已暂存软件更新；软件更新完成后将提示安装最新资源热修 {hint.ResourceVersion}";
+        DeferredResourceHotfixNotice = notice;
+        UpdateStatus = notice;
+        OnPropertyChanged(nameof(HasDeferredResourceHotfix));
+        OnPropertyChanged(nameof(DeferredResourceHotfix));
+        _onUpdateBannerChanged(notice);
+    }
+
+    private void ClearDeferredResourceHotfixState(bool clearStore)
+    {
+        if (clearStore)
+            _hotfixHintStore.Clear();
+
+        var hadHint = _deferredResourceHotfix is not null;
+        _deferredResourceHotfix = null;
+        DeferredResourceHotfixNotice = "";
+        if (hadHint)
+        {
+            OnPropertyChanged(nameof(HasDeferredResourceHotfix));
+            OnPropertyChanged(nameof(DeferredResourceHotfix));
+        }
+    }
+
+    private static string SummarizeReleaseNotes(string? notes)
+    {
+        if (string.IsNullOrWhiteSpace(notes))
+            return "";
+        var firstLine = notes.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .FirstOrDefault(l => l.Length > 0) ?? "";
+        return firstLine.Length <= 160 ? firstLine : firstLine[..160];
+    }
 
     public async Task CheckUpdateAsync(bool silentIfLatest = false)
     {
@@ -1334,6 +1429,11 @@ public sealed class SettingsViewModel : ObservableObject
                 {
                     if (combined.ResourceCoveredBySoftwareFullPackage)
                     {
+                        if (_deferredResourceHotfix is not null &&
+                            UpdateService.CompareVersions(_deferredResourceHotfix.ResourceVersion, res.LatestVersion) <= 0)
+                        {
+                            ClearDeferredResourceHotfixState(clearStore: true);
+                        }
                         UpdateStatus = $"软件有更新 v{soft.LatestVersion.TrimStart('v', 'V')}（完整包已包含资源 {res.LatestVersion}，自动下载将跳过重复资源包）";
                         _onUpdateBannerChanged($"检测到软件更新：v{soft.LatestVersion.TrimStart('v', 'V')}（已含资源 {res.LatestVersion}）");
                     }
@@ -1358,6 +1458,7 @@ public sealed class SettingsViewModel : ObservableObject
                 }
                 else
                 {
+                    ClearDeferredResourceHotfixState(clearStore: true);
                     UpdateStatus = $"软件（v{HostVersion}）与资源（{ResourceVersion}）均为最新版本。";
                     _onUpdateBannerChanged("");
                     if (!silentIfLatest)
@@ -1370,16 +1471,44 @@ public sealed class SettingsViewModel : ObservableObject
                 if (soft.HasUpdate && soft.SelectedAsset is not null)
                 {
                     await DownloadUpdateAsync();
-                    // Skip downloading the separate resource package when the full software package already covers the target resource version.
+                    // Skip downloading the separate resource package when the full software package already covers the target resource version,
+                    // OR defer downloading an uncovered resource hotfix while a higher-precedence software update occupies the pending slot.
                     if (res.HasUpdate && res.SelectedAsset is not null && !combined.ResourceCoveredBySoftwareFullPackage)
                     {
-                        await DownloadResourceUpdateAsync();
+                        if (HasHigherPrecedenceSoftwarePending(out var pendingSoft))
+                        {
+                            _dispatcher.Invoke(() => RecordDeferredResourceHotfix(
+                                res.LatestVersion,
+                                pendingSoft!.TargetVersion,
+                                res.Notes));
+                        }
+                        else
+                        {
+                            await DownloadResourceUpdateAsync();
+                        }
                     }
                 }
                 else if (res.HasUpdate && res.SelectedAsset is not null)
                 {
-                    await DownloadResourceUpdateAsync();
+                    if (HasHigherPrecedenceSoftwarePending(out var pendingSoft))
+                    {
+                        _dispatcher.Invoke(() => RecordDeferredResourceHotfix(
+                            res.LatestVersion,
+                            pendingSoft!.TargetVersion,
+                            res.Notes));
+                    }
+                    else
+                    {
+                        await DownloadResourceUpdateAsync();
+                    }
                 }
+            }
+            else if (res.HasUpdate && !combined.ResourceCoveredBySoftwareFullPackage && HasHigherPrecedenceSoftwarePending(out var pendingSoft))
+            {
+                _dispatcher.Invoke(() => RecordDeferredResourceHotfix(
+                    res.LatestVersion,
+                    pendingSoft!.TargetVersion,
+                    res.Notes));
             }
         }
         catch (Exception ex)
@@ -1416,10 +1545,30 @@ public sealed class SettingsViewModel : ObservableObject
 
             _dispatcher.Invoke(() =>
             {
-                UpdateStatus = $"软件更新 {record.TargetVersion}（{record.PackageType.ToUpperInvariant()}）已就绪，点击「立即安装」即可应用。";
                 OnPropertyChanged(nameof(HasPendingUpdate));
                 InstallPendingUpdateCommand.RaiseCanExecuteChanged();
-                _dialogs.ShowToast("HAA", $"软件更新 v{record.TargetVersion.TrimStart('v', 'V')} 已下载就绪", systemNotify: false, durationSeconds: 4.5);
+
+                if (_lastResourceCheckResult?.HasUpdate == true &&
+                    _lastCombinedCheckResult?.ResourceCoveredBySoftwareFullPackage != true)
+                {
+                    RecordDeferredResourceHotfix(
+                        _lastResourceCheckResult.LatestVersion,
+                        record.TargetVersion,
+                        _lastResourceCheckResult.Notes);
+                    _dialogs.ShowToast("HAA", DeferredResourceHotfixNotice, systemNotify: false, durationSeconds: 5.0);
+                }
+                else
+                {
+                    if (_lastResourceCheckResult?.HasUpdate == true &&
+                        _lastCombinedCheckResult?.ResourceCoveredBySoftwareFullPackage == true &&
+                        _deferredResourceHotfix is not null &&
+                        UpdateService.CompareVersions(_deferredResourceHotfix.ResourceVersion, _lastResourceCheckResult.LatestVersion) <= 0)
+                    {
+                        ClearDeferredResourceHotfixState(clearStore: true);
+                    }
+                    UpdateStatus = $"软件更新 {record.TargetVersion}（{record.PackageType.ToUpperInvariant()}）已就绪，点击「立即安装」即可应用。";
+                    _dialogs.ShowToast("HAA", $"软件更新 v{record.TargetVersion.TrimStart('v', 'V')} 已下载就绪", systemNotify: false, durationSeconds: 4.5);
+                }
             });
         }
         catch (Exception ex)
@@ -1440,6 +1589,19 @@ public sealed class SettingsViewModel : ObservableObject
     {
         if (_lastResourceCheckResult?.SelectedAsset is null) return;
 
+        if (HasHigherPrecedenceSoftwarePending(out var pendingSoft))
+        {
+            _dispatcher.Invoke(() =>
+            {
+                RecordDeferredResourceHotfix(
+                    _lastResourceCheckResult.LatestVersion,
+                    pendingSoft!.TargetVersion,
+                    _lastResourceCheckResult.Notes);
+                _dialogs.ShowToast("HAA", DeferredResourceHotfixNotice, systemNotify: false, durationSeconds: 5.0);
+            });
+            return;
+        }
+
         IsDownloadingUpdate = true;
         DownloadProgress = 0;
         UpdateStatus = $"正在下载资源更新 {_lastResourceCheckResult.SelectedAsset.Name}...";
@@ -1459,6 +1621,11 @@ public sealed class SettingsViewModel : ObservableObject
                 if (result.Mode == ResourceUpdateApplyMode.StagedForRestart)
                 {
                     _lastResourceCheckResult = _lastResourceCheckResult with { HasUpdate = false };
+                    if (_deferredResourceHotfix is not null &&
+                        UpdateService.CompareVersions(result.TargetVersion, _deferredResourceHotfix.ResourceVersion) >= 0)
+                    {
+                        ClearDeferredResourceHotfixState(clearStore: true);
+                    }
                     DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
                     OnPropertyChanged(nameof(HasPendingUpdate));
                     InstallPendingUpdateCommand.RaiseCanExecuteChanged();
@@ -1470,13 +1637,21 @@ public sealed class SettingsViewModel : ObservableObject
                 {
                     OnPropertyChanged(nameof(HasPendingUpdate));
                     InstallPendingUpdateCommand.RaiseCanExecuteChanged();
-                    UpdateStatus = result.Message;
-                    _dialogs.ShowToast("HAA", result.Message, systemNotify: false, durationSeconds: 5.0);
+                    RecordDeferredResourceHotfix(
+                        result.TargetVersion,
+                        result.PendingRecord?.TargetVersion ?? "",
+                        _lastResourceCheckResult.Notes);
+                    _dialogs.ShowToast("HAA", DeferredResourceHotfixNotice, systemNotify: false, durationSeconds: 5.0);
                 }
                 else
                 {
                     _resourceVersionOverride = result.TargetVersion;
                     _lastResourceCheckResult = _lastResourceCheckResult with { HasUpdate = false };
+                    if (_deferredResourceHotfix is not null &&
+                        UpdateService.CompareVersions(result.TargetVersion, _deferredResourceHotfix.ResourceVersion) >= 0)
+                    {
+                        ClearDeferredResourceHotfixState(clearStore: true);
+                    }
                     OnPropertyChanged(nameof(ResourceVersion));
                     DownloadResourceUpdateCommand.RaiseCanExecuteChanged();
                     UpdateStatus = result.Message;

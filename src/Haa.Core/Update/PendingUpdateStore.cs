@@ -221,6 +221,9 @@ public sealed class ResourceRollbackStore
             return false;
 
         var record = ReadUnconfirmed();
+        if (record is not null && record.InProgress)
+            return false;
+
         try { File.Delete(UnconfirmedFilePath); } catch { }
 
         if (record is not null)
@@ -232,6 +235,26 @@ public sealed class ResourceRollbackStore
 
         CleanupAllRollbackDirectories();
         return true;
+    }
+
+    public ResourceRollbackResult? TryRollbackIfInterrupted(PendingUpdateStore? pendingStore = null)
+    {
+        var record = ReadUnconfirmed();
+        if (record is null || !record.InProgress)
+            return null;
+
+        var effectivePendingStore = pendingStore ?? new PendingUpdateStore(_rootDirectory);
+        var result = RollbackUnconfirmed("上次资源更新应用中断，未完成写入", effectivePendingStore);
+        if (result.RolledBack)
+        {
+            var pending = effectivePendingStore.Read();
+            if (pending is not null &&
+                string.Equals(pending.PackageType, "resource", StringComparison.OrdinalIgnoreCase))
+            {
+                effectivePendingStore.Clear();
+            }
+        }
+        return result;
     }
 
     public ResourceRollbackResult RollbackUnconfirmed(string reason, PendingUpdateStore? pendingStore = null)
@@ -316,6 +339,9 @@ public sealed class ResourceRollbackStore
             File.Delete(filelistPath);
         }
 
+        // 3.5 Clean up any stray *.haa-tmp staging leftovers from a sudden crash before pruning empty dirs.
+        CleanupStrayTempFiles(assetsRoot);
+
         // 4. Remove newly created empty directories deepest-first (strictly inside assets/).
         if (record.CreatedDirs is not null)
         {
@@ -344,7 +370,9 @@ public sealed class ResourceRollbackStore
 
         var prevHint = string.IsNullOrWhiteSpace(record.PreviousVersion) ? "上一可用版本" : record.PreviousVersion;
         var targetHint = string.IsNullOrWhiteSpace(record.TargetVersion) ? "新资源版本" : record.TargetVersion;
-        var notice = $"资源更新 {targetHint} 首次启动校验失败（{reason}），已自动回滚至 {prevHint}。";
+        var notice = record.InProgress
+            ? $"资源更新 {targetHint} 应用中途异常中断（{reason}），已自动回滚至 {prevHint}。"
+            : $"资源更新 {targetHint} 首次启动校验失败（{reason}），已自动回滚至 {prevHint}。";
 
         try
         {
@@ -413,6 +441,26 @@ public sealed class ResourceRollbackStore
         }
     }
 
+    private void CleanupStrayTempFiles(string assetsRoot)
+    {
+        try
+        {
+            if (Directory.Exists(assetsRoot))
+            {
+                foreach (var tmp in Directory.EnumerateFiles(assetsRoot, "*.haa-tmp", SearchOption.AllDirectories))
+                {
+                    try { File.Delete(tmp); } catch { }
+                }
+            }
+
+            foreach (var tmp in Directory.EnumerateFiles(_rootDirectory, ".filelist.txt.*.haa-tmp", SearchOption.TopDirectoryOnly))
+            {
+                try { File.Delete(tmp); } catch { }
+            }
+        }
+        catch { }
+    }
+
     private void CleanupAllRollbackDirectories()
     {
         try
@@ -453,5 +501,104 @@ public sealed class ResourceRollbackStore
         if (!target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"回滚路径越界：{relative}");
         return target;
+    }
+}
+
+/// <summary>
+/// Persists a deferred uncovered resource hotfix hint at config/resource-hotfix-hint.json
+/// when a higher-precedence software update (full/ota) occupies the single pending update slot.
+/// </summary>
+public sealed class ResourceHotfixHintStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly string _rootDirectory;
+    public string HintFilePath { get; }
+
+    public ResourceHotfixHintStore(string rootDirectory)
+    {
+        _rootDirectory = Path.GetFullPath(rootDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        HintFilePath = Path.Combine(_rootDirectory, "config", "resource-hotfix-hint.json");
+    }
+
+    public DeferredResourceHotfixHint? Load()
+    {
+        if (!File.Exists(HintFilePath))
+            return null;
+
+        try
+        {
+            var hint = JsonSerializer.Deserialize<DeferredResourceHotfixHint>(
+                File.ReadAllText(HintFilePath),
+                JsonOptions);
+            if (hint is null || string.IsNullOrWhiteSpace(hint.ResourceVersion))
+                return null;
+            return hint;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public DeferredResourceHotfixHint? LoadIfStillApplicable(string currentResourceVersion)
+    {
+        var hint = Load();
+        if (hint is null)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(currentResourceVersion) &&
+            UpdateService.CompareVersions(currentResourceVersion, hint.ResourceVersion) >= 0)
+        {
+            Clear();
+            return null;
+        }
+
+        return hint;
+    }
+
+    public void Save(DeferredResourceHotfixHint hint)
+    {
+        if (hint is null) throw new ArgumentNullException(nameof(hint));
+        if (string.IsNullOrWhiteSpace(hint.ResourceVersion))
+            throw new ArgumentException("资源热修版本不能为空。", nameof(hint));
+
+        var dir = Path.GetDirectoryName(HintFilePath)!;
+        Directory.CreateDirectory(dir);
+        var tmp = HintFilePath + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(hint, JsonOptions), new UTF8Encoding(false));
+            File.Move(tmp, HintFilePath, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
+    }
+
+    public DeferredResourceHotfixHint Save(string resourceVersion, string targetSoftwareVersion, string releaseNotesSummary = "")
+    {
+        var hint = new DeferredResourceHotfixHint(
+            (resourceVersion ?? "").Trim(),
+            (targetSoftwareVersion ?? "").Trim(),
+            DateTimeOffset.UtcNow,
+            (releaseNotesSummary ?? "").Trim());
+        Save(hint);
+        return hint;
+    }
+
+    public void Clear()
+    {
+        try
+        {
+            if (File.Exists(HintFilePath))
+                File.Delete(HintFilePath);
+        }
+        catch { }
     }
 }

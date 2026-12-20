@@ -105,6 +105,7 @@
         <Grid Background="{DynamicResource HaaShellOverlayBrush}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
@@ -130,8 +131,30 @@
                 </DockPanel>
             </Border>
 
+            <!-- Optional compact config persistence error bar with one-click retry -->
+            <Border Grid.Row="1"
+                    Visibility="{Binding HasUnsavedConfigChanges, Converter={StaticResource BoolToVis}}"
+                    Background="{DynamicResource HaaBannerErrorBgBrush}"
+                    BorderBrush="{DynamicResource HaaBannerErrorBorderBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="12,6">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right"
+                            Content="重试保存"
+                            Command="{Binding RetrySaveConfigCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Padding="10,2" />
+                    <TextBlock Text="{Binding ConfigSaveErrorMessage}"
+                               Foreground="{DynamicResource HaaLogErrorBrush}"
+                               FontSize="{StaticResource HaaFontBody}"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center"
+                               Margin="0,0,12,0" />
+                </DockPanel>
+            </Border>
+
             <!-- MAA v6.23.2 Four-Tab Underline Navigation -->
-            <TabControl Grid.Row="1"
+            <TabControl Grid.Row="2"
                         x:Name="MainTabControl"
                         SelectedIndex="{Binding SelectedTabIndex}"
                         HorizontalContentAlignment="Stretch"
@@ -173,7 +196,7 @@
 
             <!-- MAA-inspired Slender Top-Right Floating Toast Overlay (auto-dismiss, click to dismiss) -->
             <Border x:Name="ToastHost"
-                    Grid.Row="1"
+                    Grid.Row="2"
                     Visibility="Collapsed"
                     HorizontalAlignment="Right"
                     VerticalAlignment="Top"

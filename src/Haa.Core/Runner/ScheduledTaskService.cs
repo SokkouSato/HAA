@@ -89,14 +89,22 @@ public sealed class ProcessScheduledTaskCommandRunner : IScheduledTaskCommandRun
     }
 }
 
+public sealed record ExternalTriggerDecision(
+    bool ShouldRun,
+    int? ResolvedSlotIndex,
+    ScheduleSlotConfig? Slot,
+    string? DedupKey,
+    string SkipReason);
+
 /// <summary>
-/// Evaluates the 8 daily scheduled slots from ScheduleConfig with per-minute deduplication,
-/// bounded exception backoff + rate-limited error reporting, and true Windows Task Scheduler
+/// Evaluates the 8 daily scheduled slots from ScheduleConfig with per-minute &amp; late-wake catch-up
+/// deduplication, bounded exception backoff + rate-limited error reporting, and true Windows Task Scheduler
 /// wake-task registration (`&lt;WakeToRun&gt;true&lt;/WakeToRun&gt;`).
 /// </summary>
 public sealed class ScheduledTaskService : IDisposable
 {
     public static readonly XNamespace TaskSchedulerNamespace = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+    public static readonly TimeSpan DefaultLateWakeGraceWindow = TimeSpan.FromMinutes(15);
 
     private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan DefaultInitialErrorBackoff = TimeSpan.FromSeconds(5);
@@ -110,10 +118,12 @@ public sealed class ScheduledTaskService : IDisposable
     private readonly TimeSpan _initialErrorBackoff;
     private readonly TimeSpan _maxErrorBackoff;
     private readonly TimeSpan _errorLogMinInterval;
+    private readonly TimeSpan _lateWakeGraceWindow;
     private readonly Action<string, Exception>? _onError;
     private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
     private readonly object _firedLock = new();
     private readonly HashSet<string> _firedKeys = new(StringComparer.Ordinal);
+    private DateTime? _lastEvaluatedLocal;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
 
@@ -128,7 +138,8 @@ public sealed class ScheduledTaskService : IDisposable
         TimeSpan? maxErrorBackoff = null,
         TimeSpan? errorLogMinInterval = null,
         Action<string, Exception>? onError = null,
-        Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
+        TimeSpan? lateWakeGraceWindow = null)
     {
         _getSchedule = getSchedule ?? throw new ArgumentNullException(nameof(getSchedule));
         _clock = clock ?? (() => DateTime.Now);
@@ -137,6 +148,7 @@ public sealed class ScheduledTaskService : IDisposable
         var maxBackoff = maxErrorBackoff is { Ticks: > 0 } mb ? mb : DefaultMaxErrorBackoff;
         _maxErrorBackoff = maxBackoff >= _initialErrorBackoff ? maxBackoff : _initialErrorBackoff;
         _errorLogMinInterval = errorLogMinInterval is { Ticks: >= 0 } lm ? lm : DefaultErrorLogMinInterval;
+        _lateWakeGraceWindow = lateWakeGraceWindow is { Ticks: >= 0 } gw ? gw : DefaultLateWakeGraceWindow;
         _onError = onError;
         _delayAsync = delayAsync ?? ((delay, ct) => Task.Delay(delay, ct));
     }
@@ -247,6 +259,112 @@ public sealed class ScheduledTaskService : IDisposable
     }
 
     /// <summary>
+    /// Builds the unified canonical deduplication key `(scheduledDate, slotIndex, hour, minute)`
+    /// shared across cold-start `--autorun`, warm IPC forwarded triggers, and regular/late-wake evaluations.
+    /// </summary>
+    public static string BuildDedupKey(DateOnly scheduledDate, int slotIndex, int hour, int minute)
+        => $"{scheduledDate:yyyy-MM-dd}|{slotIndex}|{Math.Clamp(hour, 0, 23):D2}:{Math.Clamp(minute, 0, 59):D2}";
+
+    private void PruneOldFiredKeysLocked(DateTime referenceLocal)
+    {
+        var todayPrefix = referenceLocal.ToString("yyyy-MM-dd");
+        var yesterdayPrefix = referenceLocal.Date.AddDays(-1).ToString("yyyy-MM-dd");
+        _firedKeys.RemoveWhere(k =>
+            !k.StartsWith(todayPrefix, StringComparison.Ordinal) &&
+            !k.StartsWith(yesterdayPrefix, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Validates and atomically claims an external `--autorun` trigger (cold start or warm secondary IPC)
+    /// against the unified `(scheduledDate, slotIndex, hour, minute)` deduplication set and slot enablement rules.
+    /// </summary>
+    public ExternalTriggerDecision TryClaimExternalTrigger(
+        ScheduleTriggerPayload payload,
+        ScheduleConfig? schedule = null)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        if (!payload.AutoRun)
+            return new ExternalTriggerDecision(false, null, null, null, "not_autorun");
+
+        var cfg = schedule ?? _getSchedule();
+        cfg.EnsureSlotCount();
+        var triggerTime = payload.TriggeredAtLocal == default ? _clock() : payload.TriggeredAtLocal;
+
+        lock (_firedLock)
+        {
+            PruneOldFiredKeysLocked(triggerTime);
+
+            if (payload.ScheduleSlotIndex is int idx)
+            {
+                if (idx < 0 || idx >= cfg.Slots.Count)
+                    return new ExternalTriggerDecision(false, null, null, null, "invalid_slot");
+
+                var slot = cfg.Slots[idx];
+                if (!slot.Enabled)
+                    return new ExternalTriggerDecision(false, idx, slot, null, "slot_disabled");
+
+                var h = Math.Clamp(slot.Hour, 0, 23);
+                var m = Math.Clamp(slot.Minute, 0, 59);
+                var scheduledDate = ResolveScheduledDateForExternalTrigger(triggerTime, h, m, _lateWakeGraceWindow);
+                var key = BuildDedupKey(scheduledDate, idx, h, m);
+
+                if (!_firedKeys.Add(key))
+                    return new ExternalTriggerDecision(false, idx, slot, key, "duplicate");
+
+                return new ExternalTriggerDecision(true, idx, slot, key, "");
+            }
+
+            // Bare `--autorun` without `--schedule-slot`: require at least one enabled schedule slot.
+            bool anyEnabled = false;
+            var matchingSlots = new List<(int Index, ScheduleSlotConfig Slot, string Key)>();
+            for (int i = 0; i < cfg.Slots.Count; i++)
+            {
+                var slot = cfg.Slots[i];
+                if (!slot.Enabled) continue;
+                anyEnabled = true;
+
+                var h = Math.Clamp(slot.Hour, 0, 23);
+                var m = Math.Clamp(slot.Minute, 0, 59);
+                if (TryMatchSlotWithinWindow(triggerTime, h, m, _lateWakeGraceWindow, out var matchedDate))
+                {
+                    matchingSlots.Add((i, slot, BuildDedupKey(matchedDate, i, h, m)));
+                }
+            }
+
+            if (!anyEnabled)
+                return new ExternalTriggerDecision(false, null, null, null, "schedule_disabled");
+
+            if (matchingSlots.Count > 0)
+            {
+                int? firstClaimedIdx = null;
+                ScheduleSlotConfig? firstClaimedSlot = null;
+                string? firstClaimedKey = null;
+
+                foreach (var (i, slot, key) in matchingSlots)
+                {
+                    if (_firedKeys.Add(key) && firstClaimedIdx is null)
+                    {
+                        firstClaimedIdx = i;
+                        firstClaimedSlot = slot;
+                        firstClaimedKey = key;
+                    }
+                }
+
+                if (firstClaimedIdx is null)
+                    return new ExternalTriggerDecision(false, matchingSlots[0].Index, matchingSlots[0].Slot, matchingSlots[0].Key, "duplicate");
+
+                return new ExternalTriggerDecision(true, firstClaimedIdx, firstClaimedSlot, firstClaimedKey, "");
+            }
+
+            var fallbackKey = BuildDedupKey(DateOnly.FromDateTime(triggerTime), -1, triggerTime.Hour, triggerTime.Minute);
+            if (!_firedKeys.Add(fallbackKey))
+                return new ExternalTriggerDecision(false, null, null, fallbackKey, "duplicate");
+
+            return new ExternalTriggerDecision(true, null, null, fallbackKey, "");
+        }
+    }
+
+    /// <summary>
     /// Marks the specified slot (or all enabled slots matching the current clock minute)
     /// as already handled so an `--autorun` launch does not double-trigger when the in-process loop starts.
     /// </summary>
@@ -255,19 +373,18 @@ public sealed class ScheduledTaskService : IDisposable
         var cfg = schedule ?? _getSchedule();
         cfg.EnsureSlotCount();
         var now = _clock();
-        var dateKey = now.ToString("yyyy-MM-dd");
 
         lock (_firedLock)
         {
-            _firedKeys.RemoveWhere(k => !k.StartsWith(dateKey, StringComparison.Ordinal));
+            PruneOldFiredKeysLocked(now);
 
             if (slotIndex is int idx && idx >= 0 && idx < cfg.Slots.Count)
             {
                 var slot = cfg.Slots[idx];
                 var h = Math.Clamp(slot.Hour, 0, 23);
                 var m = Math.Clamp(slot.Minute, 0, 59);
-                _firedKeys.Add($"{dateKey}|{idx}|{h:D2}:{m:D2}");
-                _firedKeys.Add($"{dateKey}|{idx}|{now.Hour:D2}:{now.Minute:D2}");
+                var scheduledDate = ResolveScheduledDateForExternalTrigger(now, h, m, _lateWakeGraceWindow);
+                _firedKeys.Add(BuildDedupKey(scheduledDate, idx, h, m));
                 return;
             }
 
@@ -277,46 +394,133 @@ public sealed class ScheduledTaskService : IDisposable
                 if (!slot.Enabled) continue;
                 var h = Math.Clamp(slot.Hour, 0, 23);
                 var m = Math.Clamp(slot.Minute, 0, 59);
-                if (now.Hour == h && now.Minute == m)
-                    _firedKeys.Add($"{dateKey}|{i}|{h:D2}:{m:D2}");
+                if (TryMatchSlotWithinWindow(now, h, m, _lateWakeGraceWindow, out var matchedDate))
+                    _firedKeys.Add(BuildDedupKey(matchedDate, i, h, m));
             }
         }
     }
 
     /// <summary>
-    /// Checks all enabled slots against the current clock minute and returns any newly triggered slots.
+    /// Checks all enabled slots against the current clock minute and late-wake catch-up window
+    /// (when clock advances past a scheduled minute within <see cref="_lateWakeGraceWindow"/>)
+    /// and returns any newly triggered slots.
     /// </summary>
     public IReadOnlyList<(int Index, ScheduleSlotConfig Slot)> EvaluateOnce()
     {
         var cfg = _getSchedule();
         cfg.EnsureSlotCount();
         var now = _clock();
-        var dateKey = now.ToString("yyyy-MM-dd");
 
         var triggered = new List<(int, ScheduleSlotConfig)>();
         lock (_firedLock)
         {
-            // Prune previous-day keys so memory never grows
-            _firedKeys.RemoveWhere(k => !k.StartsWith(dateKey, StringComparison.Ordinal));
+            PruneOldFiredKeysLocked(now);
+            var prev = _lastEvaluatedLocal;
+            var canLateCatchUp = prev.HasValue && now > prev.Value && _lateWakeGraceWindow > TimeSpan.Zero;
 
             for (int i = 0; i < cfg.Slots.Count; i++)
             {
                 var slot = cfg.Slots[i];
                 if (!slot.Enabled) continue;
+
                 var h = Math.Clamp(slot.Hour, 0, 23);
                 var m = Math.Clamp(slot.Minute, 0, 59);
-                if (now.Hour != h || now.Minute != m) continue;
 
-                var key = $"{dateKey}|{i}|{h:D2}:{m:D2}";
+                DateOnly? matchedDate = null;
+
+                // 1. Exact current-minute match
+                if (now.Hour == h && now.Minute == m)
+                {
+                    matchedDate = DateOnly.FromDateTime(now);
+                }
+                // 2. Late-wake catch-up window (handles sleep/resume or timer stall across minute boundaries, including midnight wraparound)
+                else if (canLateCatchUp)
+                {
+                    var prevLocal = prev!.Value;
+                    var todayScheduled = now.Date.AddHours(h).AddMinutes(m);
+                    var yesterdayScheduled = todayScheduled.AddDays(-1);
+
+                    if (IsLateWakeEligible(todayScheduled, prevLocal, now, _lateWakeGraceWindow))
+                    {
+                        matchedDate = DateOnly.FromDateTime(todayScheduled);
+                    }
+                    else if (IsLateWakeEligible(yesterdayScheduled, prevLocal, now, _lateWakeGraceWindow))
+                    {
+                        matchedDate = DateOnly.FromDateTime(yesterdayScheduled);
+                    }
+                }
+
+                if (matchedDate is null) continue;
+
+                var key = BuildDedupKey(matchedDate.Value, i, h, m);
                 if (_firedKeys.Add(key))
                     triggered.Add((i, slot));
             }
+
+            _lastEvaluatedLocal = now;
         }
 
         foreach (var (index, slot) in triggered)
             SlotTriggered?.Invoke(index, slot);
 
         return triggered;
+    }
+
+    private static bool IsLateWakeEligible(
+        DateTime scheduledAt,
+        DateTime prevEvaluated,
+        DateTime now,
+        TimeSpan graceWindow)
+    {
+        if (scheduledAt <= prevEvaluated || scheduledAt > now)
+            return false;
+
+        var lateness = now - scheduledAt;
+        return lateness >= TimeSpan.Zero && lateness <= graceWindow;
+    }
+
+    private static DateOnly ResolveScheduledDateForExternalTrigger(
+        DateTime triggerTime,
+        int hour,
+        int minute,
+        TimeSpan graceWindow)
+    {
+        var todayScheduled = triggerTime.Date.AddHours(hour).AddMinutes(minute);
+        var yesterdayScheduled = todayScheduled.AddDays(-1);
+        if (triggerTime >= yesterdayScheduled && (triggerTime - yesterdayScheduled) <= graceWindow)
+            return DateOnly.FromDateTime(yesterdayScheduled);
+        return DateOnly.FromDateTime(todayScheduled);
+    }
+
+    private static bool TryMatchSlotWithinWindow(
+        DateTime triggerTime,
+        int hour,
+        int minute,
+        TimeSpan graceWindow,
+        out DateOnly matchedDate)
+    {
+        if (triggerTime.Hour == hour && triggerTime.Minute == minute)
+        {
+            matchedDate = DateOnly.FromDateTime(triggerTime);
+            return true;
+        }
+
+        var todayScheduled = triggerTime.Date.AddHours(hour).AddMinutes(minute);
+        if (triggerTime >= todayScheduled && (triggerTime - todayScheduled) <= graceWindow)
+        {
+            matchedDate = DateOnly.FromDateTime(todayScheduled);
+            return true;
+        }
+
+        var yesterdayScheduled = todayScheduled.AddDays(-1);
+        if (triggerTime >= yesterdayScheduled && (triggerTime - yesterdayScheduled) <= graceWindow)
+        {
+            matchedDate = DateOnly.FromDateTime(yesterdayScheduled);
+            return true;
+        }
+
+        matchedDate = default;
+        return false;
     }
 
     /// <summary>

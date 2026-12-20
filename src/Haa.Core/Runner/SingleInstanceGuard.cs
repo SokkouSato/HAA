@@ -1,4 +1,18 @@
+using System.IO.Pipes;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
 namespace Haa.Core.Runner;
+
+/// <summary>
+/// Cross-process IPC payload forwarded from a secondary scheduled `--autorun` launch
+/// to the already-running primary HAA instance.
+/// </summary>
+public sealed record ScheduleTriggerPayload(
+    bool AutoRun,
+    int? ScheduleSlotIndex,
+    DateTime TriggeredAtLocal);
 
 /// <summary>
 /// Parsed startup CLI flags for HAA (including scheduled-wake `--autorun` and `--schedule-slot`).
@@ -83,10 +97,15 @@ public sealed class SingleInstanceGuard : IDisposable
 
     private readonly string _mutexName;
     private readonly string _activationEventName;
+    private readonly string _pipeName;
+    private readonly object _pipeLock = new();
     private Mutex? _mutex;
     private bool _ownsMutex;
     private EventWaitHandle? _activationEvent;
     private RegisteredWaitHandle? _activationWaitHandle;
+    private CancellationTokenSource? _pipeCts;
+    private Task? _pipeLoopTask;
+    private NamedPipeServerStream? _activePipeServer;
     private int _disposed;
 
     public bool IsPrimaryInstance { get; }
@@ -95,9 +114,16 @@ public sealed class SingleInstanceGuard : IDisposable
     {
         _mutexName = mutexName;
         _activationEventName = $"{mutexName}_ACTIVATE";
+        _pipeName = DerivePipeName(mutexName);
         _mutex = mutex;
         _ownsMutex = ownsMutex;
         IsPrimaryInstance = ownsMutex;
+    }
+
+    private static string DerivePipeName(string mutexName)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(mutexName));
+        return $"HAA_IPC_{Convert.ToHexString(hash.AsSpan(0, 8))}";
     }
 
     public static SingleInstanceGuard TryAcquire(string? mutexName = null)
@@ -125,34 +151,188 @@ public sealed class SingleInstanceGuard : IDisposable
     /// Starts listening for activation signals from secondary interactive launches.
     /// </summary>
     public void StartActivationListener(Action onActivationRequested)
+        => StartActivationListener(onActivationRequested, onScheduleTriggerReceived: null);
+
+    /// <summary>
+    /// Starts listening for activation signals and optional cross-process schedule trigger
+    /// IPC payloads forwarded by secondary `--autorun` launches.
+    /// </summary>
+    public void StartActivationListener(
+        Action onActivationRequested,
+        Action<ScheduleTriggerPayload>? onScheduleTriggerReceived)
     {
-        if (!IsPrimaryInstance || Volatile.Read(ref _disposed) != 0 || _activationEvent is not null)
+        if (!IsPrimaryInstance || Volatile.Read(ref _disposed) != 0)
             return;
 
-        try
+        if (_activationEvent is null)
         {
-            _activationEvent = new EventWaitHandle(
-                initialState: false,
-                mode: EventResetMode.AutoReset,
-                name: _activationEventName);
-            _activationWaitHandle = ThreadPool.RegisterWaitForSingleObject(
-                _activationEvent,
-                (_, timedOut) =>
-                {
-                    if (!timedOut && Volatile.Read(ref _disposed) == 0)
+            try
+            {
+                _activationEvent = new EventWaitHandle(
+                    initialState: false,
+                    mode: EventResetMode.AutoReset,
+                    name: _activationEventName);
+                _activationWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+                    _activationEvent,
+                    (_, timedOut) =>
                     {
-                        try { onActivationRequested(); } catch { }
-                    }
-                },
-                state: null,
-                millisecondsTimeOutInterval: Timeout.Infinite,
-                executeOnlyOnce: false);
+                        if (!timedOut && Volatile.Read(ref _disposed) == 0)
+                        {
+                            try { onActivationRequested(); } catch { }
+                        }
+                    },
+                    state: null,
+                    millisecondsTimeOutInterval: Timeout.Infinite,
+                    executeOnlyOnce: false);
+            }
+            catch
+            {
+                _activationEvent?.Dispose();
+                _activationEvent = null;
+            }
         }
-        catch
+
+        if (onScheduleTriggerReceived is not null)
         {
-            _activationEvent?.Dispose();
-            _activationEvent = null;
+            StartScheduleTriggerPipeListener(onScheduleTriggerReceived);
         }
+    }
+
+    private void StartScheduleTriggerPipeListener(Action<ScheduleTriggerPayload> onScheduleTriggerReceived)
+    {
+        lock (_pipeLock)
+        {
+            if (_pipeCts is not null || Volatile.Read(ref _disposed) != 0)
+                return;
+
+            NamedPipeServerStream? initialServer = null;
+            CancellationTokenSource? cts = null;
+            try
+            {
+                // Create the first listening pipe server synchronously before returning
+                // so immediate secondary launches never race server creation.
+                initialServer = CreatePipeServerStream(_pipeName);
+                cts = new CancellationTokenSource();
+                _activePipeServer = initialServer;
+                _pipeCts = cts;
+                var token = cts.Token;
+                _pipeLoopTask = Task.Run(() => RunPipeListenerLoopAsync(initialServer, onScheduleTriggerReceived, token));
+            }
+            catch
+            {
+                TryDisposePipe(initialServer);
+                cts?.Dispose();
+                _activePipeServer = null;
+                _pipeCts = null;
+            }
+        }
+    }
+
+    private static NamedPipeServerStream CreatePipeServerStream(string pipeName)
+        => new(
+            pipeName,
+            PipeDirection.In,
+            NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
+
+    private async Task RunPipeListenerLoopAsync(
+        NamedPipeServerStream? initialServer,
+        Action<ScheduleTriggerPayload> onScheduleTriggerReceived,
+        CancellationToken token)
+    {
+        NamedPipeServerStream? current = initialServer;
+        while (!token.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
+        {
+            if (current is null)
+            {
+                try
+                {
+                    current = CreatePipeServerStream(_pipeName);
+                    lock (_pipeLock)
+                        _activePipeServer = current;
+                }
+                catch
+                {
+                    break;
+                }
+            }
+
+            try
+            {
+                await current.WaitForConnectionAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch
+            {
+                TryDisposePipe(current);
+                current = null;
+                continue;
+            }
+
+            var connected = current;
+            current = null;
+
+            // Pre-create next listening server immediately so rapid back-to-back IPC clients never race.
+            if (!token.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
+            {
+                try
+                {
+                    current = CreatePipeServerStream(_pipeName);
+                    lock (_pipeLock)
+                        _activePipeServer = current;
+                }
+                catch
+                {
+                    current = null;
+                }
+            }
+
+            try
+            {
+                using (connected)
+                {
+                    using var reader = new StreamReader(
+                        connected,
+                        Encoding.UTF8,
+                        detectEncodingFromByteOrderMarks: false,
+                        bufferSize: 1024,
+                        leaveOpen: true);
+                    var json = await reader.ReadToEndAsync(token).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(json))
+                    {
+                        var payload = JsonSerializer.Deserialize<ScheduleTriggerPayload>(json);
+                        if (payload is not null && Volatile.Read(ref _disposed) == 0)
+                        {
+                            try { onScheduleTriggerReceived(payload); } catch { }
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                // Ignore malformed or prematurely closed client payloads cleanly.
+            }
+        }
+
+        TryDisposePipe(current);
+    }
+
+    private static void TryDisposePipe(NamedPipeServerStream? pipe)
+    {
+        if (pipe is null) return;
+        try { pipe.Dispose(); } catch { }
     }
 
     /// <summary>
@@ -174,10 +354,46 @@ public sealed class SingleInstanceGuard : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Forwards a structured schedule trigger payload to the existing primary instance over
+    /// the per-mutex named pipe (falling back to the activation event for non-AutoRun payloads).
+    /// </summary>
+    public bool TrySignalPrimaryInstance(ScheduleTriggerPayload payload, int timeoutMs = 1500)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var effectiveTimeout = Math.Clamp(timeoutMs, 100, 15000);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", _pipeName, PipeDirection.Out, PipeOptions.None);
+            client.Connect(effectiveTimeout);
+            var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+            client.Write(bytes, 0, bytes.Length);
+            client.Flush();
+            return true;
+        }
+        catch
+        {
+            return !payload.AutoRun && TrySignalPrimaryInstance();
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
+
+        CancellationTokenSource? pipeCts;
+        NamedPipeServerStream? activePipe;
+        lock (_pipeLock)
+        {
+            pipeCts = _pipeCts;
+            _pipeCts = null;
+            activePipe = _activePipeServer;
+            _activePipeServer = null;
+        }
+        try { pipeCts?.Cancel(); } catch { }
+        TryDisposePipe(activePipe);
+        try { pipeCts?.Dispose(); } catch { }
 
         var waitHandle = _activationWaitHandle;
         _activationWaitHandle = null;

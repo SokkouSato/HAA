@@ -6,6 +6,24 @@
 
 <!-- 合并变更时在此补充用户可感知的变化。发版时保留“未发布”模块并更新文末链接。 -->
 
+## [2.2.0-canary.2] - 2026-12-20
+
+资源 `v1.0.7` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.2)
+
+### 变更
+
+- 现在运行日志在缩略图被淘汰后会同步清理界面引用并保留占位提示，同时在日志积压时对挂起的预览帧施加背压，避免持续运行时的内存增长。
+- 现在存在待安装的软件全量更新时，会延后独立的资源热更新下载并记录提示；待软件更新完成后再按需提醒。
+- 更新随包公告文案，移除已过时的编队提示，资源版本相应递增至 `v1.0.7`。
+
+### 修复
+
+- 修复已有实例运行时通过 `--autorun` 触发定时任务无法正确唤醒主实例的问题，新增命名管道 IPC 转发，并支持迟到唤醒补跑与触发去重。
+- 增强资源更新器的崩溃安全标记与全量未受管资产冲突检查，中断重启时可自动回滚并清理残留临时文件。
+- 修复配置保存并发竞态，改为主线程不可变快照写入，并在写入失败时在主窗口顶部显示错误横幅与重试按钮，防止未保存状态丢失。
+
+> **提示**　建议先备份 `config` 和 `data`，解压到新目录试用。
+
 ## [2.2.0-canary.1] - 2026-12-19
 
 资源 `v1.0.6` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.1)
@@ -122,7 +140,8 @@
 
 - 现在战斗前体力补给失败时会返回主页。
 
-[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.1...main
+[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.2...main
+[2.2.0-canary.2]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.1...v2.2.0-canary.2
 [2.2.0-canary.1]: https://github.com/SokkouSato/HAA/compare/v2.1.3...v2.2.0-canary.1
 [2.1.3]: https://github.com/SokkouSato/HAA/compare/v2.1.2...v2.1.3
 [2.1.2]: https://github.com/SokkouSato/HAA/compare/v2.1.1...v2.1.2

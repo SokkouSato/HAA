@@ -852,32 +852,52 @@
                                                            FontSize="{StaticResource HaaFontCaption}"
                                                            Foreground="{DynamicResource HaaTextSecondaryBrush}"
                                                            HorizontalAlignment="Center" />
-                                                <Button Visibility="{Binding HasThumbnail, Converter={StaticResource BoolToVis}}"
-                                                        Command="{Binding DataContext.PreviewLogScreenshotCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                        CommandParameter="{Binding}"
-                                                        Background="Transparent"
-                                                        BorderThickness="0"
-                                                        Padding="0"
-                                                        Margin="0,4,0,2"
-                                                        Cursor="Hand"
-                                                        ToolTipService.InitialShowDelay="180">
-                                                    <Button.ToolTip>
-                                                        <ToolTip Padding="6">
-                                                            <Image Source="{Binding Thumbnail}" MaxWidth="320" MaxHeight="180" Stretch="Uniform"
+                                                <Grid Visibility="{Binding HadThumbnail, Converter={StaticResource BoolToVis}}"
+                                                      Width="70"
+                                                      Height="40"
+                                                      HorizontalAlignment="Center"
+                                                      Margin="0,4,0,2">
+                                                    <Button Visibility="{Binding HasThumbnail, Converter={StaticResource BoolToVis}}"
+                                                            Command="{Binding DataContext.PreviewLogScreenshotCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                            CommandParameter="{Binding}"
+                                                            Background="Transparent"
+                                                            BorderThickness="0"
+                                                            Padding="0"
+                                                            HorizontalAlignment="Stretch"
+                                                            VerticalAlignment="Stretch"
+                                                            Cursor="Hand"
+                                                            ToolTipService.InitialShowDelay="180">
+                                                        <Button.ToolTip>
+                                                            <ToolTip Padding="6">
+                                                                <Image Source="{Binding Thumbnail}" MaxWidth="320" MaxHeight="180" Stretch="Uniform"
+                                                                       RenderOptions.BitmapScalingMode="HighQuality" />
+                                                            </ToolTip>
+                                                        </Button.ToolTip>
+                                                        <Border CornerRadius="3"
+                                                                ClipToBounds="True"
+                                                                BorderBrush="{DynamicResource HaaBorderBrush}"
+                                                                BorderThickness="1">
+                                                            <Image Source="{Binding Thumbnail}"
+                                                                   Width="68"
+                                                                   Height="38"
+                                                                   Stretch="UniformToFill"
                                                                    RenderOptions.BitmapScalingMode="HighQuality" />
-                                                        </ToolTip>
-                                                    </Button.ToolTip>
-                                                    <Border CornerRadius="3"
-                                                            ClipToBounds="True"
+                                                        </Border>
+                                                    </Button>
+                                                    <Border Visibility="{Binding HasEvictedThumbnail, Converter={StaticResource BoolToVis}}"
+                                                            CornerRadius="3"
+                                                            Background="{DynamicResource HaaSubtleSurfaceBrush}"
                                                             BorderBrush="{DynamicResource HaaBorderBrush}"
-                                                            BorderThickness="1">
-                                                        <Image Source="{Binding Thumbnail}"
-                                                               Width="68"
-                                                               Height="38"
-                                                               Stretch="UniformToFill"
-                                                               RenderOptions.BitmapScalingMode="HighQuality" />
+                                                            BorderThickness="1"
+                                                            ToolTip="历史缩略图已释放以节省内存">
+                                                        <TextBlock Text="已释放"
+                                                                   FontSize="{StaticResource HaaFontCaption}"
+                                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                   HorizontalAlignment="Center"
+                                                                   VerticalAlignment="Center"
+                                                                   Opacity="0.72" />
                                                     </Border>
-                                                </Button>
+                                                </Grid>
                                                 <TextBlock Text="{Binding DurationText}"
                                                            Visibility="{Binding HasDuration, Converter={StaticResource BoolToVis}}"
                                                            FontSize="{StaticResource HaaFontCaption}"
