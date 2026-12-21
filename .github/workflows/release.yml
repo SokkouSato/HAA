@@ -70,14 +70,20 @@ jobs:
       # The released catalog uses LF. Preserve it on Windows so checkout alone
       # cannot change the asset digest or consume a new resource version.
       - name: Preserve catalog line endings from the release baseline
+        shell: python
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $catalog = 'assets/data/tools/heartpick_catalog.json'
-          New-Item -ItemType Directory -Path .git/info -Force | Out-Null
-          Add-Content -LiteralPath .git/info/attributes -Encoding ascii -Value "$catalog text eol=lf"
-          git checkout-index --force -- $catalog
-          git ls-files --eol -- $catalog
+          from pathlib import Path
+          import subprocess
+
+          catalog = 'assets/data/tools/heartpick_catalog.json'
+          original = subprocess.check_output(['git', 'show', 'HEAD:' + catalog])
+          if b'\r\n' in original:
+              raise SystemExit('Expected an LF-only catalog in the Git tree')
+          path = Path(catalog)
+          path.write_bytes(original)
+          if path.read_bytes() != original:
+              raise SystemExit('Catalog differs from committed bytes')
+          subprocess.run(['git', 'ls-files', '--eol', '--', catalog], check=True)
 
       - name: Validate version, channel and source commit
         id: meta
