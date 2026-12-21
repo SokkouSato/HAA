@@ -26,7 +26,7 @@
 
         <Border Grid.Column="1" Background="{DynamicResource HaaBorderBrush}" />
 
-        <!-- Left Navigation Rail (consistent with SettingsView) -->
+        <!-- Left Category Rail -->
         <Border Grid.Column="0" Style="{StaticResource HaaCardBorderStyle}" Padding="10">
             <Grid>
                 <Grid.RowDefinitions>
@@ -66,10 +66,10 @@
                     </Grid>
                 </Border>
 
-                <!-- Filtered Tool List -->
+                <!-- Category List -->
                 <ListBox Grid.Row="1"
-                         ItemsSource="{Binding FilteredDescriptors}"
-                         SelectedItem="{Binding SelectedDescriptor, Mode=TwoWay}"
+                         ItemsSource="{Binding Categories}"
+                         SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
                          Background="Transparent"
                          BorderThickness="0"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -89,7 +89,7 @@
                                             <Grid>
                                                 <Border x:Name="ActiveBar"
                                                         Width="3"
-                                                        Height="18"
+                                                        Height="14"
                                                         CornerRadius="1.5"
                                                         HorizontalAlignment="Left"
                                                         VerticalAlignment="Center"
@@ -121,71 +121,114 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel>
-                                <TextBlock Text="{Binding Title}" FontSize="{StaticResource HaaFontBody}">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Foreground" Value="{DynamicResource HaaTextPrimaryBrush}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                                                    <Setter Property="Foreground" Value="{DynamicResource HaaAccentBrush}" />
-                                                    <Setter Property="FontWeight" Value="SemiBold" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                                <TextBlock Text="{Binding Category}"
-                                           FontSize="{StaticResource HaaFontCaption}"
-                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                           Margin="0,1,0,0" />
-                            </StackPanel>
+                            <TextBlock Text="{Binding}" FontSize="{StaticResource HaaFontBody}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource HaaTextPrimaryBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource HaaAccentBrush}" />
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
-
-                <TextBlock Grid.Row="1"
-                           Text="未找到匹配的工具"
-                           Visibility="{Binding HasFilteredDescriptors, Converter={StaticResource InvBoolToVis}}"
-                           FontSize="{StaticResource HaaFontCaption}"
-                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Top"
-                           Margin="0,24,0,0" />
             </Grid>
         </Border>
 
-        <!-- Right Active Tool Host -->
+        <!-- Right Content Area -->
         <Grid Grid.Column="2">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <Border Grid.Row="0"
-                    Visibility="{Binding SelectedDescriptor, Converter={StaticResource NullToVis}}"
-                    Background="{DynamicResource HaaSurfaceBrush}"
-                    BorderBrush="{DynamicResource HaaBorderBrush}"
-                    BorderThickness="0,0,0,1"
-                    Padding="20,12">
+            <!-- Mode 1: Tool Card List -->
+            <ScrollViewer Visibility="{Binding IsToolOpen, Converter={StaticResource InvBoolToVis}}"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Padding="24,18,24,24">
                 <StackPanel>
-                    <TextBlock Text="{Binding SelectedDescriptor.Title}"
-                               FontSize="{StaticResource HaaFontTitle}"
-                               FontWeight="SemiBold"
-                               Foreground="{DynamicResource HaaTextPrimaryBrush}" />
-                    <TextBlock Text="{Binding SelectedDescriptor.Description}"
-                               FontSize="{StaticResource HaaFontCaption}"
-                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                               TextWrapping="Wrap"
-                               Margin="0,2,0,0" />
-                </StackPanel>
-            </Border>
+                    <ItemsControl ItemsSource="{Binding FilteredDescriptors}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{DynamicResource HaaSurfaceBrush}"
+                                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="16,14"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
 
-            <ContentControl Grid.Row="1"
-                            Content="{Binding CurrentTool}"
-                            Focusable="False"
-                            HorizontalContentAlignment="Stretch"
-                            VerticalContentAlignment="Stretch" />
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                            <TextBlock Text="{Binding Title}"
+                                                       FontSize="{StaticResource HaaFontTitle}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource HaaTextPrimaryBrush}" />
+                                            <TextBlock Text="{Binding Description}"
+                                                       FontSize="{StaticResource HaaFontBody}"
+                                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,4,0,0" />
+                                        </StackPanel>
+
+                                        <Button Grid.Column="1"
+                                                Content="打开"
+                                                Command="{Binding DataContext.OpenToolCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}"
+                                                Style="{StaticResource HaaPrimaryButtonStyle}"
+                                                FontSize="{StaticResource HaaFontBody}"
+                                                Padding="16,6"
+                                                VerticalAlignment="Center" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <TextBlock Text="未找到匹配的工具"
+                               Visibility="{Binding HasFilteredDescriptors, Converter={StaticResource InvBoolToVis}}"
+                               FontSize="{StaticResource HaaFontBody}"
+                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                               HorizontalAlignment="Center"
+                               Margin="0,32,0,0" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Mode 2: Embedded Tool Detail View -->
+            <Grid Visibility="{Binding IsToolOpen, Converter={StaticResource BoolToVis}}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0"
+                        Background="{DynamicResource HaaSurfaceBrush}"
+                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="20,10,24,10">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="返回工具列表"
+                                Command="{Binding BackToListCommand}"
+                                Style="{StaticResource HaaSubtleButtonStyle}"
+                                Margin="0,0,12,0" />
+                        <TextBlock Text="{Binding SelectedDescriptor.Title}"
+                                   FontSize="{StaticResource HaaFontTitle}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <ContentControl Grid.Row="1"
+                                Content="{Binding CurrentTool}"
+                                Focusable="False"
+                                HorizontalContentAlignment="Stretch"
+                                VerticalContentAlignment="Stretch" />
+            </Grid>
         </Grid>
     </Grid>
 </UserControl>

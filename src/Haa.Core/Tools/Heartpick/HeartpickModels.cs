@@ -6,26 +6,12 @@ namespace Haa.Core.Tools.Heartpick;
 public static class HeartpickFormat
 {
     public const string ToolId = "heartpick";
-    public const string V2 = "heartpick-haa-v2";
-    public const string V1 = "heartpick-round-v1";
-    public const int V2SchemaVersion = 2;
+    public const string StateFormat = "heartpick-haa-v2";
+    public const int StateSchemaVersion = 2;
     public const int CatalogSchemaVersion = 1;
     public const int LegacyV1CatalogSize = 643;
     public const string DefaultCatalogRevision = "v1-643";
     public const string LegacyV1Prefix = "legacy_v1:";
-}
-
-public static class HeartpickCodecErrors
-{
-    public const string InvalidJson = "INVALID_JSON";
-    public const string UnsupportedFormat = "UNSUPPORTED_FORMAT";
-    public const string UnsupportedV1CatalogSize = "UNSUPPORTED_V1_CATALOG_SIZE";
-    public const string CatalogUnavailable = "CATALOG_UNAVAILABLE";
-    public const string IdentityNameMismatch = "IDENTITY_NAME_MISMATCH";
-    public const string IndexClosureViolation = "INDEX_CLOSURE_VIOLATION";
-    public const string InvalidRoundData = "INVALID_ROUND_DATA";
-    public const string UnmappableNewCharacters = "UNMAPPABLE_NEW_CHARACTERS";
-    public const string CatalogV1Unavailable = "CATALOG_V1_UNAVAILABLE";
 }
 
 [JsonConverter(typeof(HeartpickModeJsonConverter))]
@@ -66,14 +52,6 @@ public enum HeartpickHistoryFilter
     Top10,
     Ranked,
     Unseen
-}
-
-public enum HeartpickImportMode
-{
-    FullEditable,
-    ReadOnlySnapshot,
-    ReadOnlyIdentityMismatch,
-    Invalid
 }
 
 public sealed record HeartpickCardVariant(
@@ -304,8 +282,8 @@ public sealed class HeartpickRoundRecord
 
 public sealed class HeartpickToolState
 {
-    public string Format { get; set; } = HeartpickFormat.V2;
-    public int SchemaVersion { get; set; } = HeartpickFormat.V2SchemaVersion;
+    public string Format { get; set; } = HeartpickFormat.StateFormat;
+    public int SchemaVersion { get; set; } = HeartpickFormat.StateSchemaVersion;
     public string CatalogRevision { get; set; } = HeartpickFormat.DefaultCatalogRevision;
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -314,30 +292,19 @@ public sealed class HeartpickToolState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public HeartpickRoundRecord? Result { get; set; }
 
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public HeartpickReadOnlySnapshot? ReadOnlySnapshot { get; set; }
-
     public HeartpickToolState Clone() => new()
     {
         Format = Format,
         SchemaVersion = SchemaVersion,
         CatalogRevision = CatalogRevision,
         Draft = Draft?.Clone(),
-        Result = Result?.Clone(),
-        ReadOnlySnapshot = ReadOnlySnapshot is null
-            ? null
-            : new HeartpickReadOnlySnapshot(
-                ReadOnlySnapshot.SourceFormat,
-                ReadOnlySnapshot.SourceCatalogSize,
-                ReadOnlySnapshot.ReasonCode,
-                ReadOnlySnapshot.Message,
-                [.. ReadOnlySnapshot.Rows])
+        Result = Result?.Clone()
     };
 }
 
 public readonly record struct HeartpickRankBand(int Low, int High)
 {
-    public override string ToString() => $"{Low}–{High}";
+    public override string ToString() => $"{Low}-{High}";
 }
 
 public sealed record HeartpickShortlistResult(
@@ -353,43 +320,6 @@ public sealed record HeartpickStandingRow(
     double? Score,
     HeartpickRankBand? Range,
     int? LegacyV1Index = null);
-
-public sealed record HeartpickSnapshotRow(
-    int Rank,
-    int? LegacyId,
-    string Name,
-    double? Score,
-    HeartpickRankBand? Range);
-
-public sealed record HeartpickReadOnlySnapshot(
-    string SourceFormat,
-    int? SourceCatalogSize,
-    string ReasonCode,
-    string Message,
-    IReadOnlyList<HeartpickSnapshotRow> Rows);
-
-public sealed record HeartpickIdentityMismatch(
-    int LegacyId,
-    string? ImportedName,
-    string ExpectedDisplayName,
-    string ExpectedEnglishName,
-    string Detail);
-
-public sealed record HeartpickImportResult(
-    HeartpickImportMode Mode,
-    string SourceFormat,
-    HeartpickRoundRecord? Round,
-    HeartpickToolState? ToolState,
-    HeartpickReadOnlySnapshot? Snapshot,
-    IReadOnlyList<HeartpickIdentityMismatch> Mismatches,
-    string? ErrorCode,
-    string? Message,
-    bool ForecastsReplayed = false,
-    int UnmappedLegacyCount = 0)
-{
-    public bool CanRefine => Mode == HeartpickImportMode.FullEditable && Round is not null;
-    public bool CanResume => Mode == HeartpickImportMode.FullEditable && Round is { Finished: false };
-}
 
 internal sealed class HeartpickModeJsonConverter : JsonConverter<HeartpickMode>
 {

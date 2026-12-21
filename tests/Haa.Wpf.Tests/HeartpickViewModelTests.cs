@@ -60,7 +60,6 @@ public static class HeartpickViewModelTests
 
             vm.FinishEarly();
             Assert.Equal(HeartpickStage.Board, vm.CurrentStage);
-            Assert.False(vm.IsReadOnlyBoard);
             Assert.True(vm.CanRefine);
             Assert.True(vm.BoardRows.Count > 0);
             Assert.True(vm.BoardRows.All(static r => r.HasLocalIcon), "Every board row from 287 named mode must have a local icon.");
@@ -72,15 +71,10 @@ public static class HeartpickViewModelTests
             Assert.True(vm.IsQuickSetup);
             Assert.True(vm.QuickStar5 && vm.QuickStar4 && vm.QuickStar3);
             Assert.False(vm.QuickStar2 || vm.QuickStar1);
-            Assert.False(vm.ShowCoverageNotice, "Coverage notice should be hidden when only 3-5 stars are checked in Quick mode.");
-
-            // Toggling 1-2 star reveals lightweight 558/643 coverage notice
-            vm.QuickStar2 = true;
-            Assert.True(vm.ShowCoverageNotice);
-            Assert.Contains("558/643", vm.CoverageNoticeText);
-            Assert.Contains("287", vm.CoverageNoticeText);
-            vm.QuickStar2 = false;
-            Assert.False(vm.ShowCoverageNotice);
+            vm.QuickStar5 = vm.QuickStar4 = vm.QuickStar3 = false;
+            Assert.False(vm.StartQuickTestCommand.CanExecute(null));
+            vm.QuickStar5 = vm.QuickStar4 = vm.QuickStar3 = true;
+            Assert.True(vm.StartQuickTestCommand.CanExecute(null));
 
             vm.StartQuickTest(seed: 202602);
             Assert.Equal(HeartpickStage.Question, vm.CurrentStage);
@@ -94,7 +88,6 @@ public static class HeartpickViewModelTests
             }
 
             Assert.Equal(HeartpickStage.Board, vm.CurrentStage);
-            Assert.False(vm.IsReadOnlyBoard);
             Assert.True(vm.CanRefine);
             Assert.Equal(50, vm.BoardRows.Count);
             Assert.Equal("#1", vm.BoardRows[0].RankText);
@@ -112,8 +105,6 @@ public static class HeartpickViewModelTests
             vm.OpenCustomSetup();
             Assert.Equal(HeartpickStage.SelectPool, vm.CurrentStage);
             Assert.True(vm.IsCustomSetup);
-            Assert.True(vm.ShowCoverageNotice, "Custom setup must display coverage notice banner.");
-            Assert.Contains("558/643", vm.CoverageNoticeText);
 
             // All 643 entries shown by default; 85 placeholder items all have HasLocalIcon == false and non-empty BadgeText
             Assert.Equal(643, vm.FilteredCustomCount);
@@ -123,7 +114,6 @@ public static class HeartpickViewModelTests
             {
                 Assert.False(p.HasLocalIcon);
                 Assert.False(string.IsNullOrWhiteSpace(p.BadgeText), $"Placeholder '{p.StableId}' must have non-empty BadgeText.");
-                Assert.Equal("无本地头像", p.NoLocalIconTag);
             }
 
             // Guilds (21 + All) and Schools (28 + All)
@@ -176,7 +166,6 @@ public static class HeartpickViewModelTests
                         sawPlaceholderInQuestion = true;
                         Assert.False(card.HasLocalIcon);
                         Assert.False(string.IsNullOrWhiteSpace(card.BadgeText));
-                        Assert.Equal("无本地头像", card.NoLocalIconTag);
                     }
                 }
                 vm.PickCandidate(vm.CurrentQuestionCards[0].StableId);
@@ -272,184 +261,41 @@ public static class HeartpickViewModelTests
             }
         });
 
-        runner.Add("HeartpickVm.V1Import_Id317AndUnmapped_ReadOnlyProtection_AndRejectNewCharV1Export", () =>
+        runner.AddAsync("HeartpickVm.ExportPng_CancelSaveAndReopenLastBoard", async () =>
         {
             using var harness = CreateHarness(repoRoot, interfaceDoc);
             var vm = harness.Vm;
             vm.OnActivated();
-
-            // 1. Valid v1 archive with id=317 (哥布林（火）) + id=346 (美人鱼（冥）) + unmapped 309/605
-            const string validV1 = """
-            {
-              "format": "heartpick-round-v1",
-              "catalog": 643,
-              "pool": [0, 309, 317, 346, 605],
-              "seed": 317346,
-              "mode": "full",
-              "policy": 1,
-              "type": "custom",
-              "start": 0,
-              "end": 10,
-              "finished": true,
-              "log": [
-                { "ids": [317, 346], "kind": "best", "best": 317, "worst": null, "duel": true },
-                { "ids": [309, 605], "kind": "best", "best": 309, "worst": null, "duel": true },
-                { "ids": [0, 317], "kind": "best", "best": 317, "worst": null, "duel": true },
-                { "ids": [0, 309], "kind": "best", "best": 0, "worst": null, "duel": true }
-              ],
-              "ranking": [
-                { "rank": 1, "id": 317, "name": "哥布林（火）", "score": 0.72, "range": [1, 2] },
-                { "rank": 2, "id": 0, "name": "戌孝", "score": 0.25, "range": [1, 3] },
-                { "rank": 3, "id": 309, "name": "Wyrm", "score": 0.10, "range": [2, 4] },
-                { "rank": 4, "id": 605, "name": "Lil' Salomon", "score": -0.35, "range": [3, 5] },
-                { "rank": 5, "id": 346, "name": "美人鱼（冥）", "score": -0.72, "range": [4, 5] }
-              ]
-            }
-            """;
-
-            var okImport = vm.ImportArchiveJson(validV1);
-            Assert.Equal(HeartpickImportMode.FullEditable, okImport.Mode);
-            Assert.Equal(HeartpickStage.Board, vm.CurrentStage);
-            Assert.False(vm.IsReadOnlyBoard);
-            Assert.True(vm.CanRefine);
-            Assert.True(vm.StartRefineCommand.CanExecute(null));
-
-            var goblinRow = vm.BoardRows.FirstOrDefault(r => r.StableId == "goblin:fire");
-            var mermaidRow = vm.BoardRows.FirstOrDefault(r => r.StableId == "mermaid:dark");
-            var wyrmRow = vm.BoardRows.FirstOrDefault(r => r.StableId == "legacy_v1:309");
-            var salomonRow = vm.BoardRows.FirstOrDefault(r => r.StableId == "legacy_v1:605");
-            Assert.NotNull(goblinRow);
-            Assert.Equal("哥布林（火）", goblinRow!.DisplayName);
-            Assert.True(goblinRow.HasLocalIcon);
-            Assert.NotNull(mermaidRow);
-            Assert.Equal("美人鱼（冥）", mermaidRow!.DisplayName);
-            Assert.NotNull(wyrmRow);
-            Assert.Equal("Wyrm", wyrmRow!.DisplayName);
-            Assert.False(wyrmRow.HasLocalIcon);
-            Assert.False(string.IsNullOrWhiteSpace(wyrmRow.BadgeText));
-            Assert.NotNull(salomonRow);
-            Assert.Equal("Lil' Salomon", salomonRow!.DisplayName);
-
-            // Exporting back to v1 and v2 succeeds cleanly
-            Assert.True(vm.TryExportCurrentBoardAsV1(out var exportedV1, out var v1Err, out _));
-            Assert.True(v1Err is null);
-            Assert.Contains("317", exportedV1);
-            Assert.True(vm.TryExportCurrentBoardAsV2(out var exportedV2));
-            Assert.Contains("heartpick-haa-v2", exportedV2);
-
-            // 2. Name-tampered v1 -> ReadOnlyIdentityMismatch protection banner & CanRefine == false
-            const string tamperedV1 = """
-            {
-              "format": "heartpick-round-v1",
-              "catalog": 643,
-              "pool": [0, 317],
-              "seed": 111,
-              "mode": "full",
-              "policy": 1,
-              "type": "custom",
-              "start": 0,
-              "end": 1,
-              "finished": true,
-              "log": [
-                { "ids": [0, 317], "kind": "best", "best": 317, "worst": null, "duel": true }
-              ],
-              "ranking": [
-                { "rank": 1, "id": 317, "name": "美人鱼（冥）", "score": 0.35, "range": [1, 2] },
-                { "rank": 2, "id": 0, "name": "戌孝", "score": -0.35, "range": [1, 2] }
-              ]
-            }
-            """;
-
-            var tamperedResult = vm.ImportArchiveJson(tamperedV1);
-            Assert.Equal(HeartpickImportMode.ReadOnlyIdentityMismatch, tamperedResult.Mode);
-            Assert.Equal(HeartpickStage.Board, vm.CurrentStage);
-            Assert.True(vm.IsReadOnlyBoard);
-            Assert.False(vm.CanRefine);
-            Assert.False(vm.StartRefineCommand.CanExecute(null));
-            Assert.False(vm.CanExportBoard);
-            Assert.False(string.IsNullOrWhiteSpace(vm.ReadOnlyBannerTitle));
-            Assert.False(string.IsNullOrWhiteSpace(vm.ReadOnlyBannerMessage));
-            Assert.Equal(HeartpickCodecErrors.IdentityNameMismatch, vm.ReadOnlyReasonCode);
-            Assert.Equal(2, vm.BoardRows.Count);
-            Assert.Equal("美人鱼（冥）", vm.BoardRows[0].DisplayName);
-
-            // 3. Non-643 catalog v1 -> ReadOnlySnapshot protection banner & CanRefine == false
-            const string wrongCatalogV1 = """
-            {
-              "format": "heartpick-round-v1",
-              "catalog": 644,
-              "pool": [0, 1],
-              "seed": 222,
-              "mode": "full",
-              "policy": 1,
-              "type": "custom",
-              "start": 0,
-              "end": 1,
-              "finished": true,
-              "log": [
-                { "ids": [0, 1], "kind": "best", "best": 0, "worst": null, "duel": true }
-              ],
-              "ranking": [
-                { "rank": 1, "id": 0, "name": "戌孝", "score": 0.35, "range": [1, 2] },
-                { "rank": 2, "id": 1, "name": "志郎", "score": -0.35, "range": [1, 2] }
-              ]
-            }
-            """;
-
-            var wrongCatResult = vm.ImportArchiveJson(wrongCatalogV1);
-            Assert.Equal(HeartpickImportMode.ReadOnlySnapshot, wrongCatResult.Mode);
-            Assert.True(vm.IsReadOnlyBoard);
-            Assert.False(vm.CanRefine);
-            Assert.False(vm.StartRefineCommand.CanExecute(null));
-            Assert.Equal(HeartpickCodecErrors.UnsupportedV1CatalogSize, vm.ReadOnlyReasonCode);
-            Assert.Contains("643", vm.ReadOnlyBannerMessage);
-
-            // 4. Future new character without LegacyV1Index refuses v1 export with UNMAPPABLE_NEW_CHARACTERS
-            var extendedEntries = vm.Catalog!.Entries.ToList();
-            extendedEntries.Add(new HeartpickCharacterEntry(
-                StableId: "future_new_hero",
-                LegacyV1Index: null,
-                Group: "named",
-                HaaKey: "future_new_hero",
-                Named: true,
-                Base: true,
-                Name: "Future New Hero",
-                Cn: "未来新角色",
-                Jp: "",
-                Aliases: [],
-                Guilds: ["summoners"],
-                Schools: ["shinjuku"],
-                Cards: [new HeartpickCardVariant(5, "world", "magic")]));
-            var extendedCatalog = HeartpickCatalog.FromEntries(
-                extendedEntries,
-                catalogRevision: "v1-643+future",
-                legacyV1CatalogSize: HeartpickFormat.LegacyV1CatalogSize);
-            vm.SetCatalogForTest(extendedCatalog);
-
+            Assert.False(vm.ExportBoardImageCommand.CanExecute(null));
             vm.OpenCustomSetup();
-            vm.ClearCustomSelection();
             vm.FilteredCustomItems.First(i => i.StableId == "moritaka").IsSelected = true;
-            vm.FilteredCustomItems.First(i => i.StableId == "future_new_hero").IsSelected = true;
+            vm.FilteredCustomItems.First(i => i.StableId == "legacy_v1:309").IsSelected = true;
             vm.StartCustomTest(seed: 555);
-            vm.PickCandidate(vm.CurrentQuestionCards[0].StableId);
-            Assert.Equal(HeartpickStage.Board, vm.CurrentStage);
+            vm.PickCandidate("moritaka");
+            Assert.True(vm.ExportBoardImageCommand.CanExecute(null));
+            Assert.Equal(2, vm.BoardRows.Count);
+            Assert.True(vm.BoardRows.Any(r => r.Icon is not null));
+            Assert.True(vm.BoardRows.Any(r => r.Icon is null && r.BadgeText.Length > 0));
 
-            bool exportedFutureV1 = vm.TryExportCurrentBoardAsV1(out string blockedJson, out string? blockedErr, out string blockedMsg);
-            Assert.False(exportedFutureV1);
-            Assert.Equal("", blockedJson);
-            Assert.Equal(HeartpickCodecErrors.UnmappableNewCharacters, blockedErr);
-            Assert.Contains("v2", blockedMsg);
+            await vm.ExportBoardImageCommand.ExecuteAsync();
+            Assert.Equal(0, harness.Dialogs.Toasts.Count);
+            var path = Path.Combine(harness.TempDir, "ranking.png");
+            harness.Dialogs.NextSaveFile = path;
+            await vm.ExportBoardImageCommand.ExecuteAsync();
+            Assert.True(File.Exists(path), "Expected an exported PNG.");
+            using var stream = File.OpenRead(path);
+            var image = new System.Windows.Media.Imaging.PngBitmapDecoder(stream,
+                System.Windows.Media.Imaging.BitmapCreateOptions.None,
+                System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames.Single();
+            Assert.True(image.PixelWidth >= 1000 && image.PixelHeight >= 400);
+            Assert.Equal(1, harness.Dialogs.Toasts.Count);
+            Assert.True(vm.CanRefine);
 
-            // Command path must also refuse without writing a file
-            var blockedPath = Path.Combine(harness.TempDir, "should_not_exist_v1.json");
-            harness.Dialogs.NextSaveFile = blockedPath;
-            vm.ExportV1Command.Execute(null);
-            Assert.False(File.Exists(blockedPath), "ExportV1Command must not write a file when UNMAPPABLE_NEW_CHARACTERS occurs.");
-            Assert.Equal(HeartpickCodecErrors.UnmappableNewCharacters, vm.LastExportErrorCode);
-
-            // Native v2 export still succeeds for the new character!
-            Assert.True(vm.TryExportCurrentBoardAsV2(out string futureV2));
-            Assert.Contains("future_new_hero", futureV2);
+            vm.ReturnToHome();
+            Assert.False(vm.ExportBoardImageCommand.CanExecute(null));
+            vm.ViewLastBoardCommand.Execute(null);
+            Assert.True(vm.ExportBoardImageCommand.CanExecute(null));
+            Assert.Equal(2, vm.BoardRows.Count);
         });
 
         runner.Add("HeartpickVm.CorruptStateFile_DegradesCleanly_AndCatalogInvalidationReloads", () =>

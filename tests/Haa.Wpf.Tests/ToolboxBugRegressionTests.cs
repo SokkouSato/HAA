@@ -89,7 +89,7 @@ public static class ToolboxBugRegressionTests
             harness.Vm.Connection.AdbPath = @"C:\adb.exe";
             harness.Vm.Connection.Address = "127.0.0.1:5555";
             harness.Vm.SelectedTabIndex = 2;
-
+            Assert.True(harness.Vm.Toolbox.SelectTool(LiveMonitorToolViewModel.BuiltInToolId));
             var monitor = harness.Vm.Toolbox.TryGetTool<LiveMonitorToolViewModel>(LiveMonitorToolViewModel.BuiltInToolId);
             Assert.NotNull(monitor);
 
@@ -144,6 +144,7 @@ public static class ToolboxBugRegressionTests
             Assert.Equal("127.0.0.1:16384", harness.Vm.Connection.Address);
 
             harness.Vm.SelectedTabIndex = 2;
+            Assert.True(harness.Vm.Toolbox.SelectTool(LiveMonitorToolViewModel.BuiltInToolId));
             var monitor = harness.Vm.Toolbox.TryGetTool<LiveMonitorToolViewModel>(LiveMonitorToolViewModel.BuiltInToolId);
             Assert.NotNull(monitor);
 
@@ -334,6 +335,67 @@ public static class ToolboxBugRegressionTests
         });
 
         // ---- Toolbox Search & Lazy Instantiation regression ----
+        runner.Add("Toolbox.CategoriesAndSearchCombineWithoutOpeningTools", () =>
+        {
+            using var harness = CreateHarness(interfaceDoc);
+            var host = harness.Vm.Toolbox;
+            host.SetHostTabActive(true);
+            Assert.True(host.Categories.SequenceEqual(new[] { "全部", "设备", "维护", "角色" }));
+            Assert.False(host.IsToolOpen);
+            host.SelectedCategory = "角色";
+            Assert.True(host.FilteredDescriptors.Single().OpensInWindow);
+            Assert.Equal("heartpick", host.FilteredDescriptors.Single().Id);
+            host.SearchText = "fps";
+            Assert.False(host.HasFilteredDescriptors);
+
+            host.SelectedCategory = "设备";
+            host.OpenToolCommand.Execute(host.FilteredDescriptors.Single());
+            Assert.True(host.IsToolOpen);
+            Assert.Equal("live_monitor", host.CurrentTool!.ToolId);
+            host.BackToListCommand.Execute(null);
+            Assert.False(host.IsToolOpen);
+            Assert.Equal("设备", host.SelectedCategory);
+            Assert.Equal("fps", host.SearchText);
+        });
+
+        runner.Add("Toolbox.WindowActivationIsIndependentOfTabAndBalancedOnDispose", () =>
+        {
+            var tool = new StubToolboxTool("window");
+            var descriptor = new ToolDescriptor("window", "工具", "角色", "", [], ToolCapabilities.None,
+                _ => tool, OpensInWindow: true);
+            using var harness = CreateHarness(interfaceDoc, toolDescriptors: [descriptor]);
+            var host = harness.Vm.Toolbox;
+            int requests = 0, closeRequests = 0;
+            host.OpenToolWindowRequested += (d, instance) =>
+            {
+                Assert.True(ReferenceEquals(tool, instance));
+                Assert.Equal(descriptor.Id, d.Id);
+                requests++;
+            };
+            host.CloseAllToolWindowsRequested += () =>
+            {
+                closeRequests++;
+                host.NotifyToolWindowClosed(tool.ToolId);
+            };
+            host.SetHostTabActive(true);
+            host.OpenToolCommand.Execute(descriptor);
+            host.OpenToolCommand.Execute(descriptor);
+            Assert.Equal(2, requests);
+            Assert.Equal(1, tool.Activations);
+            Assert.False(host.IsToolOpen);
+            host.SetHostTabActive(false);
+            Assert.Equal(0, tool.Deactivations);
+            host.NotifyToolWindowClosed(tool.ToolId);
+            Assert.Equal(1, tool.Deactivations);
+            Assert.True(host.SelectTool(descriptor.Id));
+            Assert.Equal(2, tool.Activations);
+            host.Dispose();
+            host.Dispose();
+            Assert.Equal(1, closeRequests);
+            Assert.Equal(2, tool.Deactivations);
+            Assert.Equal(1, tool.Disposals);
+        });
+
         runner.Add("Toolbox.LazyInstantiationAndSearchFilter_WorkAccurately", () =>
         {
             using var harness = CreateHarness(interfaceDoc);
@@ -461,9 +523,12 @@ public static class ToolboxBugRegressionTests
     private sealed class StubToolboxTool(string id) : IToolboxTool
     {
         public string ToolId { get; } = id;
-        public void OnActivated() { }
-        public void OnDeactivated() { }
-        public void Dispose() { }
+        public int Activations { get; private set; }
+        public int Deactivations { get; private set; }
+        public int Disposals { get; private set; }
+        public void OnActivated() => Activations++;
+        public void OnDeactivated() => Deactivations++;
+        public void Dispose() => Disposals++;
     }
 
     private sealed class GatedRetentionPolicyService(

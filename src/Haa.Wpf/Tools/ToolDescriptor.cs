@@ -22,7 +22,8 @@ public sealed record ToolDescriptor(
     string Description,
     IReadOnlyList<string> Keywords,
     ToolCapabilities Capabilities,
-    Func<ToolHostContext, IToolboxTool> Factory)
+    Func<ToolHostContext, IToolboxTool> Factory,
+    bool OpensInWindow = false)
 {
     public bool MatchesQuery(string? query)
     {

@@ -36,6 +36,9 @@ public sealed record HeartpickHistoryOption(HeartpickHistoryFilter Value, string
 
 public static class HeartpickPlaceholderHelper
 {
+    public static string DisplayLabel(string name)
+        => name.Replace((char)183, ' ').Trim();
+
     public static string BuildBadgeText(HeartpickCharacterEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
@@ -68,7 +71,7 @@ public static class HeartpickPlaceholderHelper
                 return sb.ToString();
         }
 
-        var tokens = clean.Split([' ', '-', '_', '/', '\'', '·', '.', ':'], StringSplitOptions.RemoveEmptyEntries);
+        var tokens = clean.Split([' ', '-', '_', '/', '\'', (char)183, '.', ':'], StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length >= 2)
         {
             var a = FirstAlphaNum(tokens[0]);
@@ -144,12 +147,9 @@ public sealed class HeartpickCharacterCardVm
 
     public string StableId { get; }
     public string DisplayName { get; }
-    public string SubName { get; }
-    public string MetaSummary { get; }
     public string IconPath { get; }
     public bool HasLocalIcon => !string.IsNullOrWhiteSpace(IconPath);
     public string BadgeText { get; }
-    public string NoLocalIconTag => HasLocalIcon ? "" : "无本地头像";
 
     public BitmapSource? Icon
     {
@@ -167,76 +167,20 @@ public sealed class HeartpickCharacterCardVm
     public HeartpickCharacterCardVm(
         string stableId,
         string displayName,
-        string subName,
-        string metaSummary,
         string iconPath,
         string badgeText,
         int decodeWidth = 144)
     {
         StableId = stableId;
-        DisplayName = displayName;
-        SubName = subName;
-        MetaSummary = metaSummary;
+        DisplayName = HeartpickPlaceholderHelper.DisplayLabel(displayName);
         IconPath = iconPath ?? "";
         BadgeText = string.IsNullOrWhiteSpace(badgeText) ? "??" : badgeText;
         _decodeWidth = decodeWidth;
     }
 
-    public static HeartpickCharacterCardVm FromEntry(
-        HeartpickCharacterEntry entry,
-        HeartpickCatalog catalog,
-        int decodeWidth = 144)
-    {
-        string sub = !string.IsNullOrWhiteSpace(entry.Jp) && !string.Equals(entry.Jp, entry.DisplayName, StringComparison.Ordinal)
-            ? entry.Jp
-            : (!string.Equals(entry.Name, entry.DisplayName, StringComparison.Ordinal) ? entry.Name : "");
-
-        string meta = BuildMetaSummary(entry, catalog);
-        return new HeartpickCharacterCardVm(
-            entry.StableId,
-            entry.DisplayName,
-            sub,
-            meta,
-            entry.IconPath,
-            HeartpickPlaceholderHelper.BuildBadgeText(entry),
-            decodeWidth);
-    }
-
-    internal static string BuildMetaSummary(HeartpickCharacterEntry entry, HeartpickCatalog catalog)
-    {
-        var parts = new List<string>(3);
-        if (entry.Cards.Count > 0)
-        {
-            int maxRarity = 0;
-            foreach (var card in entry.Cards)
-            {
-                if (card.Rarity > maxRarity)
-                    maxRarity = card.Rarity;
-            }
-            if (maxRarity > 0)
-                parts.Add($"{maxRarity}★");
-        }
-        else
-        {
-            parts.Add("无卡面");
-        }
-
-        if (entry.Guilds.Count > 0)
-        {
-            var gKey = entry.Guilds[0];
-            if (catalog.Guilds.TryGetValue(gKey, out var gLabel) && !string.IsNullOrWhiteSpace(gLabel))
-                parts.Add(gLabel);
-        }
-
-        if (entry.Schools.Count > 0)
-        {
-            var sKey = entry.Schools[0];
-            if (catalog.Schools.TryGetValue(sKey, out var sLabel) && !string.IsNullOrWhiteSpace(sLabel))
-                parts.Add(sLabel);
-        }
-
-        return string.Join(" · ", parts);
-    }
+    public static HeartpickCharacterCardVm FromEntry(HeartpickCharacterEntry entry, int decodeWidth)
+        => new(entry.StableId, entry.DisplayName, entry.IconPath,
+            HeartpickPlaceholderHelper.BuildBadgeText(entry), decodeWidth);
 }
 
 public sealed class HeartpickSelectableCharacterVm : ObservableObject
@@ -248,12 +192,9 @@ public sealed class HeartpickSelectableCharacterVm : ObservableObject
 
     public string StableId { get; }
     public string DisplayName { get; }
-    public string SubName { get; }
-    public string MetaSummary { get; }
     public string IconPath { get; }
     public bool HasLocalIcon => !string.IsNullOrWhiteSpace(IconPath);
     public string BadgeText { get; }
-    public string NoLocalIconTag => HasLocalIcon ? "" : "无本地头像";
 
     public BitmapSource? Icon
     {
@@ -281,14 +222,11 @@ public sealed class HeartpickSelectableCharacterVm : ObservableObject
 
     public HeartpickSelectableCharacterVm(
         HeartpickCharacterEntry entry,
-        HeartpickCatalog catalog,
         bool isSelected,
         Action<HeartpickSelectableCharacterVm, bool> onSelectionChanged)
     {
         StableId = entry.StableId;
-        DisplayName = entry.DisplayName;
-        SubName = !string.Equals(entry.Name, entry.DisplayName, StringComparison.Ordinal) ? entry.Name : entry.Jp;
-        MetaSummary = HeartpickCharacterCardVm.BuildMetaSummary(entry, catalog);
+        DisplayName = HeartpickPlaceholderHelper.DisplayLabel(entry.DisplayName);
         IconPath = entry.IconPath ?? "";
         BadgeText = HeartpickPlaceholderHelper.BuildBadgeText(entry);
         _isSelected = isSelected;
@@ -321,8 +259,6 @@ public sealed class HeartpickStandingRowVm
     public string IconPath { get; }
     public bool HasLocalIcon => !string.IsNullOrWhiteSpace(IconPath);
     public string BadgeText { get; }
-    public string NoLocalIconTag => HasLocalIcon ? "" : "无本地头像";
-    public bool IsLegacyUnmapped { get; }
 
     public BitmapSource? Icon
     {
@@ -344,19 +280,17 @@ public sealed class HeartpickStandingRowVm
         double? score,
         HeartpickRankBand? range,
         string iconPath,
-        string badgeText,
-        bool isLegacyUnmapped)
+        string badgeText)
     {
         Rank = rank;
         StableId = stableId;
-        DisplayName = displayName;
+        DisplayName = HeartpickPlaceholderHelper.DisplayLabel(displayName);
         Score = score;
         ScoreText = score.HasValue ? score.Value.ToString("F2", CultureInfo.InvariantCulture) : "—";
         Range = range;
         RangeText = range.HasValue ? range.Value.ToString() : "—";
         IconPath = iconPath ?? "";
         BadgeText = string.IsNullOrWhiteSpace(badgeText) ? "??" : badgeText;
-        IsLegacyUnmapped = isLegacyUnmapped;
     }
 }
 
@@ -369,7 +303,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
 {
     public const string BuiltInToolId = HeartpickFormat.ToolId;
 
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly IReadOnlyList<HeartpickHistoryOption> BuiltInHistoryOptions =
     [
         new(HeartpickHistoryFilter.Any, "上局：不限"),
@@ -394,7 +327,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     private HeartpickInferenceModel? _currentQuestionModel;
     private HeartpickRoundRecord? _boardRound;
     private IReadOnlyList<HeartpickStandingRow> _boardStandings = [];
-    private HeartpickReadOnlySnapshot? _readOnlySnapshot;
 
     private HeartpickStage _currentStage = HeartpickStage.Home;
     private HeartpickPoolSetupMode _poolSetupMode = HeartpickPoolSetupMode.Quick;
@@ -426,15 +358,9 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     private HeartpickHistoryOption _selectedHistoryOption = BuiltInHistoryOptions[0];
     private string _searchQuery = "";
 
-    // Status & Read-only protection state
+    // Status
     private string _catalogWarning = "";
     private string _statusNotice = "";
-    private bool _isReadOnlyBoard;
-    private string _readOnlyBannerTitle = "";
-    private string _readOnlyBannerMessage = "";
-    private string _readOnlyReasonCode = "";
-    private string? _lastExportErrorCode;
-    private string _lastExportMessage = "";
 
     public string ToolId => BuiltInToolId;
 
@@ -465,8 +391,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         OpenCustomSetupCommand = new RelayCommand(OpenCustomSetup);
         ResumeDraftCommand = new RelayCommand(ResumeDraft, () => HasDraft);
         ViewLastBoardCommand = new RelayCommand(ViewLastBoard, () => HasLastResult);
-        ImportJsonCommand = new RelayCommand(ImportFromDialog);
-        RefreshCatalogCommand = new RelayCommand(() => EnsureCatalogLoaded(forceReload: true));
 
         // SelectPool commands
         BackToHomeCommand = new RelayCommand(ReturnToHome);
@@ -493,8 +417,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
 
         // Board commands
         StartRefineCommand = new RelayCommand(StartRefine, () => CanRefine);
-        ExportV2Command = new RelayCommand(ExportV2ToDialog, () => CanExportBoard);
-        ExportV1Command = new RelayCommand(ExportV1ToDialog, () => CanExportBoard);
+        ExportBoardImageCommand = new AsyncRelayCommand(ExportBoardImageAsync, () => CanExportBoard);
     }
 
     // ---- Commands ----
@@ -503,8 +426,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     public RelayCommand OpenCustomSetupCommand { get; }
     public RelayCommand ResumeDraftCommand { get; }
     public RelayCommand ViewLastBoardCommand { get; }
-    public RelayCommand ImportJsonCommand { get; }
-    public RelayCommand RefreshCatalogCommand { get; }
 
     public RelayCommand BackToHomeCommand { get; }
     public RelayCommand StartQuickTestCommand { get; }
@@ -524,8 +445,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     public RelayCommand SaveAndReturnHomeCommand { get; }
 
     public RelayCommand StartRefineCommand { get; }
-    public RelayCommand ExportV2Command { get; }
-    public RelayCommand ExportV1Command { get; }
+    public AsyncRelayCommand ExportBoardImageCommand { get; }
 
     // ---- Stage & Catalog Properties ----
     public HeartpickStage CurrentStage
@@ -539,7 +459,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             OnPropertyChanged(nameof(IsSelectPoolStage));
             OnPropertyChanged(nameof(IsQuestionStage));
             OnPropertyChanged(nameof(IsBoardStage));
-            OnPropertyChanged(nameof(ShowCoverageNotice));
+            NotifyBoardCommands();
         }
     }
 
@@ -558,13 +478,12 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             OnPropertyChanged(nameof(IsQuickSetup));
             OnPropertyChanged(nameof(IsCustomSetup));
             OnPropertyChanged(nameof(SelectPoolTitle));
-            OnPropertyChanged(nameof(ShowCoverageNotice));
         }
     }
 
     public bool IsQuickSetup => PoolSetupMode == HeartpickPoolSetupMode.Quick;
     public bool IsCustomSetup => PoolSetupMode == HeartpickPoolSetupMode.Custom;
-    public string SelectPoolTitle => IsQuickSetup ? "快速测试 · 星级筛选" : "自定义测试 · 筛选角色池";
+    public string SelectPoolTitle => IsQuickSetup ? "快速测试 - 星级筛选" : "自定义测试 - 筛选角色池";
 
     public bool IsCatalogLoaded => _isCatalogLoaded;
     public bool NeedsCatalogReload => _catalogDirty;
@@ -574,16 +493,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     public int NamedCharacterCount => _catalog?.NamedEntries.Count ?? 0;
     public int LocalIconCoveredCount => _catalog?.Entries.Count(static e => e.HasLocalIcon) ?? 0;
     public int PlaceholderOnlyCount => _catalog?.Entries.Count(static e => !e.HasLocalIcon) ?? 0;
-
-    public string CatalogSummaryText => TotalCatalogCount > 0
-        ? $"共收录 {TotalCatalogCount} 项角色（{NamedCharacterCount} 位命名角色，本地头像覆盖 {LocalIconCoveredCount}/{TotalCatalogCount}）"
-        : "正在等待角色目录加载...";
-
-    public bool ShowCoverageNotice =>
-        IsSelectPoolStage && (IsCustomSetup || (IsQuickSetup && (QuickStar1 || QuickStar2)));
-
-    public string CoverageNoticeText =>
-        $"本地图库覆盖 {LocalIconCoveredCount}/{TotalCatalogCount}（{NamedCharacterCount} 位命名角色 100% 覆盖；部分 1–2 星杂兵/NPC 共 {PlaceholderOnlyCount} 项以文字徽章占位展示）。";
 
     public string CatalogWarning
     {
@@ -599,7 +508,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
 
     // ---- Home Draft / Last Result Summary ----
     public bool HasDraft => _persistedState.Draft is { Finished: false };
-    public bool HasLastResult => _persistedState.Result is not null || _persistedState.ReadOnlySnapshot is not null;
+    public bool HasLastResult => _persistedState.Result is not null;
 
     public string DraftSummaryText
     {
@@ -610,7 +519,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
                 return "";
             int done = Math.Max(0, draft.Log.Count - draft.Start);
             int total = Math.Max(1, draft.End - draft.Start);
-            return $"{FormatRoundType(draft.Type)} · 已完成 {done}/{total} 题 · 角色池 {draft.Pool.Count} 位";
+            return $"{FormatRoundType(draft.Type)}，已完成 {done}/{total} 题";
         }
     }
 
@@ -622,12 +531,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             {
                 var topRows = HeartpickEngine.Standings(res, _catalog);
                 string top1 = topRows.Count > 0 ? topRows[0].DisplayName : "无";
-                return $"{FormatRoundType(res.Type)} · 上榜 {topRows.Count} 位 · Top 1：{top1}";
-            }
-            if (_persistedState.ReadOnlySnapshot is { } snap)
-            {
-                string top1 = snap.Rows.Count > 0 ? snap.Rows[0].Name : "无";
-                return $"只读快照 · 共 {snap.Rows.Count} 位 · Top 1：{top1}";
+                return $"{FormatRoundType(res.Type)} - 上榜 {topRows.Count} 位 - Top 1：{top1}";
             }
             return "";
         }
@@ -655,27 +559,13 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     public bool QuickStar2
     {
         get => _quickStar2;
-        set
-        {
-            if (SetProperty(ref _quickStar2, value))
-            {
-                OnPropertyChanged(nameof(ShowCoverageNotice));
-                UpdateQuickPoolPreview();
-            }
-        }
+        set { if (SetProperty(ref _quickStar2, value)) UpdateQuickPoolPreview(); }
     }
 
     public bool QuickStar1
     {
         get => _quickStar1;
-        set
-        {
-            if (SetProperty(ref _quickStar1, value))
-            {
-                OnPropertyChanged(nameof(ShowCoverageNotice));
-                UpdateQuickPoolPreview();
-            }
-        }
+        set { if (SetProperty(ref _quickStar1, value)) UpdateQuickPoolPreview(); }
     }
 
     public int QuickPreviewCount
@@ -694,8 +584,8 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     public bool CanStartQuickTest => QuickPreviewCount >= 2;
 
     public string QuickPoolPreviewText => QuickPreviewCount >= 2
-        ? $"将从所选星级中均衡抽样 {QuickPreviewCount} 位角色（约 {EstimateRoundSteps(QuickPreviewCount, HeartpickRoundType.Quick)} 题快速锁定前排）。"
-        : "请至少勾选 1 个星级且候选角色不少于 2 位。";
+        ? $"抽取 {QuickPreviewCount} 位角色，约 {EstimateRoundSteps(QuickPreviewCount, HeartpickRoundType.Quick)} 题"
+        : "请至少勾选 1 个星级且候选角色不少于 2 位";
 
     // ---- Custom Setup Properties ----
     public bool CustomStar5
@@ -776,7 +666,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     public int FilteredCustomCount => FilteredCustomItems.Count;
     public int SelectedCustomCount => _selectedCustomIds.Count;
     public bool CanStartCustomTest => _selectedCustomIds.Count >= 2;
-    public string CustomSelectionSummary => $"筛选结果 {FilteredCustomCount} 项 · 已选 {SelectedCustomCount} 位角色";
+    public string CustomSelectionSummary => $"筛选结果 {FilteredCustomCount} 项 / 已选 {SelectedCustomCount} 位";
 
     // ---- Question Stage Properties ----
     public bool HasActiveQuestion => _activeRound is not null && CurrentQuestionCards.Count >= 2;
@@ -796,8 +686,8 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             int current = Math.Max(1, _activeRound.Log.Count - _activeRound.Start + 1);
             int total = Math.Max(1, _activeRound.End - _activeRound.Start);
             if (current > total)
-                return $"第 {current} 题（至少评价 1 题后可结榜）· 角色池 {_activeRound.Pool.Count} 位";
-            return $"第 {current} / {total} 题 · 角色池 {_activeRound.Pool.Count} 位";
+                return $"第 {current} 题（至少评价 1 题后可结榜）";
+            return $"第 {current}/{total} 题";
         }
     }
 
@@ -819,58 +709,10 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     // ---- Board Stage Properties ----
     public HeartpickRoundRecord? BoardRound => _boardRound;
 
-    public bool IsReadOnlyBoard
-    {
-        get => _isReadOnlyBoard;
-        private set
-        {
-            if (!SetProperty(ref _isReadOnlyBoard, value))
-                return;
-            OnPropertyChanged(nameof(CanRefine));
-            OnPropertyChanged(nameof(CanExportBoard));
-            OnPropertyChanged(nameof(BoardTitle));
-            StartRefineCommand.RaiseCanExecuteChanged();
-            ExportV2Command.RaiseCanExecuteChanged();
-            ExportV1Command.RaiseCanExecuteChanged();
-        }
-    }
+    public bool CanRefine => IsBoardStage && _boardRound is not null && BoardRows.Count >= 2;
+    public bool CanExportBoard => IsBoardStage && _boardRound is not null && BoardRows.Count > 0;
 
-    public bool CanRefine => !IsReadOnlyBoard && _boardRound is not null && BoardRows.Count >= 2;
-    public bool CanExportBoard => !IsReadOnlyBoard && _boardRound is not null;
-
-    public string BoardTitle => IsReadOnlyBoard
-        ? $"只读榜单快照（共 {BoardRows.Count} 位）"
-        : $"心动角色榜单（共 {BoardRows.Count} 位）";
-
-    public string ReadOnlyBannerTitle
-    {
-        get => _readOnlyBannerTitle;
-        private set => SetProperty(ref _readOnlyBannerTitle, value);
-    }
-
-    public string ReadOnlyBannerMessage
-    {
-        get => _readOnlyBannerMessage;
-        private set => SetProperty(ref _readOnlyBannerMessage, value);
-    }
-
-    public string ReadOnlyReasonCode
-    {
-        get => _readOnlyReasonCode;
-        private set => SetProperty(ref _readOnlyReasonCode, value);
-    }
-
-    public string? LastExportErrorCode
-    {
-        get => _lastExportErrorCode;
-        private set => SetProperty(ref _lastExportErrorCode, value);
-    }
-
-    public string LastExportMessage
-    {
-        get => _lastExportMessage;
-        private set => SetProperty(ref _lastExportMessage, value);
-    }
+    public string BoardTitle => $"心动角色榜单（共 {BoardRows.Count} 位）";
 
     // ---- Lifecycle (IToolboxTool) ----
     public void OnActivated()
@@ -899,8 +741,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             return;
 
         _characterCatalog.CatalogInvalidated -= OnCatalogInvalidated;
-        if (_isStateLoaded && _activeRound is { Finished: false })
-            SaveDraftQuietly(_activeRound);
     }
 
     // ---- Public Operations (also invoked by Commands & headless tests) ----
@@ -925,18 +765,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         _isCatalogLoaded = true;
         _catalogDirty = false;
 
-        ApplyLoadedCatalog();
-    }
-
-    /// <summary>
-    /// Replaces the active catalog directly (internal helper for isolated unit tests such as future-character v1 export checks).
-    /// </summary>
-    internal void SetCatalogForTest(HeartpickCatalog catalog)
-    {
-        ArgumentNullException.ThrowIfNull(catalog);
-        _catalog = catalog;
-        _isCatalogLoaded = true;
-        _catalogDirty = false;
         ApplyLoadedCatalog();
     }
 
@@ -1031,7 +859,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         }
 
         StatusNotice = "";
-        ClearReadOnlyState();
         ActivateRound(draft.Clone(), persistImmediately: false);
     }
 
@@ -1041,16 +868,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         StatusNotice = "";
         if (_persistedState.Result is { } res)
         {
-            ShowEditableBoard(res.Clone());
-            return;
-        }
-        if (_persistedState.ReadOnlySnapshot is { } snap)
-        {
-            ShowReadOnlyBoard(
-                snap,
-                HeartpickImportMode.ReadOnlySnapshot,
-                "只读保护：历史只读快照",
-                snap.Message);
+            ShowBoard(res.Clone());
             return;
         }
         StatusNotice = "暂无可查看的历史榜单。";
@@ -1206,192 +1024,28 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         RefreshCustomFilter();
     }
 
-    public bool TryExportCurrentBoardAsV2(out string json)
+    public async Task ExportBoardImageAsync()
     {
-        LastExportErrorCode = null;
-        LastExportMessage = "";
-        if (IsReadOnlyBoard || _boardRound is null)
-        {
-            json = "";
-            LastExportErrorCode = HeartpickCodecErrors.InvalidRoundData;
-            LastExportMessage = "当前处于只读保护态或无有效榜单，无法导出 v2 存档。";
-            return false;
-        }
-
-        json = HeartpickRoundCodec.ExportV2Round(_boardRound, _catalog?.CatalogRevision);
-        return true;
-    }
-
-    public bool TryExportCurrentBoardAsV1(out string json, out string? errorCode, out string message)
-    {
-        json = "";
-        errorCode = null;
-        message = "";
-
-        if (IsReadOnlyBoard || _boardRound is null)
-        {
-            errorCode = HeartpickCodecErrors.InvalidRoundData;
-            message = "当前处于只读保护态或无有效榜单，无法导出 v1 存档。";
-            LastExportErrorCode = errorCode;
-            LastExportMessage = message;
-            return false;
-        }
-
-        EnsureReady();
-        if (_catalog is null)
-        {
-            errorCode = HeartpickCodecErrors.CatalogV1Unavailable;
-            message = "本地角色目录不可用，请改用「导出原生存档 (v2)」。";
-            LastExportErrorCode = errorCode;
-            LastExportMessage = message;
-            return false;
-        }
-
-        bool ok = HeartpickRoundCodec.TryExportV1(_boardRound, _catalog, out json, out errorCode, out var unmappable);
-        if (ok)
-        {
-            LastExportErrorCode = null;
-            LastExportMessage = "";
-            return true;
-        }
-
-        if (string.Equals(errorCode, HeartpickCodecErrors.UnmappableNewCharacters, StringComparison.Ordinal))
-        {
-            var previewNames = unmappable.Take(5).Select(id => _catalog.GetDisplayName(id)).ToList();
-            string suffix = unmappable.Count > 5 ? " 等" : "";
-            message = $"当前榜单包含 {unmappable.Count} 位新版角色（{string.Join("、", previewNames)}{suffix}），不在旧版 643 角色目录中，禁止冒充旧版 v1 存档导出。请改用「导出原生存档 (v2)」。";
-        }
-        else
-        {
-            message = "本地旧版 643 角色目录映射不可用，无法导出旧版兼容存档 (v1)。请改用「导出原生存档 (v2)」。";
-        }
-
-        LastExportErrorCode = errorCode;
-        LastExportMessage = message;
-        return false;
-    }
-
-    public HeartpickImportResult ImportArchiveJson(string json)
-    {
-        EnsureReady();
-        if (_catalog is null)
-        {
-            var err = new HeartpickImportResult(
-                HeartpickImportMode.Invalid, "", null, null, null, [],
-                HeartpickCodecErrors.CatalogUnavailable, "角色目录未加载。");
-            StatusNotice = err.Message ?? "导入失败。";
-            return err;
-        }
-
-        var result = HeartpickRoundCodec.ImportAuto(json, _catalog);
-
-        switch (result.Mode)
-        {
-            case HeartpickImportMode.FullEditable:
-                ApplyEditableImport(result);
-                break;
-
-            case HeartpickImportMode.ReadOnlySnapshot:
-            case HeartpickImportMode.ReadOnlyIdentityMismatch:
-            {
-                string title = result.Mode == HeartpickImportMode.ReadOnlyIdentityMismatch
-                    ? "只读保护：角色身份或下标校验不匹配"
-                    : "只读保护：旧版目录规模不匹配";
-                var snap = result.Snapshot ?? new HeartpickReadOnlySnapshot(
-                    result.SourceFormat,
-                    null,
-                    result.ErrorCode ?? "",
-                    result.Message ?? "已降级为只读榜单快照。",
-                    []);
-                ShowReadOnlyBoard(snap, result.Mode, title, result.Message ?? snap.Message);
-                StatusNotice = "存档已以只读保护模式打开（原有本地草稿与榜单未被覆盖）。";
-                break;
-            }
-
-            default:
-            {
-                string errMsg = result.Message ?? "无法识别的存档文件。";
-                StatusNotice = $"导入失败：{errMsg}";
-                _dialogs.Alert("导入存档失败", errMsg, isError: true);
-                break;
-            }
-        }
-
-        return result;
-    }
-
-    // ---- Dialog-backed File I/O ----
-    private void ImportFromDialog()
-    {
-        var path = _dialogs.PickFile(
-            "导入心动角色榜单存档",
-            "JSON 存档 (*.json)|*.json|所有文件 (*.*)|*.*");
-        if (string.IsNullOrWhiteSpace(path))
+        if (!CanExportBoard)
             return;
 
         try
         {
-            string json = File.ReadAllText(path, Encoding.UTF8);
-            ImportArchiveJson(json);
+            var path = _dialogs.SaveFile("导出心动角色榜单", "PNG 图片 (*.png)|*.png", "heartpick-ranking.png");
+            if (string.IsNullOrWhiteSpace(path))
+                return;
+
+            var rows = new List<HeartpickBoardImageRow>(BoardRows.Count);
+            foreach (var row in BoardRows)
+                rows.Add(new HeartpickBoardImageRow(row.Rank, row.DisplayName, row.ScoreText, row.RangeText, row.BadgeText, row.Icon));
+
+            var bytes = await HeartpickBoardImageRenderer.RenderPngAsync(BoardTitle, rows).ConfigureAwait(true);
+            await File.WriteAllBytesAsync(path, bytes).ConfigureAwait(true);
+            _dialogs.ShowToast("心动角色榜单", "榜单图片已导出", systemNotify: false);
         }
         catch (Exception ex)
         {
-            StatusNotice = $"读取存档文件失败：{ex.Message}";
-            _dialogs.Alert("导入存档失败", $"读取文件失败：{ex.Message}", isError: true);
-        }
-    }
-
-    private void ExportV2ToDialog()
-    {
-        if (!TryExportCurrentBoardAsV2(out string json))
-        {
-            StatusNotice = LastExportMessage;
-            _dialogs.Alert("导出失败", LastExportMessage, isError: true);
-            return;
-        }
-
-        var defaultName = $"heartpick-v2-{DateTime.Now:yyyyMMdd-HHmmss}.json";
-        var path = _dialogs.SaveFile("导出原生存档 (v2)", "JSON 存档 (*.json)|*.json", defaultName);
-        if (string.IsNullOrWhiteSpace(path))
-            return;
-
-        try
-        {
-            File.WriteAllText(path, json, Utf8NoBom);
-            StatusNotice = $"已导出原生存档 (v2)：{Path.GetFileName(path)}";
-            _dialogs.ShowToast("心动角色榜单", "原生存档 (v2) 导出成功", systemNotify: false);
-        }
-        catch (Exception ex)
-        {
-            StatusNotice = $"导出失败：{ex.Message}";
-            _dialogs.Alert("导出失败", $"写入文件失败：{ex.Message}", isError: true);
-        }
-    }
-
-    private void ExportV1ToDialog()
-    {
-        if (!TryExportCurrentBoardAsV1(out string json, out _, out string message))
-        {
-            StatusNotice = message;
-            _dialogs.Alert("无法导出旧版兼容存档 (v1)", message, isError: true);
-            return;
-        }
-
-        var defaultName = $"heartpick-v1-{DateTime.Now:yyyyMMdd-HHmmss}.json";
-        var path = _dialogs.SaveFile("导出旧版兼容存档 (v1)", "JSON 存档 (*.json)|*.json", defaultName);
-        if (string.IsNullOrWhiteSpace(path))
-            return;
-
-        try
-        {
-            File.WriteAllText(path, json, Utf8NoBom);
-            StatusNotice = $"已导出旧版兼容存档 (v1)：{Path.GetFileName(path)}";
-            _dialogs.ShowToast("心动角色榜单", "旧版兼容存档 (v1) 导出成功", systemNotify: false);
-        }
-        catch (Exception ex)
-        {
-            StatusNotice = $"导出失败：{ex.Message}";
-            _dialogs.Alert("导出失败", $"写入文件失败：{ex.Message}", isError: true);
+            _dialogs.Alert("导出失败", $"写入图片失败：{ex.Message}", isError: true);
         }
     }
 
@@ -1422,7 +1076,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             return;
 
         CatalogWarning = _catalog.IsDegraded
-            ? $"角色扩展目录加载异常，已自动降级为内置回退目录（{_catalog.LoadWarning ?? "未知原因"}）。"
+            ? "角色目录不可用，已切换到内置角色。"
             : "";
 
         RebuildShowcase();
@@ -1435,16 +1089,14 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         OnPropertyChanged(nameof(NamedCharacterCount));
         OnPropertyChanged(nameof(LocalIconCoveredCount));
         OnPropertyChanged(nameof(PlaceholderOnlyCount));
-        OnPropertyChanged(nameof(CatalogSummaryText));
-        OnPropertyChanged(nameof(CoverageNoticeText));
         StartFullTestCommand.RaiseCanExecuteChanged();
 
         if (IsSelectPoolStage && IsCustomSetup)
             RefreshCustomFilter();
         else if (IsQuestionStage && _activeRound is not null)
             RebuildCurrentQuestionCards();
-        else if (IsBoardStage && !IsReadOnlyBoard && _boardRound is not null)
-            RebuildEditableBoardRows(_boardRound);
+        else if (IsBoardStage && _boardRound is not null)
+            RebuildBoardRows(_boardRound);
     }
 
     private void RebuildShowcase()
@@ -1469,7 +1121,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         }
 
         foreach (var entry in picks)
-            ShowcaseItems.Add(HeartpickCharacterCardVm.FromEntry(entry, _catalog, decodeWidth: 96));
+            ShowcaseItems.Add(HeartpickCharacterCardVm.FromEntry(entry, decodeWidth: 96));
     }
 
     private void RebuildFilterDropdowns()
@@ -1516,112 +1168,26 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         try
         {
             var loaded = _toolStateStore.Load(BuiltInToolId, static () => new HeartpickToolState());
-            _persistedState = SanitizePersistedState(loaded);
+            _persistedState = HeartpickRoundCodec.RestoreState(loaded);
         }
         catch
         {
             _persistedState = new HeartpickToolState();
-            StatusNotice = "检测到本地存档损坏，已自动降级为空状态。";
+            StatusNotice = "上次进度无法读取。";
         }
         SyncPersistedSummaryProperties();
-    }
-
-    private HeartpickToolState SanitizePersistedState(HeartpickToolState? raw)
-    {
-        if (raw is null)
-            return new HeartpickToolState();
-
-        var sanitized = new HeartpickToolState
-        {
-            Format = HeartpickFormat.V2,
-            SchemaVersion = HeartpickFormat.V2SchemaVersion,
-            CatalogRevision = string.IsNullOrWhiteSpace(raw.CatalogRevision)
-                ? (_catalog?.CatalogRevision ?? HeartpickFormat.DefaultCatalogRevision)
-                : raw.CatalogRevision
-        };
-
-        if (raw.Draft is not null && IsValidRoundRecord(raw.Draft) && !raw.Draft.Finished)
-        {
-            try
-            {
-                sanitized.Draft = HeartpickEngine.ReplayMissingForecasts(raw.Draft, out _);
-            }
-            catch
-            {
-                sanitized.Draft = null;
-            }
-        }
-
-        if (raw.Result is not null && IsValidRoundRecord(raw.Result))
-        {
-            sanitized.Result = raw.Result.Clone();
-        }
-
-        if (raw.ReadOnlySnapshot is not null && raw.ReadOnlySnapshot.Rows is not null)
-        {
-            sanitized.ReadOnlySnapshot = raw.ReadOnlySnapshot;
-        }
-
-        return sanitized;
-    }
-
-    private static bool IsValidRoundRecord(HeartpickRoundRecord round)
-    {
-        if (round.Pool is null || round.Pool.Count < 2 || round.Log is null)
-            return false;
-
-        var poolSet = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var id in round.Pool)
-        {
-            if (string.IsNullOrWhiteSpace(id) || !poolSet.Add(id))
-                return false;
-        }
-
-        if (round.Pin is not null && !poolSet.Contains(round.Pin))
-            return false;
-
-        if (round.Confirmed is not null)
-        {
-            foreach (var id in round.Confirmed)
-            {
-                if (!poolSet.Contains(id))
-                    return false;
-            }
-        }
-
-        foreach (var entry in round.Log)
-        {
-            if (entry is null || entry.Ids is null || entry.Ids.Count == 0)
-                return false;
-            foreach (var id in entry.Ids)
-            {
-                if (!poolSet.Contains(id))
-                    return false;
-            }
-            if (entry.Kind == HeartpickLogKind.Best &&
-                (string.IsNullOrWhiteSpace(entry.Best) || !entry.Ids.Contains(entry.Best, StringComparer.Ordinal)))
-            {
-                return false;
-            }
-            if (entry.Worst is not null && !entry.Ids.Contains(entry.Worst, StringComparer.Ordinal))
-                return false;
-        }
-
-        return true;
     }
 
     private void SavePersistedStateQuietly()
     {
         try
         {
-            _persistedState.Format = HeartpickFormat.V2;
-            _persistedState.SchemaVersion = HeartpickFormat.V2SchemaVersion;
             _persistedState.CatalogRevision = _catalog?.CatalogRevision ?? HeartpickFormat.DefaultCatalogRevision;
             _toolStateStore.Save(BuiltInToolId, _persistedState);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            StatusNotice = $"保存工具状态失败：{ex.Message}";
+            StatusNotice = "进度保存失败，请检查目录写入权限。";
         }
         SyncPersistedSummaryProperties();
     }
@@ -1716,7 +1282,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         {
             var entry = matched[i];
             bool selected = _selectedCustomIds.Contains(entry.StableId);
-            FilteredCustomItems.Add(new HeartpickSelectableCharacterVm(entry, _catalog, selected, OnCustomItemSelectionChanged));
+            FilteredCustomItems.Add(new HeartpickSelectableCharacterVm(entry, selected, OnCustomItemSelectionChanged));
         }
 
         NotifyCustomSelectionChanged();
@@ -1746,7 +1312,6 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
     private void StartNewRound(HeartpickRoundType type, IReadOnlyList<string> pool, int seed)
     {
         StatusNotice = "";
-        ClearReadOnlyState();
         var round = HeartpickEngine.CreateRound(type, pool, seed, _catalog?.CatalogRevision);
         round.SavedAtUtc = DateTimeOffset.UtcNow;
         ActivateRound(round, persistImmediately: true);
@@ -1787,10 +1352,9 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
 
         _persistedState.Result = finishedRound.Clone();
         _persistedState.Draft = null;
-        _persistedState.ReadOnlySnapshot = null;
         SavePersistedStateQuietly();
 
-        ShowEditableBoard(finishedRound);
+        ShowBoard(finishedRound);
     }
 
     private void LoadNextQuestion()
@@ -1814,17 +1378,15 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             var stableId = _currentQuestionIds[i];
             if (_catalog.TryGetByStableId(stableId, out var entry))
             {
-                CurrentQuestionCards.Add(HeartpickCharacterCardVm.FromEntry(entry, _catalog, decodeWidth: 160));
+                CurrentQuestionCards.Add(HeartpickCharacterCardVm.FromEntry(entry, decodeWidth: 160));
             }
             else
             {
                 CurrentQuestionCards.Add(new HeartpickCharacterCardVm(
                     stableId,
-                    stableId,
-                    "",
                     "未知角色",
                     "",
-                    HeartpickPlaceholderHelper.BuildBadgeText(stableId),
+                    "未知",
                     decodeWidth: 160));
             }
         }
@@ -1851,16 +1413,14 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         FinishEarlyCommand.RaiseCanExecuteChanged();
     }
 
-    private void ShowEditableBoard(HeartpickRoundRecord round)
+    private void ShowBoard(HeartpickRoundRecord round)
     {
-        ClearReadOnlyState();
         _boardRound = round;
-        RebuildEditableBoardRows(round);
+        RebuildBoardRows(round);
         CurrentStage = HeartpickStage.Board;
-        NotifyBoardCommands();
     }
 
-    private void RebuildEditableBoardRows(HeartpickRoundRecord round)
+    private void RebuildBoardRows(HeartpickRoundRecord round)
     {
         _boardStandings = HeartpickEngine.Standings(round, _catalog);
         BoardRows.Clear();
@@ -1870,86 +1430,26 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
             var row = _boardStandings[i];
             string iconPath = "";
             string badge = HeartpickPlaceholderHelper.BuildBadgeText(row.DisplayName, stableId: row.StableId);
-            bool unmapped = row.StableId.StartsWith(HeartpickFormat.LegacyV1Prefix, StringComparison.Ordinal);
 
             if (_catalog is not null && _catalog.TryGetByStableId(row.StableId, out var entry))
             {
                 iconPath = entry.IconPath;
                 badge = HeartpickPlaceholderHelper.BuildBadgeText(entry);
-                unmapped = entry.IsLegacyUnmapped;
             }
 
             BoardRows.Add(new HeartpickStandingRowVm(
                 row.Rank,
                 row.StableId,
-                row.DisplayName,
+                string.IsNullOrEmpty(iconPath) && row.DisplayName == row.StableId ? "未知角色" : row.DisplayName,
                 row.Score,
                 row.Range,
                 iconPath,
-                badge,
-                unmapped));
+                badge));
         }
 
         OnPropertyChanged(nameof(BoardRound));
         OnPropertyChanged(nameof(BoardTitle));
-        OnPropertyChanged(nameof(CanRefine));
-        OnPropertyChanged(nameof(CanExportBoard));
-    }
-
-    private void ShowReadOnlyBoard(
-        HeartpickReadOnlySnapshot snapshot,
-        HeartpickImportMode mode,
-        string bannerTitle,
-        string bannerMessage)
-    {
-        _activeRound = null;
-        _activeSchedule = null;
-        _currentQuestionIds = [];
-        _currentQuestionModel = null;
-        CurrentQuestionCards.Clear();
-
-        _boardRound = null;
-        _boardStandings = [];
-        _readOnlySnapshot = snapshot;
-
-        BoardRows.Clear();
-        for (int i = 0; i < snapshot.Rows.Count; i++)
-        {
-            var row = snapshot.Rows[i];
-            string stableId = row.LegacyId is int lid ? $"{HeartpickFormat.LegacyV1Prefix}{lid}" : $"snapshot:{i}";
-            string displayName = string.IsNullOrWhiteSpace(row.Name) ? stableId : row.Name;
-            // Never guess icons in read-only protection mode; preserve imported name with placeholder badge.
-            BoardRows.Add(new HeartpickStandingRowVm(
-                row.Rank,
-                stableId,
-                displayName,
-                row.Score,
-                row.Range,
-                iconPath: "",
-                badgeText: HeartpickPlaceholderHelper.BuildBadgeText(displayName, stableId: stableId),
-                isLegacyUnmapped: true));
-        }
-
-        ReadOnlyReasonCode = snapshot.ReasonCode;
-        ReadOnlyBannerTitle = bannerTitle;
-        ReadOnlyBannerMessage = string.IsNullOrWhiteSpace(bannerMessage)
-            ? $"导入模式 {mode}：已进入只读保护模式，精排与续答已锁定禁用。"
-            : bannerMessage;
-        IsReadOnlyBoard = true;
-
-        OnPropertyChanged(nameof(BoardRound));
-        OnPropertyChanged(nameof(BoardTitle));
-        CurrentStage = HeartpickStage.Board;
-        NotifyBoardCommands();
-    }
-
-    private void ClearReadOnlyState()
-    {
-        _readOnlySnapshot = null;
-        ReadOnlyReasonCode = "";
-        ReadOnlyBannerTitle = "";
-        ReadOnlyBannerMessage = "";
-        IsReadOnlyBoard = false;
+        if (IsBoardStage) NotifyBoardCommands();
     }
 
     private void NotifyBoardCommands()
@@ -1957,64 +1457,7 @@ public sealed class HeartpickToolViewModel : ObservableObject, IToolboxTool
         OnPropertyChanged(nameof(CanRefine));
         OnPropertyChanged(nameof(CanExportBoard));
         StartRefineCommand.RaiseCanExecuteChanged();
-        ExportV2Command.RaiseCanExecuteChanged();
-        ExportV1Command.RaiseCanExecuteChanged();
-    }
-
-    private void ApplyEditableImport(HeartpickImportResult result)
-    {
-        ClearReadOnlyState();
-
-        string extraHint = result.UnmappedLegacyCount > 0
-            ? $"（含 {result.UnmappedLegacyCount} 位旧版未映射角色，已保留原名并以文字徽章展示）"
-            : "";
-
-        if (result.ToolState is { } v2State)
-        {
-            if (v2State.Result is not null)
-                _persistedState.Result = v2State.Result.Clone();
-
-            if (v2State.Draft is { Finished: false } v2Draft)
-            {
-                _persistedState.Draft = v2Draft.Clone();
-                _persistedState.ReadOnlySnapshot = null;
-                SavePersistedStateQuietly();
-                StatusNotice = $"已导入原生存档 (v2) 并恢复答题进度{extraHint}。";
-                ActivateRound(v2Draft.Clone(), persistImmediately: false);
-                return;
-            }
-
-            if (v2State.Result is not null)
-            {
-                _persistedState.Draft = null;
-                _persistedState.ReadOnlySnapshot = null;
-                SavePersistedStateQuietly();
-                StatusNotice = $"已导入原生存档 (v2) 榜单{extraHint}。";
-                ShowEditableBoard(v2State.Result.Clone());
-                return;
-            }
-        }
-
-        if (result.Round is { } round)
-        {
-            if (!round.Finished)
-            {
-                _persistedState.Draft = round.Clone();
-                _persistedState.ReadOnlySnapshot = null;
-                SavePersistedStateQuietly();
-                StatusNotice = $"已导入存档 ({result.SourceFormat}) 并恢复答题进度{extraHint}。";
-                ActivateRound(round.Clone(), persistImmediately: false);
-            }
-            else
-            {
-                _persistedState.Result = round.Clone();
-                _persistedState.Draft = null;
-                _persistedState.ReadOnlySnapshot = null;
-                SavePersistedStateQuietly();
-                StatusNotice = $"已导入存档 ({result.SourceFormat}) 榜单{extraHint}。";
-                ShowEditableBoard(round.Clone());
-            }
-        }
+        ExportBoardImageCommand.RaiseCanExecuteChanged();
     }
 
     private static string FormatRoundType(HeartpickRoundType type) => type switch

@@ -289,15 +289,13 @@ public static class HeartpickEngineTests
             var round = SimulateRoundWithStableIds(pool, seed: 8001, HeartpickRoundType.Quick, HeartpickMode.Top, policy: 2, steps: 10);
             round.Finished = true;
 
-            string snapshotBefore = HeartpickRoundCodec.ExportV2Round(round);
+            string snapshotBefore = HeartpickRoundCodec.SerializeRound(round);
             var standingsBefore = HeartpickEngine.Standings(round, catalog);
 
-            string v2Json = HeartpickRoundCodec.ExportV2(new HeartpickToolState { Result = round });
-            bool v1Ok = HeartpickRoundCodec.TryExportV1(round, catalog, out string v1Json, out var err);
-            Assert.True(v1Ok, $"TryExportV1 failed: {err}");
-            Assert.True(v2Json.Length > 0 && v1Json.Length > 0);
+            string stateJson = HeartpickRoundCodec.SerializeState(new HeartpickToolState { Result = round });
+            Assert.True(stateJson.Length > 0);
 
-            string snapshotAfter = HeartpickRoundCodec.ExportV2Round(round);
+            string snapshotAfter = HeartpickRoundCodec.SerializeRound(round);
             var standingsAfter = HeartpickEngine.Standings(round, catalog);
 
             Assert.Equal(snapshotBefore, snapshotAfter);
@@ -316,7 +314,7 @@ public static class HeartpickEngineTests
             var pool = BuildIds(16);
             var state = SimulateRoundWithStableIds(pool, seed: 8002, HeartpickRoundType.Quick, HeartpickMode.Top, policy: 2, steps: 10);
             int logCountBefore = state.Log.Count;
-            string serializedBefore = HeartpickRoundCodec.ExportV2Round(state);
+            string serializedBefore = HeartpickRoundCodec.SerializeRound(state);
 
             var sched = HeartpickEngine.Schedule(state);
             var m = HeartpickEngine.Infer(state);
@@ -328,7 +326,7 @@ public static class HeartpickEngineTests
             var q5 = HeartpickEngine.RefinePair(refState, m);
 
             Assert.Equal(logCountBefore, state.Log.Count);
-            Assert.Equal(serializedBefore, HeartpickRoundCodec.ExportV2Round(state));
+            Assert.Equal(serializedBefore, HeartpickRoundCodec.SerializeRound(state));
 
             // Deterministic replay produces identical selection
             var q1Again = HeartpickEngine.GetCurrentQuestion(state, out _, sched);
@@ -352,7 +350,7 @@ public static class HeartpickEngineTests
                 e.Forecast = null;
 
             var poolCopy = state.Pool.ToArray();
-            string beforeJson = HeartpickRoundCodec.ExportV2Round(state);
+            string beforeJson = HeartpickRoundCodec.SerializeRound(state);
 
             var m = HeartpickEngine.Infer(state);
             _ = m.Hits;
@@ -366,7 +364,7 @@ public static class HeartpickEngineTests
 
             Assert.True(count > 0);
             AssertSequenceEqual(poolCopy, state.Pool);
-            Assert.Equal(beforeJson, HeartpickRoundCodec.ExportV2Round(state));
+            Assert.Equal(beforeJson, HeartpickRoundCodec.SerializeRound(state));
             Assert.True(state.Log.All(static e => e.Forecast is null), "Original log entries must remain unmodified.");
             Assert.True(replayed.Log.Any(static e => e.Forecast is not null), "Replayed copy must contain reconstructed forecasts.");
         });
@@ -388,7 +386,7 @@ public static class HeartpickEngineTests
                 var missing = HeartpickCatalog.Load(Path.Combine(tempDir, "nonexistent"));
                 Assert.True(missing.IsDegraded);
 
-                // Valid state in IToolStateStore survives failed/corrupt import attempts untouched
+                // Valid state in IToolStateStore survives failed/corrupt deserialize attempts untouched
                 var store = new JsonToolStateStore(tempDir);
                 var catalog = BuildSyntheticCatalog(16);
                 var validRound = SimulateRoundWithStableIds(
@@ -398,17 +396,13 @@ public static class HeartpickEngineTests
                 var toolState = new HeartpickToolState { Result = validRound };
                 store.Save(HeartpickFormat.ToolId, toolState);
 
-                string savedBefore = HeartpickRoundCodec.ExportV2(toolState);
+                string savedBefore = HeartpickRoundCodec.SerializeState(toolState);
 
-                var badAuto1 = HeartpickRoundCodec.ImportAuto("{broken", catalog);
-                var badAuto2 = HeartpickRoundCodec.ImportV1("{\"format\":\"heartpick-round-v1\",\"catalog\":999,\"pool\":[0,1],\"log\":[]}", catalog);
-                var badAuto3 = HeartpickRoundCodec.ImportV2("{\"format\":\"heartpick-haa-v2\",\"schemaVersion\":2}", catalog);
-                Assert.Equal(HeartpickImportMode.Invalid, badAuto1.Mode);
-                Assert.Equal(HeartpickImportMode.ReadOnlySnapshot, badAuto2.Mode);
-                Assert.Equal(HeartpickImportMode.Invalid, badAuto3.Mode);
+                Assert.False(HeartpickRoundCodec.TryDeserializeState("{broken", out _));
+                Assert.False(HeartpickRoundCodec.TryDeserializeState("{\"format\":\"heartpick-haa-v2\",\"schemaVersion\":2}", out _));
 
                 var reloaded = store.Load(HeartpickFormat.ToolId, static () => new HeartpickToolState());
-                Assert.Equal(savedBefore, HeartpickRoundCodec.ExportV2(reloaded));
+                Assert.Equal(savedBefore, HeartpickRoundCodec.SerializeState(reloaded));
             }
             finally
             {
