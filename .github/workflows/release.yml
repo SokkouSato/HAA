@@ -57,6 +57,17 @@ jobs:
       baseline: ${{ steps.meta.outputs.baseline }}
       resource: ${{ steps.assets.outputs.resource }}
     steps:
+      # The published catalog has LF endings. Apply the rule at checkout so the
+      # index, worktree and release agree even on Windows with autocrlf enabled.
+      - name: Configure release checkout
+        run: |
+          $attrs = Join-Path $env:RUNNER_TEMP 'release.gitattributes'
+          Set-Content -LiteralPath $attrs -Encoding ascii -Value 'assets/data/tools/heartpick_catalog.json text eol=lf'
+          "GIT_CONFIG_COUNT=2" >> $env:GITHUB_ENV
+          "GIT_CONFIG_KEY_0=core.attributesFile" >> $env:GITHUB_ENV
+          "GIT_CONFIG_VALUE_0=$attrs" >> $env:GITHUB_ENV
+          "GIT_CONFIG_KEY_1=core.autocrlf" >> $env:GITHUB_ENV
+          "GIT_CONFIG_VALUE_1=true" >> $env:GITHUB_ENV
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -66,24 +77,6 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: src/agent/requirements.txt
-
-      # The released catalog uses LF. Preserve it on Windows so checkout alone
-      # cannot change the asset digest or consume a new resource version.
-      - name: Preserve catalog line endings from the release baseline
-        shell: python
-        run: |
-          from pathlib import Path
-          import subprocess
-
-          catalog = 'assets/data/tools/heartpick_catalog.json'
-          original = subprocess.check_output(['git', 'show', 'HEAD:' + catalog])
-          if b'\r\n' in original:
-              raise SystemExit('Expected an LF-only catalog in the Git tree')
-          path = Path(catalog)
-          path.write_bytes(original)
-          if path.read_bytes() != original:
-              raise SystemExit('Catalog differs from committed bytes')
-          subprocess.run(['git', 'ls-files', '--eol', '--', catalog], check=True)
 
       - name: Validate version, channel and source commit
         id: meta
@@ -98,6 +91,12 @@ jobs:
 
           def git(*args):
               return subprocess.check_output(['git', *args], text=True).strip()
+
+          catalog = 'assets/data/tools/heartpick_catalog.json'
+          eol = git('ls-files', '--eol', '--', catalog)
+          print(eol)
+          if 'w/lf' not in eol or git('status', '--porcelain'):
+              raise SystemExit('Expected a clean checkout with an LF catalog')
 
           tag_trigger = os.environ['GITHUB_EVENT_NAME'] == 'push'
           version = os.environ['GITHUB_REF_NAME'][1:] if tag_trigger else os.environ['INPUT_VERSION'].strip()
