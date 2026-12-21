@@ -125,7 +125,7 @@ public sealed class SettingsCategoryItem : ObservableObject
 /// Left column: SearchBox + Category list (clicking smooth-scrolls right panel) + Show/Hide Advanced Settings toggle.
 /// Right column: Collapsible MAA-style cards with `?` tooltips, wallpaper/motion controls, log archive export, and advanced settings.
 /// </summary>
-public sealed class SettingsViewModel : ObservableObject
+public sealed class SettingsViewModel : ObservableObject, IDisposable
 {
     private readonly string _appRoot;
     private readonly ConfigStore _configStore;
@@ -133,6 +133,7 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly UpdateService _updateService;
     private readonly IUiDispatcher _dispatcher;
     private readonly IDialogService _dialogs;
+    private readonly IDebugRetentionPolicyService _retentionPolicy;
     private readonly Action<HaaProfile> _onProfileSwitched;
     private readonly Action<string> _onThemeChanged;
     private readonly Action<string>? _onAccentColorChanged;
@@ -142,6 +143,7 @@ public sealed class SettingsViewModel : ObservableObject
     private readonly Func<string>? _exePathProvider;
     private readonly SemaphoreSlim _scheduleSyncGate = new(1, 1);
     private readonly ResourceHotfixHintStore _hotfixHintStore;
+    private int _disposed;
 
     private string _searchQuery = "";
     private string _accentColorInput = "#F0A020";
@@ -256,7 +258,8 @@ public sealed class SettingsViewModel : ObservableObject
         Action? onUiPreferencesChanged = null,
         Action<string>? onAccentColorChanged = null,
         IScheduledTaskCommandRunner? scheduledTaskCommandRunner = null,
-        Func<string>? exePathProvider = null)
+        Func<string>? exePathProvider = null,
+        IDebugRetentionPolicyService? retentionPolicy = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
         _hotfixHintStore = new ResourceHotfixHintStore(_appRoot);
@@ -266,6 +269,8 @@ public sealed class SettingsViewModel : ObservableObject
         _updateService = updateService;
         _dispatcher = dispatcher;
         _dialogs = dialogs;
+        _retentionPolicy = retentionPolicy ?? DebugRetentionPolicyService.FromAppRoot(configStore, _appRoot);
+        _retentionPolicy.PolicyChanged += OnRetentionPolicyChanged;
         _onProfileSwitched = onProfileSwitched;
         _onThemeChanged = onThemeChanged;
         _onAccentColorChanged = onAccentColorChanged;
@@ -308,7 +313,7 @@ public sealed class SettingsViewModel : ObservableObject
         ClearBackgroundImageCommand = new RelayCommand(ClearBackgroundImage, () => !string.IsNullOrWhiteSpace(BackgroundImagePath));
         OpenDebugFolderCommand = new RelayCommand(OpenDebugFolder);
         ExportLogArchiveCommand = new RelayCommand(ExportLogArchive);
-        CleanDebugNowCommand = new RelayCommand(CleanDebugNow);
+        CleanDebugNowCommand = new AsyncRelayCommand(CleanDebugNowAsync);
         SelectAccentPresetCommand = new RelayCommand<string>(SelectAccentPreset);
         ApplyAccentColorCommand = new RelayCommand(ApplyCustomAccentColor);
         ResetAccentColorCommand = new RelayCommand(() =>
@@ -333,7 +338,7 @@ public sealed class SettingsViewModel : ObservableObject
     public RelayCommand ClearBackgroundImageCommand { get; }
     public RelayCommand OpenDebugFolderCommand { get; }
     public RelayCommand ExportLogArchiveCommand { get; }
-    public RelayCommand CleanDebugNowCommand { get; }
+    public AsyncRelayCommand CleanDebugNowCommand { get; }
     public RelayCommand<string> SelectAccentPresetCommand { get; }
     public RelayCommand ApplyAccentColorCommand { get; }
     public RelayCommand ResetAccentColorCommand { get; }
@@ -1026,15 +1031,44 @@ public sealed class SettingsViewModel : ObservableObject
 
     public int LogRetentionDays
     {
-        get => _configStore.Current.Ui.LogRetentionDays;
+        get => _retentionPolicy.LogRetentionDays;
         set
         {
-            var c = Math.Clamp(value, 1, 30);
-            if (_configStore.Current.Ui.LogRetentionDays == c) return;
-            _configStore.Current.Ui.LogRetentionDays = c;
-            OnPropertyChanged(nameof(LogRetentionDays));
-            _configStore.ScheduleSave();
+            var clamped = DebugRetentionPolicyService.ClampLogRetentionDays(value);
+            if (_retentionPolicy.LogRetentionDays == clamped) return;
+            _retentionPolicy.UpdateDefaults(clamped, _retentionPolicy.MaxDebugImages);
         }
+    }
+
+    public int MaxDebugImages
+    {
+        get => _retentionPolicy.MaxDebugImages;
+        set
+        {
+            var clamped = DebugRetentionPolicyService.ClampMaxDebugImages(value);
+            if (_retentionPolicy.MaxDebugImages == clamped) return;
+            _retentionPolicy.UpdateDefaults(_retentionPolicy.LogRetentionDays, clamped);
+        }
+    }
+
+    private void OnRetentionPolicyChanged(DebugRetentionPolicySnapshot _)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (_dispatcher.CheckAccess())
+            NotifyRetentionPolicyChanged();
+        else
+            _dispatcher.BeginInvoke(NotifyRetentionPolicyChanged);
+    }
+
+    private void NotifyRetentionPolicyChanged()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        OnPropertyChanged(nameof(LogRetentionDays));
+        OnPropertyChanged(nameof(MaxDebugImages));
     }
 
     public bool HideTaskHoverActions
@@ -1749,17 +1783,36 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
-    private void CleanDebugNow()
+    public async Task CleanDebugNowAsync()
     {
-        var report = DebugCleanupService.Clean(
-            Path.Combine(_appRoot, "debug"),
-            _configStore.Current.Ui.LogRetentionDays,
-            _configStore.Current.Ui.MaxDebugImages);
-        var kb = report.FreedBytes / 1024.0;
-        FeedbackStatus = report.DeletedFiles > 0
-            ? $"已清理 {report.DeletedFiles} 个调试文件，释放 {kb:F1} KB。"
-            : "debug 目录无需清理。";
-        _dialogs.ShowToast("HAA", FeedbackStatus, systemNotify: false);
+        try
+        {
+            var report = await _retentionPolicy.CleanAsync().ConfigureAwait(false);
+            _dispatcher.Invoke(() =>
+            {
+                var kb = report.FreedBytes / 1024.0;
+                FeedbackStatus = report.DeletedFiles > 0
+                    ? $"已清理 {report.DeletedFiles} 个调试文件，释放 {kb:F1} KB。"
+                    : "debug 目录无需清理。";
+                _dialogs.ShowToast("HAA", FeedbackStatus, systemNotify: false);
+            });
+        }
+        catch (Exception ex)
+        {
+            _dispatcher.Invoke(() =>
+            {
+                FeedbackStatus = $"清理调试目录失败：{ex.Message}";
+                _dialogs.ShowToast("清理失败", ex.Message, isError: true, systemNotify: false);
+            });
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _retentionPolicy.PolicyChanged -= OnRetentionPolicyChanged;
     }
 
     private void CreateProfile()

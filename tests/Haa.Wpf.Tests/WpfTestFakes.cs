@@ -58,19 +58,40 @@ public sealed class FakeEmulatorEnv : IEmulatorEnvironment
 
 public sealed class FakeSession : IMaaSession
 {
+    private int _captureCallCount;
+
     public string FrameworkVersion => "6.0.0-wpf-test";
     public bool IsConnected { get; private set; }
     public bool IsAgentConnected { get; private set; }
     public MaaImageFrame? NextFrame { get; set; }
+    public int CaptureCallCount => Volatile.Read(ref _captureCallCount);
+    public Func<MaaConnectOptions, CancellationToken, Task<bool>>? ConnectControllerHandler { get; set; }
+    public Func<CancellationToken, Task<MaaImageFrame?>>? CaptureScreenHandler { get; set; }
     public Func<string, CancellationToken, Task<MaaTaskRunResult>>? RunTaskHandler { get; set; }
     public event Action<MaaEventMessage>? TaskerEvent;
 
+    public void ResetCaptureCallCount() => Interlocked.Exchange(ref _captureCallCount, 0);
+
     public void ConfigureGlobal(string logDir, bool saveOnError, bool saveDraw) { }
     public Task<bool> LoadResourcesAsync(IReadOnlyList<string> bundlePaths, CancellationToken ct = default) => Task.FromResult(true);
-    public Task<bool> ConnectControllerAsync(MaaConnectOptions options, CancellationToken ct = default) { IsConnected = true; return Task.FromResult(true); }
+
+    public async Task<bool> ConnectControllerAsync(MaaConnectOptions options, CancellationToken ct = default)
+    {
+        if (ConnectControllerHandler is not null)
+        {
+            var ok = await ConnectControllerHandler(options, ct).ConfigureAwait(false);
+            IsConnected = ok;
+            return ok;
+        }
+
+        IsConnected = true;
+        return true;
+    }
+
     public string PrepareAgentClient(bool useTcp = true, string? preferredIdentifier = null, int timeoutMs = 20000) => "45678";
     public Task<bool> ConnectAgentAsync(TimeSpan timeout, CancellationToken ct = default) { IsAgentConnected = true; return Task.FromResult(true); }
     public void DisconnectAgent() => IsAgentConnected = false;
+
     public Task<MaaTaskRunResult> RunTaskAsync(string entry, string pipelineOverrideJson, CancellationToken ct = default)
     {
         if (RunTaskHandler is not null)
@@ -78,16 +99,38 @@ public sealed class FakeSession : IMaaSession
         TaskerEvent?.Invoke(new MaaEventMessage("Tasker.Task.Succeeded", "{}"));
         return Task.FromResult(new MaaTaskRunResult(true, MaaStatus.Succeeded));
     }
+
     public void PostStop() { }
-    public Task<MaaImageFrame?> CaptureScreenAsync(CancellationToken ct = default) => Task.FromResult(NextFrame);
+
+    public Task<MaaImageFrame?> CaptureScreenAsync(CancellationToken ct = default)
+    {
+        Interlocked.Increment(ref _captureCallCount);
+        if (CaptureScreenHandler is not null)
+            return CaptureScreenHandler(ct);
+        return Task.FromResult(NextFrame);
+    }
+
     public MaaImageFrame? TryGetCachedFrame(int maxWidth = 320) => NextFrame?.Downscale(maxWidth);
     public (int Width, int Height)? GetResolution() => (1280, 720);
     public void Dispose() { }
 }
 
-public sealed class FakeRuntimeFactory(FakeSession session) : IMaaRuntimeFactory
+public sealed class FakeRuntimeFactory : IMaaRuntimeFactory
 {
-    public IMaaSession CreateSession() => session;
+    private readonly Func<IMaaSession> _factory;
+
+    public FakeRuntimeFactory(FakeSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        _factory = () => session;
+    }
+
+    public FakeRuntimeFactory(Func<IMaaSession> factory)
+    {
+        _factory = factory ?? throw new ArgumentNullException(nameof(factory));
+    }
+
+    public IMaaSession CreateSession() => _factory();
 }
 
 public sealed class NoopPostActionSystem : IPostActionSystem

@@ -1,0 +1,958 @@
+<UserControl x:Class="Haa.Wpf.Views.Tools.HeartpickToolView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:hc="https://handyorg.github.io/handycontrol"
+             Background="Transparent">
+    <UserControl.Resources>
+        <Style x:Key="HeartpickModeCardStyle" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Background" Value="{DynamicResource HaaSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource HaaBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="14,12" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="CardBd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="CardBd" Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
+                                <Setter TargetName="CardBd" Property="BorderBrush" Value="{DynamicResource HaaAccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="CardBd" Property="Opacity" Value="0.9" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="CardBd" Property="Opacity" Value="0.48" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HeartpickCandidateButtonStyle" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Background" Value="{DynamicResource HaaSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource HaaBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="Padding" Value="12,16" />
+            <Setter Property="Margin" Value="6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource HaaAccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.88" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Margin="18,14">
+        <!-- ==================== STAGE 1: HOME ==================== -->
+        <ScrollViewer Visibility="{Binding IsHomeStage, Converter={StaticResource BoolToVis}}"
+                      VerticalScrollBarVisibility="Auto">
+            <StackPanel MaxWidth="820" HorizontalAlignment="Left">
+                <!-- Degraded catalog warning (if any) -->
+                <Border Visibility="{Binding CatalogWarning, Converter={StaticResource NonEmptyToVis}}"
+                        Background="{DynamicResource HaaWarningBannerBgBrush}"
+                        BorderBrush="{DynamicResource HaaWarningBannerBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="12,8"
+                        Margin="0,0,0,12">
+                    <TextBlock Text="{Binding CatalogWarning}"
+                               FontSize="{StaticResource HaaFontCaption}"
+                               Foreground="{DynamicResource HaaWarningBannerTextBrush}"
+                               TextWrapping="Wrap" />
+                </Border>
+
+                <!-- 16-Character Avatar Showcase Strip -->
+                <Border Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="12,10"
+                        Margin="0,0,0,14">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="{Binding CatalogSummaryText}"
+                                       FontSize="{StaticResource HaaFontCaption}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       VerticalAlignment="Center" />
+                            <TextBlock Text="精选角色一览"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource HaaTextPrimaryBrush}" />
+                        </DockPanel>
+                        <ItemsControl ItemsSource="{Binding ShowcaseItems}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Width="44" Height="44"
+                                            Margin="0,0,6,6"
+                                            CornerRadius="6"
+                                            ClipToBounds="True"
+                                            Background="{DynamicResource HaaSurfaceBrush}"
+                                            BorderBrush="{DynamicResource HaaBorderBrush}"
+                                            BorderThickness="1"
+                                            ToolTip="{Binding DisplayName}">
+                                        <Grid>
+                                            <Image Source="{Binding Icon}"
+                                                   Stretch="UniformToFill"
+                                                   Visibility="{Binding HasLocalIcon, Converter={StaticResource BoolToVis}}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                                            <Border Background="{DynamicResource HaaAccentSoftBrush}"
+                                                    Visibility="{Binding HasLocalIcon, Converter={StaticResource InvBoolToVis}}">
+                                                <TextBlock Text="{Binding BadgeText}"
+                                                           FontSize="{StaticResource HaaFontCaption}"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource HaaAccentBrush}"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- Resume Draft / View Last Board Quick Actions -->
+                <Border Visibility="{Binding HasDraft, Converter={StaticResource BoolToVis}}"
+                        Background="{DynamicResource HaaAccentSoftBrush}"
+                        BorderBrush="{DynamicResource HaaAccentBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="12,10"
+                        Margin="0,0,0,10">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right"
+                                Content="继续上次草稿"
+                                Command="{Binding ResumeDraftCommand}"
+                                Style="{StaticResource HaaPrimaryButtonStyle}"
+                                FontSize="{StaticResource HaaFontBody}"
+                                Padding="14,6"
+                                VerticalAlignment="Center" />
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="检测到未完成的答题草稿"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource HaaTextPrimaryBrush}" />
+                            <TextBlock Text="{Binding DraftSummaryText}"
+                                       FontSize="{StaticResource HaaFontCaption}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <Border Visibility="{Binding HasLastResult, Converter={StaticResource BoolToVis}}"
+                        Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="12,10"
+                        Margin="0,0,0,14">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right"
+                                Content="查看上次榜单"
+                                Command="{Binding ViewLastBoardCommand}"
+                                Style="{StaticResource HaaSubtleButtonStyle}"
+                                FontSize="{StaticResource HaaFontBody}"
+                                VerticalAlignment="Center" />
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                            <TextBlock Text="上次心动角色榜单"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource HaaTextPrimaryBrush}" />
+                            <TextBlock Text="{Binding LastResultSummaryText}"
+                                       FontSize="{StaticResource HaaFontCaption}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- 3 Primary Mode Cards -->
+                <UniformGrid Columns="3" Margin="0,0,0,14">
+                    <Button Command="{Binding OpenQuickSetupCommand}"
+                            Style="{StaticResource HeartpickModeCardStyle}"
+                            Margin="0,0,8,0">
+                        <StackPanel>
+                            <TextBlock Text="快速测试"
+                                       FontSize="{StaticResource HaaFontTitle}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource HaaAccentBrush}" />
+                            <TextBlock Text="约 35 题聚焦前排喜爱度，支持按星级多选建池（默认 3–5 星）。"
+                                       FontSize="{StaticResource HaaFontCaption}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Command="{Binding StartFullTestCommand}"
+                            Style="{StaticResource HeartpickModeCardStyle}"
+                            Margin="4,0">
+                        <StackPanel>
+                            <TextBlock Text="完整测试"
+                                       FontSize="{StaticResource HaaFontTitle}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource HaaTextPrimaryBrush}" />
+                            <TextBlock Text="直接启动全部 287 位命名角色，本地头像 100% 覆盖、零缺图。"
+                                       FontSize="{StaticResource HaaFontCaption}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Command="{Binding OpenCustomSetupCommand}"
+                            Style="{StaticResource HeartpickModeCardStyle}"
+                            Margin="8,0,0,0">
+                        <StackPanel>
+                            <TextBlock Text="自定义测试"
+                                       FontSize="{StaticResource HaaFontTitle}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource HaaTextPrimaryBrush}" />
+                            <TextBlock Text="按星级、阵营、学校、属性、武器、上局表现与关键词自由挑选角色池。"
+                                       FontSize="{StaticResource HaaFontCaption}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Button>
+                </UniformGrid>
+
+                <!-- Utility Actions -->
+                <WrapPanel Margin="0,0,0,8">
+                    <Button Content="导入 JSON 存档"
+                            Command="{Binding ImportJsonCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="0,0,8,4" />
+                    <Button Content="刷新角色目录"
+                            Command="{Binding RefreshCatalogCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="0,0,8,4" />
+                </WrapPanel>
+
+                <TextBlock Text="{Binding StatusNotice}"
+                           Visibility="{Binding StatusNotice, Converter={StaticResource NonEmptyToVis}}"
+                           FontSize="{StaticResource HaaFontCaption}"
+                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- ==================== STAGE 2: SELECT POOL ==================== -->
+        <Grid Visibility="{Binding IsSelectPoolStage, Converter={StaticResource BoolToVis}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Top Navigation -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                <Button DockPanel.Dock="Left"
+                        Content="← 返回首页"
+                        Command="{Binding BackToHomeCommand}"
+                        Style="{StaticResource HaaSubtleButtonStyle}"
+                        Margin="0,0,10,0" />
+                <TextBlock Text="{Binding SelectPoolTitle}"
+                           FontSize="{StaticResource HaaFontTitle}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                           VerticalAlignment="Center" />
+            </DockPanel>
+
+            <!-- Lightweight Coverage Notice Banner -->
+            <Border Grid.Row="1"
+                    Visibility="{Binding ShowCoverageNotice, Converter={StaticResource BoolToVis}}"
+                    Background="{DynamicResource HaaWarningBannerBgBrush}"
+                    BorderBrush="{DynamicResource HaaWarningBannerBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,7"
+                    Margin="0,0,0,10">
+                <TextBlock Text="{Binding CoverageNoticeText}"
+                           FontSize="{StaticResource HaaFontCaption}"
+                           Foreground="{DynamicResource HaaWarningBannerTextBrush}"
+                           TextWrapping="Wrap" />
+            </Border>
+
+            <!-- Quick Setup Sub-Panel -->
+            <StackPanel Grid.Row="2"
+                        Visibility="{Binding IsQuickSetup, Converter={StaticResource BoolToVis}}"
+                        MaxWidth="620"
+                        HorizontalAlignment="Left">
+                <Border Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="14,12">
+                    <StackPanel>
+                        <TextBlock Text="选择参与快速测试的星级（默认 3–5 星，1–2 星可选）"
+                                   FontSize="{StaticResource HaaFontBody}"
+                                   FontWeight="Medium"
+                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                   Margin="0,0,0,10" />
+                        <WrapPanel Margin="0,0,0,12">
+                            <ToggleButton Content="5★ 五星" IsChecked="{Binding QuickStar5}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,6,4" />
+                            <ToggleButton Content="4★ 四星" IsChecked="{Binding QuickStar4}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,6,4" />
+                            <ToggleButton Content="3★ 三星" IsChecked="{Binding QuickStar3}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,6,4" />
+                            <ToggleButton Content="2★ 二星" IsChecked="{Binding QuickStar2}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,6,4" />
+                            <ToggleButton Content="1★ 一星" IsChecked="{Binding QuickStar1}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,0,4" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding QuickPoolPreviewText}"
+                                   FontSize="{StaticResource HaaFontCaption}"
+                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,12" />
+                        <Button Content="开始快速测试"
+                                Command="{Binding StartQuickTestCommand}"
+                                Style="{StaticResource HaaPrimaryButtonStyle}"
+                                HorizontalAlignment="Left" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Custom Setup Sub-Panel -->
+            <Grid Grid.Row="2"
+                  Visibility="{Binding IsCustomSetup, Converter={StaticResource BoolToVis}}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- Search + Star Chips -->
+                <WrapPanel Grid.Row="0" Margin="0,0,0,8" VerticalAlignment="Center">
+                    <TextBox Width="220"
+                             Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                             hc:InfoElement.Placeholder="搜索中文 / 日文 / 英文 / 别名"
+                             Padding="8,4"
+                             Margin="0,0,8,4" />
+                    <ToggleButton Content="5★" IsChecked="{Binding CustomStar5}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,4,4" />
+                    <ToggleButton Content="4★" IsChecked="{Binding CustomStar4}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,4,4" />
+                    <ToggleButton Content="3★" IsChecked="{Binding CustomStar3}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,4,4" />
+                    <ToggleButton Content="2★" IsChecked="{Binding CustomStar2}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,4,4" />
+                    <ToggleButton Content="1★" IsChecked="{Binding CustomStar1}" Style="{StaticResource HaaChipToggleStyle}" Margin="0,0,8,4" />
+                    <Button Content="重置筛选"
+                            Command="{Binding ResetCustomFiltersCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            FontSize="{StaticResource HaaFontCaption}"
+                            Margin="0,0,0,4" />
+                </WrapPanel>
+
+                <!-- Dimension Filters (Guild / School / Element / Weapon / History) -->
+                <WrapPanel Grid.Row="1" Margin="0,0,0,8">
+                    <ComboBox Width="140"
+                              ItemsSource="{Binding GuildOptions}"
+                              SelectedItem="{Binding SelectedGuild}"
+                              DisplayMemberPath="Label"
+                              Margin="0,0,6,4" />
+                    <ComboBox Width="148"
+                              ItemsSource="{Binding SchoolOptions}"
+                              SelectedItem="{Binding SelectedSchool}"
+                              DisplayMemberPath="Label"
+                              Margin="0,0,6,4" />
+                    <ComboBox Width="116"
+                              ItemsSource="{Binding ElementOptions}"
+                              SelectedItem="{Binding SelectedElement}"
+                              DisplayMemberPath="Label"
+                              Margin="0,0,6,4" />
+                    <ComboBox Width="120"
+                              ItemsSource="{Binding WeaponOptions}"
+                              SelectedItem="{Binding SelectedWeapon}"
+                              DisplayMemberPath="Label"
+                              Margin="0,0,6,4" />
+                    <ComboBox Width="124"
+                              ItemsSource="{Binding HistoryOptions}"
+                              SelectedItem="{Binding SelectedHistoryOption}"
+                              DisplayMemberPath="Label"
+                              Margin="0,0,0,4" />
+                </WrapPanel>
+
+                <!-- Selection Actions & Start Button -->
+                <DockPanel Grid.Row="2" Margin="0,0,0,8">
+                    <Button DockPanel.Dock="Right"
+                            Content="开始自定义测试"
+                            Command="{Binding StartCustomTestCommand}"
+                            Style="{StaticResource HaaPrimaryButtonStyle}"
+                            FontSize="{StaticResource HaaFontBody}"
+                            Padding="14,6" />
+                    <WrapPanel VerticalAlignment="Center">
+                        <Button Content="全选当前"
+                                Command="{Binding SelectAllFilteredCommand}"
+                                Style="{StaticResource HaaSubtleButtonStyle}"
+                                FontSize="{StaticResource HaaFontCaption}"
+                                Margin="0,0,4,0" />
+                        <Button Content="反选当前"
+                                Command="{Binding InvertFilteredSelectionCommand}"
+                                Style="{StaticResource HaaSubtleButtonStyle}"
+                                FontSize="{StaticResource HaaFontCaption}"
+                                Margin="0,0,4,0" />
+                        <Button Content="清空已选"
+                                Command="{Binding ClearCustomSelectionCommand}"
+                                Style="{StaticResource HaaSubtleButtonStyle}"
+                                FontSize="{StaticResource HaaFontCaption}"
+                                Margin="0,0,10,0" />
+                        <TextBlock Text="{Binding CustomSelectionSummary}"
+                                   FontSize="{StaticResource HaaFontCaption}"
+                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </WrapPanel>
+                </DockPanel>
+
+                <!-- Virtualized Character List (handles 287/643 items smoothly) -->
+                <Border Grid.Row="3"
+                        Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="4">
+                    <ListBox ItemsSource="{Binding FilteredCustomItems}"
+                             Style="{StaticResource HaaWellListBoxStyle}"
+                             VirtualizingPanel.IsVirtualizing="True"
+                             VirtualizingPanel.VirtualizationMode="Recycling"
+                             ScrollViewer.CanContentScroll="True"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VirtualizingStackPanel />
+                            </ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="6,4" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="RowBd"
+                                                    Background="Transparent"
+                                                    CornerRadius="4"
+                                                    Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter />
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="42" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox Grid.Column="0"
+                                              IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                              VerticalAlignment="Center"
+                                              Margin="2,0,8,0" />
+                                    <Border Grid.Column="1"
+                                            Width="36" Height="36"
+                                            CornerRadius="5"
+                                            ClipToBounds="True"
+                                            Background="{DynamicResource HaaSurfaceBrush}"
+                                            BorderBrush="{DynamicResource HaaBorderBrush}"
+                                            BorderThickness="1">
+                                        <Grid>
+                                            <Image Source="{Binding Icon}"
+                                                   Stretch="UniformToFill"
+                                                   Visibility="{Binding HasLocalIcon, Converter={StaticResource BoolToVis}}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                                            <Border Background="{DynamicResource HaaAccentSoftBrush}"
+                                                    Visibility="{Binding HasLocalIcon, Converter={StaticResource InvBoolToVis}}">
+                                                <TextBlock Text="{Binding BadgeText}"
+                                                           FontSize="{StaticResource HaaFontCaption}"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource HaaAccentBrush}"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="8,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding DisplayName}"
+                                                       FontSize="{StaticResource HaaFontBody}"
+                                                       FontWeight="Medium"
+                                                       Foreground="{DynamicResource HaaTextPrimaryBrush}" />
+                                            <TextBlock Text="{Binding SubName}"
+                                                       Visibility="{Binding SubName, Converter={StaticResource NonEmptyToVis}}"
+                                                       FontSize="{StaticResource HaaFontCaption}"
+                                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                       Margin="6,1,0,0" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding MetaSummary}"
+                                                   FontSize="{StaticResource HaaFontCaption}"
+                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}" />
+                                    </StackPanel>
+                                    <Border Grid.Column="3"
+                                            Visibility="{Binding NoLocalIconTag, Converter={StaticResource NonEmptyToVis}}"
+                                            Background="{DynamicResource HaaHelpBadgeBrush}"
+                                            CornerRadius="4"
+                                            Padding="6,2"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding NoLocalIconTag}"
+                                                   FontSize="{StaticResource HaaFontCaption}"
+                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}" />
+                                    </Border>
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- ==================== STAGE 3: QUESTION LOOP ==================== -->
+        <Grid Visibility="{Binding IsQuestionStage, Converter={StaticResource BoolToVis}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Top Bar -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                <Button DockPanel.Dock="Left"
+                        Content="保存并返回首页"
+                        Command="{Binding SaveAndReturnHomeCommand}"
+                        Style="{StaticResource HaaSubtleButtonStyle}"
+                        Margin="0,0,12,0" />
+                <TextBlock DockPanel.Dock="Right"
+                           Text="{Binding QuestionProgressText}"
+                           FontSize="{StaticResource HaaFontCaption}"
+                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                           VerticalAlignment="Center" />
+                <TextBlock Text="{Binding RoundTitle}"
+                           FontSize="{StaticResource HaaFontTitle}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                           VerticalAlignment="Center" />
+            </DockPanel>
+
+            <!-- Progress Bar -->
+            <ProgressBar Grid.Row="1"
+                         Value="{Binding QuestionProgressPercent, Mode=OneWay}"
+                         Maximum="100"
+                         Height="6"
+                         Margin="0,0,0,14"
+                         Foreground="{DynamicResource HaaAccentBrush}"
+                         Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                         BorderThickness="0" />
+
+            <!-- 2-4 Candidate Cards -->
+            <Grid Grid.Row="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0"
+                           Text="点击选择本组中最喜欢的角色，或使用下方快捷操作"
+                           FontSize="{StaticResource HaaFontBody}"
+                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                           HorizontalAlignment="Center"
+                           Margin="0,0,0,10" />
+                <ItemsControl Grid.Row="1"
+                              ItemsSource="{Binding CurrentQuestionCards}"
+                              VerticalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Rows="1" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Command="{Binding DataContext.PickCardCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                    CommandParameter="{Binding}"
+                                    Style="{StaticResource HeartpickCandidateButtonStyle}">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <Border Width="112" Height="112"
+                                            CornerRadius="10"
+                                            ClipToBounds="True"
+                                            Background="{DynamicResource HaaSurfaceBrush}"
+                                            BorderBrush="{DynamicResource HaaBorderBrush}"
+                                            BorderThickness="1"
+                                            HorizontalAlignment="Center">
+                                        <Grid>
+                                            <Image Source="{Binding Icon}"
+                                                   Stretch="UniformToFill"
+                                                   Visibility="{Binding HasLocalIcon, Converter={StaticResource BoolToVis}}"
+                                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                                            <Border Background="{DynamicResource HaaAccentSoftBrush}"
+                                                    Visibility="{Binding HasLocalIcon, Converter={StaticResource InvBoolToVis}}">
+                                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                    <TextBlock Text="{Binding BadgeText}"
+                                                               FontSize="26"
+                                                               FontWeight="Bold"
+                                                               Foreground="{DynamicResource HaaAccentBrush}"
+                                                               HorizontalAlignment="Center" />
+                                                    <TextBlock Text="无本地头像"
+                                                               FontSize="{StaticResource HaaFontCaption}"
+                                                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                               HorizontalAlignment="Center"
+                                                               Margin="0,4,0,0" />
+                                                </StackPanel>
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock Text="{Binding DisplayName}"
+                                               FontSize="{StaticResource HaaFontTitle}"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                               HorizontalAlignment="Center"
+                                               TextAlignment="Center"
+                                               TextWrapping="Wrap"
+                                               Margin="0,10,0,2" />
+                                    <TextBlock Text="{Binding SubName}"
+                                               Visibility="{Binding SubName, Converter={StaticResource NonEmptyToVis}}"
+                                               FontSize="{StaticResource HaaFontCaption}"
+                                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                               HorizontalAlignment="Center"
+                                               TextAlignment="Center"
+                                               TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding MetaSummary}"
+                                               Visibility="{Binding MetaSummary, Converter={StaticResource NonEmptyToVis}}"
+                                               FontSize="{StaticResource HaaFontCaption}"
+                                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                               HorizontalAlignment="Center"
+                                               Margin="0,2,0,0" />
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+
+            <!-- Action Controls -->
+            <Border Grid.Row="3"
+                    Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                    BorderBrush="{DynamicResource HaaBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="10,8"
+                    Margin="0,12,0,0">
+                <WrapPanel HorizontalAlignment="Center">
+                    <Button Content="都喜欢"
+                            Command="{Binding LikeAllCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="3" />
+                    <Button Content="差不多"
+                            Command="{Binding TieAllCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="3" />
+                    <Button Content="都无感"
+                            Command="{Binding IndifferentAllCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="3" />
+                    <Border Width="1" Height="18" Background="{DynamicResource HaaBorderBrush}" Margin="8,0" VerticalAlignment="Center" />
+                    <Button Content="撤销"
+                            Command="{Binding UndoCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="3" />
+                    <Button Content="跳过"
+                            Command="{Binding SkipQuestionCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="3" />
+                    <Button Content="提前结榜"
+                            Command="{Binding FinishEarlyCommand}"
+                            Style="{StaticResource HaaPrimaryButtonStyle}"
+                            FontSize="{StaticResource HaaFontBody}"
+                            Padding="12,5"
+                            Margin="6,3,3,3" />
+                </WrapPanel>
+            </Border>
+        </Grid>
+
+        <!-- ==================== STAGE 4: BOARD & REFINE ==================== -->
+        <Grid Visibility="{Binding IsBoardStage, Converter={StaticResource BoolToVis}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Top Bar & Export/Refine Actions -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                    <Button Content="继续精排"
+                            Command="{Binding StartRefineCommand}"
+                            Style="{StaticResource HaaPrimaryButtonStyle}"
+                            FontSize="{StaticResource HaaFontBody}"
+                            Padding="12,5"
+                            Margin="0,0,6,2" />
+                    <Button Content="导出原生存档 (v2)"
+                            Command="{Binding ExportV2Command}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            FontSize="{StaticResource HaaFontCaption}"
+                            Margin="0,0,4,2" />
+                    <Button Content="导出旧版兼容 (v1)"
+                            Command="{Binding ExportV1Command}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            FontSize="{StaticResource HaaFontCaption}"
+                            Margin="0,0,4,2" />
+                    <Button Content="导入 JSON 存档"
+                            Command="{Binding ImportJsonCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            FontSize="{StaticResource HaaFontCaption}"
+                            Margin="0,0,0,2" />
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="← 返回首页"
+                            Command="{Binding BackToHomeCommand}"
+                            Style="{StaticResource HaaSubtleButtonStyle}"
+                            Margin="0,0,8,0" />
+                    <TextBlock Text="{Binding BoardTitle}"
+                               FontSize="{StaticResource HaaFontTitle}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </DockPanel>
+
+            <!-- Prominent Read-Only Protection Banner -->
+            <Border Grid.Row="1"
+                    Visibility="{Binding IsReadOnlyBoard, Converter={StaticResource BoolToVis}}"
+                    Background="{DynamicResource HaaBannerErrorBgBrush}"
+                    BorderBrush="{DynamicResource HaaBannerErrorBorderBrush}"
+                    BorderThickness="1.5"
+                    CornerRadius="6"
+                    Padding="12,10"
+                    Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="{Binding ReadOnlyBannerTitle}"
+                               FontSize="{StaticResource HaaFontBody}"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource HaaDangerBrush}" />
+                    <TextBlock Text="{Binding ReadOnlyBannerMessage}"
+                               FontSize="{StaticResource HaaFontCaption}"
+                               Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                               TextWrapping="Wrap"
+                               Margin="0,4,0,0" />
+                    <TextBlock Text="已启用只读保护：继续精排、续答与覆盖导出均已锁定禁用。"
+                               FontSize="{StaticResource HaaFontCaption}"
+                               FontWeight="Medium"
+                               Foreground="{DynamicResource HaaDangerBrush}"
+                               Margin="0,4,0,0" />
+                </StackPanel>
+            </Border>
+
+            <!-- Status Notice -->
+            <TextBlock Grid.Row="2"
+                       Text="{Binding StatusNotice}"
+                       Visibility="{Binding StatusNotice, Converter={StaticResource NonEmptyToVis}}"
+                       FontSize="{StaticResource HaaFontCaption}"
+                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,8" />
+
+            <!-- Standings Column Header -->
+            <Border Grid.Row="3"
+                    Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                    BorderBrush="{DynamicResource HaaBorderBrush}"
+                    BorderThickness="1,1,1,0"
+                    CornerRadius="6,6,0,0"
+                    Padding="10,6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="56" />
+                        <ColumnDefinition Width="46" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="86" />
+                        <ColumnDefinition Width="108" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="名次" FontSize="{StaticResource HaaFontCaption}" Foreground="{DynamicResource HaaTextSecondaryBrush}" />
+                    <TextBlock Grid.Column="2" Text="角色" FontSize="{StaticResource HaaFontCaption}" Foreground="{DynamicResource HaaTextSecondaryBrush}" Margin="6,0,0,0" />
+                    <TextBlock Grid.Column="3" Text="拟合分" FontSize="{StaticResource HaaFontCaption}" Foreground="{DynamicResource HaaTextSecondaryBrush}" HorizontalAlignment="Right" />
+                    <TextBlock Grid.Column="4" Text="80% 名次区间" FontSize="{StaticResource HaaFontCaption}" Foreground="{DynamicResource HaaTextSecondaryBrush}" HorizontalAlignment="Right" />
+                </Grid>
+            </Border>
+
+            <!-- Virtualized Standings List -->
+            <Border Grid.Row="4"
+                    Background="{DynamicResource HaaSurfaceBrush}"
+                    BorderBrush="{DynamicResource HaaBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="0,0,6,6"
+                    Padding="4">
+                <ListBox ItemsSource="{Binding BoardRows}"
+                         Style="{StaticResource HaaWellListBoxStyle}"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.CanContentScroll="True"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="6,5" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="RowBd"
+                                                Background="Transparent"
+                                                BorderBrush="{DynamicResource HaaBorderBrush}"
+                                                BorderThickness="0,0,0,0.5"
+                                                Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="56" />
+                                    <ColumnDefinition Width="46" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="86" />
+                                    <ColumnDefinition Width="108" />
+                                </Grid.ColumnDefinitions>
+
+                                <TextBlock Grid.Column="0"
+                                           Text="{Binding RankText}"
+                                           FontSize="{StaticResource HaaFontBody}"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource HaaTextSecondaryBrush}" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsTopThree}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource HaaAccentBrush}" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+
+                                <Border Grid.Column="1"
+                                        Width="36" Height="36"
+                                        CornerRadius="5"
+                                        ClipToBounds="True"
+                                        Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                                        BorderThickness="1"
+                                        HorizontalAlignment="Left">
+                                    <Grid>
+                                        <Image Source="{Binding Icon}"
+                                               Stretch="UniformToFill"
+                                               Visibility="{Binding HasLocalIcon, Converter={StaticResource BoolToVis}}"
+                                               RenderOptions.BitmapScalingMode="HighQuality" />
+                                        <Border Background="{DynamicResource HaaAccentSoftBrush}"
+                                                Visibility="{Binding HasLocalIcon, Converter={StaticResource InvBoolToVis}}">
+                                            <TextBlock Text="{Binding BadgeText}"
+                                                       FontSize="{StaticResource HaaFontCaption}"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource HaaAccentBrush}"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center" />
+                                        </Border>
+                                    </Grid>
+                                </Border>
+
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0">
+                                    <TextBlock Text="{Binding DisplayName}"
+                                               FontSize="{StaticResource HaaFontBody}"
+                                               FontWeight="Medium"
+                                               Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                               VerticalAlignment="Center" />
+                                    <Border Visibility="{Binding NoLocalIconTag, Converter={StaticResource NonEmptyToVis}}"
+                                            Background="{DynamicResource HaaHelpBadgeBrush}"
+                                            CornerRadius="4"
+                                            Padding="5,1"
+                                            Margin="8,0,0,0"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding NoLocalIconTag}"
+                                                   FontSize="{StaticResource HaaFontCaption}"
+                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}" />
+                                    </Border>
+                                </StackPanel>
+
+                                <TextBlock Grid.Column="3"
+                                           Text="{Binding ScoreText}"
+                                           FontSize="{StaticResource HaaFontBody}"
+                                           Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+
+                                <TextBlock Grid.Column="4"
+                                           Text="{Binding RangeText}"
+                                           FontSize="{StaticResource HaaFontCaption}"
+                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

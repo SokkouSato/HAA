@@ -14,6 +14,7 @@ using Haa.Core.Update;
 using Haa.Wpf.Infrastructure;
 using Haa.Wpf.Tests;
 using Haa.Wpf.ViewModels;
+using Haa.Wpf.ViewModels.Tools;
 
 var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
 if (!Directory.Exists(Path.Combine(repoRoot, "assets")))
@@ -113,15 +114,19 @@ testRunner.AddAsync("Defect2.GlobalConnectionVm_SharedAcrossAllPanelsAndProtects
     using var vm = CreateMainVm(out var dir, out var dialogs, out var env, out _);
     try
     {
-        // All 4 references MUST be the single shared instance
+        // TaskQueue & Settings share the single ConnectionViewModel; Toolbox receives the read-only IDeviceConnectionReadModel projection
         Assert.True(ReferenceEquals(vm.Connection, vm.TaskQueue.Connection));
-        Assert.True(ReferenceEquals(vm.Connection, vm.Toolbox.Connection));
         Assert.True(ReferenceEquals(vm.Connection, vm.Settings.Connection));
+        Assert.NotNull(vm.ConnectionReadModel);
+        Assert.True(vm.Toolbox.SelectTool(LiveMonitorToolViewModel.BuiltInToolId));
+        var liveMonitor = vm.Toolbox.TryGetTool<LiveMonitorToolViewModel>(LiveMonitorToolViewModel.BuiltInToolId);
+        Assert.NotNull(liveMonitor);
 
-        // Editing Address immediately syncs Window Title and Toolbox
+        // Editing Address immediately syncs Window Title, IDeviceConnectionReadModel, and LiveMonitorToolViewModel
         vm.Settings.Connection.Address = "127.0.0.1:16384";
         Assert.Contains("127.0.0.1:16384", vm.TitleText);
-        Assert.Equal("127.0.0.1:16384", vm.Toolbox.Connection.DisplayAddress);
+        Assert.Equal("127.0.0.1:16384", vm.ConnectionReadModel.DisplayAddress);
+        Assert.Contains("127.0.0.1:16384", liveMonitor!.CurrentTargetSummary);
 
         // DetectDevices must NOT overwrite non-empty manual Address
         var ldExe = Path.GetFullPath(@"C:\LD\dnplayer.exe");
@@ -322,7 +327,7 @@ testRunner.Add("Toolbox.ZeroCopyWriteableBitmap_RendersBgr24Directly", () =>
     for (int i = 0; i < pixels.Length; i++) pixels[i] = 128;
     var frame = new MaaImageFrame(4, 2, 3, pixels);
 
-    var bmp = ToolboxViewModel.CreateWriteableBitmap(frame);
+    var bmp = LiveMonitorToolViewModel.CreateWriteableBitmap(frame);
     Assert.Equal(4, bmp.PixelWidth);
     Assert.Equal(2, bmp.PixelHeight);
 });
@@ -438,31 +443,36 @@ testRunner.AddAsync("Toolbox.LiveMonitor_ClampsFpsAndStreamsFramesCleanly", asyn
     session.NextFrame = new MaaImageFrame(16, 9, 3, new byte[16 * 9 * 3]);
     try
     {
-        vm.Toolbox.MonitorFpsText = "0";
-        vm.Toolbox.CommitMonitorFpsText();
-        Assert.Equal(1, vm.Toolbox.MonitorFps);
+        vm.SelectedTabIndex = 2;
+        Assert.True(vm.Toolbox.SelectTool(LiveMonitorToolViewModel.BuiltInToolId));
+        var monitor = vm.Toolbox.TryGetTool<LiveMonitorToolViewModel>(LiveMonitorToolViewModel.BuiltInToolId);
+        Assert.NotNull(monitor);
 
-        vm.Toolbox.MonitorFpsText = "120";
-        vm.Toolbox.CommitMonitorFpsText();
-        Assert.Equal(30, vm.Toolbox.MonitorFps);
+        monitor!.MonitorFpsText = "0";
+        monitor.CommitMonitorFpsText();
+        Assert.Equal(1, monitor.MonitorFps);
 
-        vm.Toolbox.MonitorFps = 20;
-        Assert.Equal(20, vm.Toolbox.MonitorFps);
-        Assert.Equal("20", vm.Toolbox.MonitorFpsText);
+        monitor.MonitorFpsText = "120";
+        monitor.CommitMonitorFpsText();
+        Assert.Equal(30, monitor.MonitorFps);
+
+        monitor.MonitorFps = 20;
+        Assert.Equal(20, monitor.MonitorFps);
+        Assert.Equal("20", monitor.MonitorFpsText);
 
         vm.Connection.AdbPath = @"C:\adb.exe";
         vm.Connection.Address = "127.0.0.1:5555";
-        vm.Toolbox.StartMonitoring();
-        Assert.True(vm.Toolbox.IsMonitoring);
+        monitor.StartMonitoring();
+        Assert.True(monitor.IsMonitoring);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        while (vm.Toolbox.CapturedImage is null && sw.ElapsedMilliseconds < 2000)
+        while (monitor.CapturedImage is null && sw.ElapsedMilliseconds < 2000)
             await Task.Delay(25);
-        Assert.NotNull(vm.Toolbox.CapturedImage, vm.Toolbox.CaptureStatus);
+        Assert.NotNull(monitor.CapturedImage, monitor.CaptureStatus);
 
-        vm.Toolbox.StopMonitoring();
-        Assert.False(vm.Toolbox.IsMonitoring);
-        Assert.Equal("开始监测", vm.Toolbox.MonitorButtonText);
+        monitor.StopMonitoring();
+        Assert.False(monitor.IsMonitoring);
+        Assert.Equal("开始监测", monitor.MonitorButtonText);
     }
     finally { Cleanup(dir); }
 });
@@ -3200,6 +3210,10 @@ testRunner.AddAsync("P1_2.MainViewModel_ColdStartWarmIpcLateWakeDedupAndDisabled
     }
     finally { Cleanup(tempDir); }
 });
+
+ToolboxArchitectureGuardTests.Register(testRunner, repoRoot, interfaceDoc);
+ToolboxBugRegressionTests.Register(testRunner, interfaceDoc);
+HeartpickViewModelTests.Register(testRunner, repoRoot, interfaceDoc);
 
 return await testRunner.RunAsync();
 

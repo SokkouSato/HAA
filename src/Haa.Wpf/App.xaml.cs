@@ -6,6 +6,7 @@ using System.Windows.Threading;
 using Haa.Core;
 using Haa.Core.Config;
 using Haa.Core.Emulator;
+using Haa.Core.Formation;
 using Haa.Core.Interface;
 using Haa.Core.Maa;
 using Haa.Core.Runner;
@@ -104,6 +105,10 @@ public partial class App : Application
             AppContext.BaseDirectory,
             Path.Combine(appRoot, ".venv", "Lib", "site-packages", "maa", "bin"));
         var taskRunner = new TaskRunner(appRoot, runtimeFactory, discovery);
+        var toolStateStore = new JsonToolStateStore(Path.Combine(appRoot, "config", "tools"));
+        var retentionPolicy = DebugRetentionPolicyService.FromAppRoot(configStore, appRoot);
+        var characterCatalog = new CharacterCatalogService(appRoot);
+        var connectOptionsBuilder = new MaaConnectOptionsBuilder(discovery);
 
         _mainViewModel = new MainViewModel(
             appRoot,
@@ -117,7 +122,11 @@ public partial class App : Application
             dialogs,
             theme => ApplyTheme(theme, _currentAccentColor),
             accent => ApplyTheme(_currentTheme, accent),
-            launchOptions: _launchOptions);
+            launchOptions: _launchOptions,
+            toolStateStore: toolStateStore,
+            retentionPolicy: retentionPolicy,
+            characterCatalog: characterCatalog,
+            connectOptionsBuilder: connectOptionsBuilder);
         var tVmMs = swStartup.ElapsedMilliseconds;
 
         var window = new MainWindow(_mainViewModel);

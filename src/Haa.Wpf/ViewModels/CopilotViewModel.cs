@@ -592,8 +592,8 @@ public sealed class CopilotViewModel : ObservableObject
 
     private readonly string _appRoot;
     private readonly IDialogService _dialogs;
+    private readonly ICharacterCatalogService _catalogService;
     private FormationCatalog? _catalog;
-    private bool _communitiesPopulated;
     private readonly Action? _onPresetsChanged;
     private readonly ObservableCollection<CommunityOptionViewModel> _communityOptions = [];
 
@@ -633,11 +633,16 @@ public sealed class CopilotViewModel : ObservableObject
     public bool IsCatalogLoaded => _catalog is not null;
     public FormationCatalog Catalog => EnsureCatalogLoaded();
 
-    public CopilotViewModel(string appRoot, IDialogService dialogs, Action? onPresetsChanged = null)
+    public CopilotViewModel(
+        string appRoot,
+        IDialogService dialogs,
+        Action? onPresetsChanged = null,
+        ICharacterCatalogService? catalogService = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
         _dialogs = dialogs;
         _onPresetsChanged = onPresetsChanged;
+        _catalogService = catalogService ?? new CharacterCatalogService(_appRoot);
 
         for (int pos = 1; pos <= 6; pos++)
         {
@@ -671,20 +676,15 @@ public sealed class CopilotViewModel : ObservableObject
 
     public FormationCatalog EnsureCatalogLoaded()
     {
-        if (_catalog is not null)
-            return _catalog;
+        var loaded = _catalogService.GetCatalog();
+        if (ReferenceEquals(_catalog, loaded))
+            return loaded;
 
-        var loaded = FormationCatalog.Load(_appRoot);
         _catalog = loaded;
-
-        if (!_communitiesPopulated)
-        {
-            _communitiesPopulated = true;
-            _communityOptions.Clear();
-            _communityOptions.Add(new CommunityOptionViewModel("", "不指定", ""));
-            foreach (var c in loaded.Communities)
-                _communityOptions.Add(new CommunityOptionViewModel(c.Id, c.DisplayNameZh, c.IconPath));
-        }
+        _communityOptions.Clear();
+        _communityOptions.Add(new CommunityOptionViewModel("", "不指定", ""));
+        foreach (var c in loaded.Communities)
+            _communityOptions.Add(new CommunityOptionViewModel(c.Id, c.DisplayNameZh, c.IconPath));
 
         RefreshDerivedPreviews();
         foreach (var slot in AllSlots)

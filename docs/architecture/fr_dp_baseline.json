@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "diagonal": "implicit",
+  "description": "HAA baseline FR-DP design matrix (6 core workflows + 2 built-in tools). Existing rows are immutable and core rows must never depend on tools.",
+  "items": [
+    {
+      "id": "startup",
+      "kind": "core",
+      "fr": "FR-1 游戏启动与账号登录",
+      "dp": "DP-1 启动与连接控制流水线 (TaskRunner / Connection)",
+      "depends_on": []
+    },
+    {
+      "id": "dungeon",
+      "kind": "core",
+      "fr": "FR-2 副本与日常关卡执行",
+      "dp": "DP-2 副本任务编排流水线 (InterfaceLoader / OptionCompiler)",
+      "depends_on": []
+    },
+    {
+      "id": "combat",
+      "kind": "core",
+      "fr": "FR-3 战斗决策与编队执行",
+      "dp": "DP-3 战斗编队与动作校验执行器 (FormationCatalog / FightActionValidator)",
+      "depends_on": []
+    },
+    {
+      "id": "weekly",
+      "kind": "core",
+      "fr": "FR-4 周常任务执行",
+      "dp": "DP-4 周常任务编排流水线 (ScheduledTaskService / TaskRunner)",
+      "depends_on": []
+    },
+    {
+      "id": "reward",
+      "kind": "core",
+      "fr": "FR-5 奖励领取与结算",
+      "dp": "DP-5 奖励领取与结算流水线 (TaskRunner)",
+      "depends_on": []
+    },
+    {
+      "id": "post_action",
+      "kind": "core",
+      "fr": "FR-6 任务结束后动作收尾",
+      "dp": "DP-6 结束后动作策略 (PostActionPolicy)",
+      "depends_on": [
+        "startup",
+        "dungeon",
+        "combat",
+        "weekly",
+        "reward"
+      ]
+    },
+    {
+      "id": "live_monitor",
+      "kind": "tool",
+      "fr": "FR-T1 实时设备监测与单帧截图保存",
+      "dp": "DP-T1 设备实时监测控制器 (ToolboxViewModel live monitor loop)",
+      "depends_on": []
+    },
+    {
+      "id": "debug_cleanup",
+      "kind": "tool",
+      "fr": "FR-T2 调试截图与日志清理",
+      "dp": "DP-T2 调试清理策略 (DebugCleanupService)",
+      "depends_on": []
+    }
+  ]
+}

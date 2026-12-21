@@ -4,11 +4,13 @@ using System.Windows.Media.Imaging;
 using Haa.Core;
 using Haa.Core.Config;
 using Haa.Core.Emulator;
+using Haa.Core.Formation;
 using Haa.Core.Interface;
 using Haa.Core.Maa;
 using Haa.Core.Runner;
 using Haa.Core.Update;
 using Haa.Wpf.Infrastructure;
+using Haa.Wpf.Tools;
 
 namespace Haa.Wpf.ViewModels;
 
@@ -33,6 +35,11 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly bool _hadPostUpdateResult;
     private readonly Func<DateTime> _schedulerClock;
     private readonly ScheduledTaskService _scheduler;
+    private readonly IToolStateStore _toolStateStore;
+    private readonly IDebugRetentionPolicyService _retentionPolicy;
+    private readonly ICharacterCatalogService _characterCatalog;
+    private readonly IMaaConnectOptionsBuilder _connectOptionsBuilder;
+    private readonly DeviceConnectionReadModel _connectionReadModel;
     private int _startupAutoRunTriggered;
     private CopilotViewModel? _copilot;
 
@@ -58,9 +65,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public CopilotViewModel Copilot => _copilot ??= new CopilotViewModel(
         _appRoot,
         _dialogs,
-        onPresetsChanged: TaskQueue.RefreshCombatPresetChoices);
+        onPresetsChanged: TaskQueue.RefreshCombatPresetChoices,
+        catalogService: _characterCatalog);
     public ToolboxViewModel Toolbox { get; }
     public SettingsViewModel Settings { get; }
+    internal IDeviceConnectionReadModel ConnectionReadModel => _connectionReadModel;
+    internal IDebugRetentionPolicyService RetentionPolicy => _retentionPolicy;
+    internal ICharacterCatalogService CharacterCatalog => _characterCatalog;
+    internal IToolStateStore ToolStateStore => _toolStateStore;
 
     public MainViewModel(
         string appRoot,
@@ -78,7 +90,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IScheduledTaskCommandRunner? scheduledTaskCommandRunner = null,
         Func<string>? exePathProvider = null,
         Func<DateTime>? schedulerClock = null,
-        TimeSpan? schedulerLateWakeGraceWindow = null)
+        TimeSpan? schedulerLateWakeGraceWindow = null,
+        IToolStateStore? toolStateStore = null,
+        IDebugRetentionPolicyService? retentionPolicy = null,
+        ICharacterCatalogService? characterCatalog = null,
+        IMaaConnectOptionsBuilder? connectOptionsBuilder = null,
+        IReadOnlyList<ToolDescriptor>? toolDescriptors = null)
     {
         _appRoot = Path.GetFullPath(appRoot);
         _configStore = configStore;
@@ -91,6 +108,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _applyAccentColor = applyAccentColor;
         _launchOptions = launchOptions ?? AppLaunchOptions.Default;
         _schedulerClock = schedulerClock ?? (() => DateTime.Now);
+        _toolStateStore = toolStateStore ?? new JsonToolStateStore(Path.Combine(_appRoot, "config", "tools"));
+        _retentionPolicy = retentionPolicy ?? DebugRetentionPolicyService.FromAppRoot(configStore, _appRoot);
+        _characterCatalog = characterCatalog ?? new CharacterCatalogService(_appRoot);
+        _connectOptionsBuilder = connectOptionsBuilder ?? new MaaConnectOptionsBuilder(discovery);
         _scheduler = new ScheduledTaskService(
             () => _configStore.Current.Schedule,
             clock: _schedulerClock,
@@ -104,9 +125,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (e.PropertyName is nameof(ConnectionViewModel.DisplayAddress) or nameof(ConnectionViewModel.Address) or nameof(ConnectionViewModel.PresetName) or nameof(ConnectionViewModel.ResourceName))
                 OnPropertyChanged(nameof(TitleText));
         };
+        _connectionReadModel = new DeviceConnectionReadModel(
+            Connection,
+            () => _configStore.Current.GetActiveProfile().Connection);
 
         TaskQueue = new TaskQueueViewModel(appRoot, configStore, interfaceDoc, Connection, runner, dispatcher, dialogs);
-        Toolbox = new ToolboxViewModel(appRoot, configStore, Connection, discovery, runtimeFactory, dispatcher, dialogs);
+        var toolContext = new ToolHostContext(
+            connection: _connectionReadModel,
+            connectOptionsBuilder: _connectOptionsBuilder,
+            sessionFactory: runtimeFactory.CreateSession,
+            retentionPolicy: _retentionPolicy,
+            characterCatalog: _characterCatalog,
+            toolStateStore: _toolStateStore,
+            dialogs: dialogs,
+            dispatcher: dispatcher,
+            appRoot: _appRoot);
+        Toolbox = new ToolboxViewModel(toolContext, toolDescriptors);
         Settings = new SettingsViewModel(
             appRoot,
             configStore,
@@ -121,7 +155,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             onUiPreferencesChanged: RefreshUiPreferences,
             onAccentColorChanged: accent => _applyAccentColor?.Invoke(accent),
             scheduledTaskCommandRunner: scheduledTaskCommandRunner,
-            exePathProvider: exePathProvider);
+            exePathProvider: exePathProvider,
+            retentionPolicy: _retentionPolicy);
 
         _runner.PhaseChanged += OnRunnerPhaseChanged;
         _configStore.SaveFailed += OnConfigSaveFailed;
@@ -229,9 +264,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         get => _selectedTabIndex;
         set
         {
+            var previous = _selectedTabIndex;
             if (!SetProperty(ref _selectedTabIndex, value)) return;
+            if (previous == 2 && value != 2)
+                Toolbox.SetHostTabActive(false);
             if (value == 1)
                 Copilot.EnsureCatalogLoaded();
+            if (value == 2)
+                Toolbox.SetHostTabActive(true);
         }
     }
 
@@ -377,10 +417,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             });
         }
 
-        var debugDir = Path.Combine(_appRoot, "debug");
-        var days = _configStore.Current.Ui.LogRetentionDays;
-        var cap = _configStore.Current.Ui.MaxDebugImages;
-        _ = Task.Run(() => DebugCleanupService.Clean(debugDir, days, cap));
+        _ = _retentionPolicy.CleanAsync();
 
         if (_configStore.Current.Update.AutoCheck)
         {
@@ -626,6 +663,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _scheduler.Dispose();
         _runner.PhaseChanged -= OnRunnerPhaseChanged;
         Toolbox.Dispose();
+        Settings.Dispose();
+        _connectionReadModel.Dispose();
         UpdateSleepInhibition(false);
         _runner.Dispose();
         _configStore.Dispose();

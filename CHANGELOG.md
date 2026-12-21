@@ -6,6 +6,26 @@
 
 <!-- 合并变更时在此补充用户可感知的变化。发版时保留“未发布”模块并更新文末链接。 -->
 
+## [2.2.0-canary.3] - 2026-12-21
+
+资源 `v1.0.8` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.3) - [完整包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.3/HAA-2.2.0-canary.3-win-x64.zip) - [资源包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.3/HAA-resource-v1.0.8.zip)
+
+### 新增
+
+- 新增原生 WPF「心动角色榜单」小工具，随包附带角色目录数据（资源版本相应递增至 `v1.0.8`），支持 `v2` / `v1` 历史数据零错位兼容读取与独立状态持久化。
+- 落地 L1 / L2 / L3 三层独立性门禁（CI 架构矩阵校验、WPF 架构守护测试与基础服务隔离测试），防止小工具与主应用之间出现隐式耦合。
+
+### 变更
+
+- 将工具箱重构为左侧可搜索、按需懒加载的宿主壳，各小工具状态改由 `config/tools/` 独立存储，并统一复用设备连接只读模型与连接参数构建服务。
+
+### 修复
+
+- 修复切离实时监测等小工具页面时后台监测未自动停止的问题。
+- 修复调试日志保留天数在设置页与清理小工具之间不同步的问题，并将调试文件清理改为异步执行以避免界面卡顿。
+
+> **提示**　建议先备份 `config` 和 `data`，解压到新目录试用。
+
 ## [2.2.0-canary.2] - 2026-12-20
 
 资源 `v1.0.7` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.2)
@@ -140,7 +160,8 @@
 
 - 现在战斗前体力补给失败时会返回主页。
 
-[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.2...main
+[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.3...main
+[2.2.0-canary.3]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.2...v2.2.0-canary.3
 [2.2.0-canary.2]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.1...v2.2.0-canary.2
 [2.2.0-canary.1]: https://github.com/SokkouSato/HAA/compare/v2.1.3...v2.2.0-canary.1
 [2.1.3]: https://github.com/SokkouSato/HAA/compare/v2.1.2...v2.1.3
