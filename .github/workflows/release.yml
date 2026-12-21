@@ -57,15 +57,27 @@ jobs:
       baseline: ${{ steps.meta.outputs.baseline }}
       resource: ${{ steps.assets.outputs.resource }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: src/agent/requirements.txt
+
+      # The released catalog uses LF. Preserve it on Windows so checkout alone
+      # cannot change the asset digest or consume a new resource version.
+      - name: Preserve catalog line endings from the release baseline
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $catalog = 'assets/data/tools/heartpick_catalog.json'
+          New-Item -ItemType Directory -Path .git/info -Force | Out-Null
+          Add-Content -LiteralPath .git/info/attributes -Encoding ascii -Value "$catalog text eol=lf"
+          git checkout-index --force -- $catalog
+          git ls-files --eol -- $catalog
 
       - name: Validate version, channel and source commit
         id: meta
@@ -101,10 +113,10 @@ jobs:
               print(f'version={version}\nchannel={channel}\ncommit={commit}\nbaseline={baseline}', file=out)
           print(f'Building {tag} ({channel}) at {commit}')
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: .tools/nuget
           key: nuget-release-${{ runner.os }}-${{ hashFiles('global.json', 'src/**/*.csproj', 'tests/**/*.csproj') }}
@@ -189,7 +201,7 @@ jobs:
 
       - name: Transfer verified packages to the publishing job
         if: github.event_name == 'push' || !inputs.verify_only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-assets
           compression-level: 0
@@ -202,7 +214,7 @@ jobs:
 
       - name: Preserve baseline for recovery
         if: github.event_name == 'push' || !inputs.verify_only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-baseline-${{ steps.meta.outputs.version }}
           path: dist/release_baseline.json
@@ -225,11 +237,11 @@ jobs:
       COMMIT: ${{ needs.build.outputs.commit }}
       BASELINE: ${{ needs.build.outputs.baseline }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: release-assets
           path: assets
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: release-baseline-${{ needs.build.outputs.version }}
           path: baseline
