@@ -181,7 +181,7 @@
                                               HorizontalAlignment="Stretch"
                                               VerticalAlignment="Stretch"
                                               ContentSource="SelectedContent"
-                                              Margin="0" />
+                                              Margin="0,12,0,0" />
                         </Grid>
                     </ControlTemplate>
                 </TabControl.Template>

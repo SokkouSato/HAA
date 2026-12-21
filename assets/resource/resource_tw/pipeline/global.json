@@ -12,5 +12,65 @@
                 "custom_action_param": "返回"
             }
         }
+    },
+    "Global.LoginReward.Ok": {
+        "recognition": {
+            "type": "And",
+            "param": {
+                "all_of": [
+                    {
+                        "recognition": "OCR",
+                        "roi": [
+                            280,
+                            110,
+                            680,
+                            210
+                        ],
+                        "expected": [
+                            "登入獎勵",
+                            "登錄獎勵",
+                            "登入奖励",
+                            "登录奖励",
+                            "新手衝刺"
+                        ]
+                    },
+                    {
+                        "recognition": "OCR",
+                        "roi": [
+                            460,
+                            320,
+                            360,
+                            260
+                        ],
+                        "expected": [
+                            "OK"
+                        ]
+                    }
+                ],
+                "box_index": 1
+            }
+        }
+    },
+    "Global.LoginReward.Header": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "登入獎勵",
+                    "登錄獎勵",
+                    "登入奖励",
+                    "登录奖励"
+                ]
+            }
+        }
+    },
+    "Global.AnnouncementShutdown": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "關閉",
+                    "关闭"
+                ]
+            }
+        }
     }
 }

@@ -67,6 +67,13 @@ class TeamSelect(CustomAction):
     TEAM_LIST_ROI = [45, 185, 220, 480]
     TEAM_CLOSE_ROI = [998, 4, 277, 196]
     TEAM_BTN_ROI = [298, 0, 145, 85]
+    LOADING_ROI = [9, 572, 522, 148]
+    SUPPORT_RANK_ROI = [40, 165, 110, 545]
+
+    @staticmethod
+    def _is_real_image(image) -> bool:
+        shape = getattr(image, "shape", None)
+        return image is not None and isinstance(shape, tuple) and len(shape) >= 2
 
     def __init__(self):
         super().__init__()
@@ -135,9 +142,29 @@ class TeamSelect(CustomAction):
 
     @classmethod
     def _open_team_modal(cls, context: Context) -> bool:
-        already_open, _ = cls._is_team_modal_open(context)
+        already_open, image = cls._is_team_modal_open(context)
         if already_open:
             return True
+
+        # 实机从助战列表切入编队界面时可能短暂 LOADING，先短等过渡完成再找「选择队伍」按钮
+        if cls._is_real_image(image):
+            for wait_idx in range(4):
+                load_res = context.run_recognition(
+                    "UtilsOCR",
+                    image,
+                    pipeline_override={
+                        "UtilsOCR": {
+                            "recognition": {"param": {"roi": cls.LOADING_ROI, "expected": "LOADING"}}
+                        }
+                    },
+                )
+                if not (load_res is not None and getattr(load_res, "best_result", None)):
+                    break
+                if not ActionContext.sleep_probe(context, wait_idx):
+                    return False
+                already_open, image = cls._is_team_modal_open(context)
+                if already_open:
+                    return True
 
         for click_try in range(2):
             open_res = context.run_task(
@@ -158,11 +185,31 @@ class TeamSelect(CustomAction):
                             },
                         },
                         "action": {"type": "Click"},
+                        "timeout": 8000,
                     }
                 },
             )
             if not _task_succeeded(open_res):
                 logger.warning(f"第 {click_try + 1} 次未识别到「选择队伍」按钮")
+                if cls._is_real_image(image):
+                    capture = context.tasker.controller.post_screencap().wait()
+                    if not hasattr(capture, "status") or getattr(capture.status, "succeeded", True):
+                        cur_img = context.tasker.controller.cached_image
+                        rank_res = context.run_recognition(
+                            "UtilsOCR",
+                            cur_img,
+                            pipeline_override={
+                                "UtilsOCR": {
+                                    "recognition": {"param": {"roi": cls.SUPPORT_RANK_ROI, "expected": ["RANK", "Rank"]}}
+                                }
+                            },
+                        )
+                        if rank_res is not None and (
+                            getattr(rank_res, "best_result", None)
+                            or getattr(rank_res, "filtered_results", None)
+                        ):
+                            logger.error("未能打开队伍选择面板：当前仍停留在助战选择界面")
+                            return False
                 if not ActionContext.sleep_probe(context, click_try, schedule=(0.35,)):
                     return False
                 continue

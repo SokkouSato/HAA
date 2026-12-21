@@ -30,8 +30,10 @@ class Formation(CustomAction):
         self.AR_DATA = (resource_repo.get_ar_data() if resource_repo else None) or data_io.read_data(proj_path.AR_FILE)
         self.UI_DATA = (resource_repo.get_ui_data() if resource_repo else None) or data_io.read_data(proj_path.UI_FILE)
         self.TITLE_ROI = [20, 95, 1035, 55]
-        # 解散队伍位于左上角，右侧相邻按钮为队伍选择。
-        self.DISBAND_ROI = [180, 0, 120, 80]
+        # 解散队伍位于左上角返回按钮右侧，右侧相邻按钮为队伍选择。
+        self.DISBAND_ROI = [170, 0, 135, 90]
+        self.LOADING_ROI = [9, 572, 522, 148]
+        self.SUPPORT_RANK_ROI = [40, 165, 110, 545]
         # 1280x720 编队界面右下角的 TOTAL COST 数值区域。
         # 只读取数值区域，避免把角色卡片上的 9/35、1/30 等等级文本当成队伍消耗。
         self.TEAM_COST_ROI = [1120, 495, 155, 75]
@@ -542,6 +544,140 @@ class Formation(CustomAction):
         finally:
             timeout_mgr.stop_monitoring(argv.node_name)
 
+    @staticmethod
+    def _normalize_param(raw_param) -> str:
+        """规范化编队方案参数，过滤空字符串、空白、null 与空 JSON 对象。"""
+        if raw_param is None or isinstance(raw_param, (dict, list, bool)):
+            return ""
+        text = str(raw_param).strip()
+        if not text:
+            return ""
+        if (text.startswith('"') and text.endswith('"')) or (
+            text.startswith("'") and text.endswith("'")
+        ):
+            text = text[1:-1].strip()
+        if text.lower() in ("", "null", "none", "{}"):
+            return ""
+        return text
+
+    def _has_formation_title(self, context: Context, current_image) -> bool:
+        """检查编队槽位标题区是否存在 LEADER / MEMBER / SUPPORT / SUB。"""
+        res = context.run_recognition(
+            "UtilsOCR",
+            current_image,
+            pipeline_override={
+                "UtilsOCR": {
+                    "recognition": {
+                        "param": {
+                            "threshold": 0.7,
+                            "roi": self.TITLE_ROI,
+                            "expected": [""],
+                        }
+                    }
+                }
+            },
+        )
+        items = (getattr(res, "all_results", None) or getattr(res, "filtered_results", None) or []) if res else []
+        for item in items:
+            txt = str(getattr(item, "text", "") or "").strip().upper()
+            if any(tok in txt for tok in ("LEADER", "SUPPORT", "MEMBER", "SUB")):
+                return True
+        return False
+
+    def _detect_loading_or_support_screen(self, context: Context, current_image) -> tuple[bool, bool]:
+        """判断当前画面是否仍在 LOADING 或仍停留在助战选择列表。"""
+        loading_res = context.run_recognition(
+            "UtilsOCR",
+            current_image,
+            pipeline_override={
+                "UtilsOCR": {
+                    "recognition": {
+                        "param": {
+                            "roi": self.LOADING_ROI,
+                            "expected": "LOADING",
+                        }
+                    }
+                }
+            },
+        )
+        if loading_res is not None and getattr(loading_res, "best_result", None):
+            return True, False
+
+        rank_res = context.run_recognition(
+            "UtilsOCR",
+            current_image,
+            pipeline_override={
+                "UtilsOCR": {
+                    "recognition": {
+                        "param": {
+                            "roi": self.SUPPORT_RANK_ROI,
+                            "expected": ["RANK", "Rank"],
+                        }
+                    }
+                }
+            },
+        )
+        if rank_res is not None and (
+            getattr(rank_res, "best_result", None)
+            or getattr(rank_res, "filtered_results", None)
+        ):
+            return False, True
+        return False, False
+
+    def _wait_for_formation_ready(self, context: Context, max_probes: int = 6):
+        """在解散旧队伍前确认已真正进入编队界面，并尽量提前读取当前队伍消耗。
+
+        返回 (is_ready, pre_cost)：
+        - 若成功读到 TOTAL COST，立即可确认已在编队界面，且可用于判断队伍是否已空（cost[0] == 0）；
+        - 若仍在 LOADING，按阶梯短等直至进入编队界面；
+        - 若仍停留在助战选择界面或始终未进入编队界面，快速失败并明确报错，避免等待 20s 后误报「未找到解散按钮」。
+        """
+        pre_cost = self._read_team_cost(context, retries=2)
+        if pre_cost is not None:
+            return True, pre_cost
+
+        support_seen = 0
+        for probe_idx in range(max_probes):
+            if getattr(getattr(context, "tasker", None), "stopping", False) is True:
+                return False, None
+            context.tasker.controller.post_screencap().wait()
+            current_image = context.tasker.controller.cached_image
+
+            is_loading, is_support = self._detect_loading_or_support_screen(context, current_image)
+            if is_loading:
+                logger.debug(f"进入编队界面加载中，等待完成... ({probe_idx + 1}/{max_probes})")
+                if not ActionContext.sleep_probe(context, probe_idx):
+                    return False, None
+                pre_cost = self._read_team_cost(context, retries=1)
+                if pre_cost is not None:
+                    return True, pre_cost
+                continue
+
+            if self._has_formation_title(context, current_image):
+                return True, None
+
+            if is_support:
+                support_seen += 1
+                if support_seen >= 2:
+                    logger.error("尚未进入编队界面（当前仍停留在助战选择界面），已中止编队")
+                    return False, None
+                if not ActionContext.sleep_probe(context, probe_idx, schedule=(0.35,)):
+                    return False, None
+                pre_cost = self._read_team_cost(context, retries=1)
+                if pre_cost is not None:
+                    return True, pre_cost
+                continue
+
+            if probe_idx + 1 < max_probes:
+                if not ActionContext.sleep_probe(context, probe_idx, schedule=(0.3, 0.4, 0.5)):
+                    return False, None
+                pre_cost = self._read_team_cost(context, retries=1)
+                if pre_cost is not None:
+                    return True, pre_cost
+
+        logger.error("尚未进入编队界面（未检测到编队消耗或槽位标题），已中止编队")
+        return False, None
+
     def _run_impl(
         self,
         context: Context,
@@ -551,15 +687,16 @@ class Formation(CustomAction):
         click_box = [0,0,120,120]
         context.tasker.controller.post_screencap().wait()
         current_image = context.tasker.controller.cached_image
-        param = argv.custom_action_param
-        if isinstance(param, str):
-            param = param.strip('"')
+        param = self._normalize_param(argv.custom_action_param)
         logger.debug(f"目标文件: {param}")
         if not param:
             logger.info("未指定配队方案，沿用当前所选队伍")
             return True
         try:
             raw_data = data_io.find_target_files(self.DATA_PATH, param)
+            if not isinstance(raw_data, dict):
+                logger.error(f"未找到有效配队文件: {param}")
+                return False
             team_data = raw_data.get("team", None)
             logger.debug(f"助战数据: {team_data}")
         except Exception as e:
@@ -584,88 +721,118 @@ class Formation(CustomAction):
             )
             return False
 
+        ready, pre_cost = self._wait_for_formation_ready(context)
+        if not ready:
+            timeout_mgr.stop_monitoring(argv.node_name)
+            return False
+
         lang_mode = self._detect_lang_once(
             context,
             [1087, 88, 191, 633],
             ignore=getattr(self._session(context), "IGNORE_LIST", []),
         )
         markers = {
-            "jp": ["編成解散", "OK", "OK"],
-            "cn": ["解散队伍", "OK", "确定"],
-            "tw": ["解散編組", "OK", "OK"],
-            "en": ["Disband", "OK", "OK"],
+            "jp": [["編成解散", "解散"], "OK", "OK"],
+            "cn": [["解散队伍", "解散"], "OK", "确定"],
+            "tw": [["解散編組", "解散"], "OK", "OK"],
+            "en": [["Disband"], "OK", "OK"],
         }.get(lang_mode)
         if markers is None:
             logger.error("无法确定编队界面语言")
             timeout_mgr.stop_monitoring(argv.node_name)
             return False
 
+        # 若当前队伍已为空（TOTAL COST 为 0，助战不占消耗），无需点击可能置灰/无弹窗的解散按钮
+        initial_team_cost = None
+        if pre_cost is not None and pre_cost[0] == 0:
+            logger.info(f"当前队伍为空 ({pre_cost[0]}/{pre_cost[1]})，无需解散，直接开始新编组...")
+            initial_team_cost = pre_cost
+        else:
+            # 清除可能存在的旧数据
+            logger.info("正在解散旧队伍...")
+            disband_result = context.run_task(
+                "UtilsOCR",
+                pipeline_override={
+                    "UtilsOCR": {
+                        "recognition": {
+                            "param": {
+                                "roi": self.DISBAND_ROI,
+                                "expected": markers[0]
+                            }
+                        },
+                        "action": {
+                            "type": "Click"
+                        },
+                        "timeout": 5000,
+                    }
+                }
+            )
+            if not act_mgr.task_succeeded(disband_result):
+                recheck_cost = self._read_team_cost(context, retries=1)
+                if recheck_cost is not None and recheck_cost[0] == 0:
+                    logger.info(
+                        f"未找到解散按钮但当前队伍已为空 ({recheck_cost[0]}/{recheck_cost[1]})，跳过解散继续编组..."
+                    )
+                    initial_team_cost = recheck_cost
+                else:
+                    logger.error("解散旧队伍失败：未找到解散按钮")
+                    timeout_mgr.stop_monitoring(argv.node_name)
+                    return False
+            else:
+                disband_result = context.run_task(
+                    "UtilsOCR",
+                    pipeline_override={
+                        "UtilsOCR": {
+                            "recognition": {
+                                "param": {
+                                    "roi": [261, 401, 748, 218],
+                                    "expected": markers[1]
+                                }
+                            },
+                            "action": {
+                                "type": "Click"
+                            },
+                            "timeout": 8000,
+                        }
+                    }
+                )
+                if not act_mgr.task_succeeded(disband_result):
+                    recheck_cost = self._read_team_cost(context, retries=1)
+                    if recheck_cost is not None and recheck_cost[0] == 0:
+                        logger.info(
+                            f"解散确认未弹出且当前队伍已为空 ({recheck_cost[0]}/{recheck_cost[1]})，继续编组..."
+                        )
+                        initial_team_cost = recheck_cost
+                    else:
+                        logger.error("解散旧队伍失败：未找到第一次确认按钮")
+                        timeout_mgr.stop_monitoring(argv.node_name)
+                        return False
+                else:
+                    disband_result = context.run_task(
+                        "UtilsOCR",
+                        pipeline_override={
+                            "UtilsOCR": {
+                                "recognition": {
+                                    "param": {
+                                        "roi": [261, 401, 748, 218],
+                                        "expected": markers[2]
+                                    }
+                                },
+                                "action": {
+                                    "type": "Click"
+                                },
+                                "timeout": 8000,
+                            }
+                        }
+                    )
+                    if not act_mgr.task_succeeded(disband_result):
+                        logger.error("解散旧队伍失败：未找到完成确认按钮")
+                        timeout_mgr.stop_monitoring(argv.node_name)
+                        return False
+                    logger.info("旧队伍已解散，开始新编组...")
 
-        # 清除可能存在的旧数据
-        logger.info(f"正在解散旧队伍...")
-        disband_result = context.run_task(
-            "UtilsOCR",
-            pipeline_override={
-                "UtilsOCR": {
-                    "recognition": {
-                        "param": {
-                            "roi": self.DISBAND_ROI,
-                            "expected": markers[0]
-                        }
-                    },
-                    "action": {
-                        "type": "Click"
-                    }
-                }
-            }
-        )
-        if not act_mgr.task_succeeded(disband_result):
-            logger.error("解散旧队伍失败：未找到解散按钮")
-            timeout_mgr.stop_monitoring(argv.node_name)
-            return False
-        disband_result = context.run_task(
-            "UtilsOCR",
-            pipeline_override={
-                "UtilsOCR": {
-                    "recognition": {
-                        "param": {
-                            "roi": [261,401,748,218],
-                            "expected": markers[1]
-                        }
-                    },
-                    "action": {
-                        "type": "Click"
-                    }
-                }
-            }
-        )
-        if not act_mgr.task_succeeded(disband_result):
-            logger.error("解散旧队伍失败：未找到第一次确认按钮")
-            timeout_mgr.stop_monitoring(argv.node_name)
-            return False
-        disband_result = context.run_task(
-            "UtilsOCR",
-            pipeline_override={
-                "UtilsOCR": {
-                    "recognition": {
-                        "param": {
-                            "roi": [261,401,748,218],
-                            "expected": markers[2]
-                        }
-                    },
-                    "action": {
-                        "type": "Click"
-                    }
-                }
-            }
-        )
-        if not act_mgr.task_succeeded(disband_result):
-            logger.error("解散旧队伍失败：未找到完成确认按钮")
-            timeout_mgr.stop_monitoring(argv.node_name)
-            return False
-        logger.info(f"旧队伍已解散，开始新编组...")
-
-        initial_team_cost = self._read_team_cost(context)
+        if initial_team_cost is None:
+            initial_team_cost = self._read_team_cost(context)
         if not initial_team_cost:
             logger.error("无法读取账号动态编队消耗，停止编队以避免使用错误上限")
             timeout_mgr.stop_monitoring(argv.node_name)

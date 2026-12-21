@@ -6,6 +6,22 @@
 
 <!-- 合并变更时在此补充用户可感知的变化。发版时保留“未发布”模块并更新文末链接。 -->
 
+## [2.2.0-canary.4] - 2026-12-21
+
+资源 `v1.0.9` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.4) - [完整包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.4/HAA-2.2.0-canary.4-win-x64.zip) - [资源包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.4/HAA-resource-v1.0.9.zip)
+
+### 变更
+
+- 参照 MAA 调整「一键长草」界面布局：任务队列与日志区改为圆角线框卡片，顶栏下方增加留白，移除卡片日志行间细线，并将任务行提示改为仅悬停右侧齿轮按钮时显示。
+
+### 修复
+
+- 适配简中、繁中、日文、英文 4 套语言的新手冲刺登录奖励 OK 弹窗与每日登录奖励安全闭环，并补齐错误处理与回环跳转（资源版本相应递增至 `v1.0.9`）。
+- 修复编队未就绪时误报解散失败的问题，并增加切入编队过渡等待与空队伍容错。
+- 修复返回主页流程因检查与点击竞态（TOCTOU）误点左上角公告横幅的问题。
+
+> **提示**　建议先备份 `config` 和 `data`，解压到新目录试用。
+
 ## [2.2.0-canary.3] - 2026-12-21
 
 资源 `v1.0.8` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.3) - [完整包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.3/HAA-2.2.0-canary.3-win-x64.zip) - [资源包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.3/HAA-resource-v1.0.8.zip)
@@ -160,7 +176,8 @@
 
 - 现在战斗前体力补给失败时会返回主页。
 
-[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.3...main
+[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.4...main
+[2.2.0-canary.4]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.3...v2.2.0-canary.4
 [2.2.0-canary.3]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.2...v2.2.0-canary.3
 [2.2.0-canary.2]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.1...v2.2.0-canary.2
 [2.2.0-canary.1]: https://github.com/SokkouSato/HAA/compare/v2.1.3...v2.2.0-canary.1

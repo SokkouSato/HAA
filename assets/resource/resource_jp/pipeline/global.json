@@ -12,5 +12,60 @@
                 "custom_action_param": "戻る"
             }
         }
+    },
+    "Global.LoginReward.Ok": {
+        "recognition": {
+            "type": "And",
+            "param": {
+                "all_of": [
+                    {
+                        "recognition": "OCR",
+                        "roi": [
+                            280,
+                            110,
+                            680,
+                            210
+                        ],
+                        "expected": [
+                            "ログインボーナス",
+                            "ログイン報酬",
+                            "スタートダッシュ"
+                        ]
+                    },
+                    {
+                        "recognition": "OCR",
+                        "roi": [
+                            460,
+                            320,
+                            360,
+                            260
+                        ],
+                        "expected": [
+                            "OK"
+                        ]
+                    }
+                ],
+                "box_index": 1
+            }
+        }
+    },
+    "Global.LoginReward.Header": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "ログインボーナス",
+                    "ログイン報酬"
+                ]
+            }
+        }
+    },
+    "Global.AnnouncementShutdown": {
+        "recognition": {
+            "param": {
+                "expected": [
+                    "閉じる"
+                ]
+            }
+        }
     }
 }

@@ -27,7 +27,9 @@
       "Global.HomePage",
       "Global.GoHomePage",
       "Global.GoBackToHomePage",
+      "Global.LoginReward.Ok",
       "Global.LoginReward",
+      "Global.LoginReward.Header",
       "Global.AnnouncementListCollapse",
       "Global.AnnouncementShutdown",
       "Global.AnnouncementWebClose"
@@ -36,39 +38,176 @@
       "Startup.Entry"
     ]
   },
+  "Global.LoginReward.Ok": {
+    "max_hit": 10,
+    "timeout": 8000,
+    "recognition": {
+      "type": "And",
+      "param": {
+        "all_of": [
+          {
+            "recognition": "OCR",
+            "roi": [
+              280,
+              110,
+              680,
+              210
+            ],
+            "expected": [
+              "登录奖励",
+              "登入奖励",
+              "新手冲刺"
+            ]
+          },
+          {
+            "recognition": "OCR",
+            "roi": [
+              460,
+              320,
+              360,
+              260
+            ],
+            "expected": [
+              "OK"
+            ]
+          }
+        ],
+        "box_index": 1
+      }
+    },
+    "pre_wait_freezes": {
+      "time": 300,
+      "rate_limit": 150
+    },
+    "action": {
+      "type": "Click"
+    },
+    "post_delay": 800,
+    "on_error": [
+      "[JumpBack]Global.NetworkError",
+      "Global.Entry"
+    ],
+    "next": [
+      "Global.LoginReward.Ok",
+      "Global.LoginReward",
+      "Global.LoginReward.Header",
+      "Global.AnnouncementListCollapse",
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose",
+      "Global.HomePage",
+      "Global.GoHomePage"
+    ]
+  },
   "Global.LoginReward": {
+    "max_hit": 10,
+    "timeout": 8000,
     "recognition": {
       "type": "OCR",
       "param": {
         "roi": [
           306,
           209,
-          938,
-          213
+          964,
+          220
         ],
-        "expected": "GET!"
+        "expected": [
+          "GET!",
+          "GET"
+        ]
       }
     },
     "pre_wait_freezes": {
       "time": 500,
       "rate_limit": 150,
       "target": [
-        306,
+        320,
         209,
-        938,
-        213
+        940,
+        220
       ],
-      "threshold": 0.999
+      "threshold": 0.99
     },
     "action": {
-      "type": "Click"
+      "type": "Click",
+      "param": {
+        "target": [
+          920,
+          260,
+          120,
+          80
+        ]
+      }
     },
+    "post_delay": 800,
     "on_error": [
-      "[JumpBack]Global.NetworkError"
+      "[JumpBack]Global.NetworkError",
+      "Global.Entry"
     ],
     "next": [
+      "Global.LoginReward.Ok",
+      "Global.LoginReward",
+      "Global.LoginReward.Header",
+      "Global.AnnouncementListCollapse",
       "Global.AnnouncementShutdown",
-      "Global.AnnouncementWebClose"
+      "Global.AnnouncementWebClose",
+      "Global.HomePage",
+      "Global.GoHomePage"
+    ]
+  },
+  "Global.LoginReward.Header": {
+    "max_hit": 10,
+    "timeout": 8000,
+    "recognition": {
+      "type": "OCR",
+      "param": {
+        "roi": [
+          310,
+          65,
+          560,
+          70
+        ],
+        "expected": [
+          "登录奖励",
+          "登入奖励"
+        ]
+      }
+    },
+    "pre_wait_freezes": {
+      "time": 500,
+      "rate_limit": 150,
+      "target": [
+        320,
+        209,
+        940,
+        220
+      ],
+      "threshold": 0.99
+    },
+    "action": {
+      "type": "Click",
+      "param": {
+        "target": [
+          920,
+          260,
+          120,
+          80
+        ]
+      }
+    },
+    "post_delay": 800,
+    "on_error": [
+      "[JumpBack]Global.NetworkError",
+      "Global.Entry"
+    ],
+    "next": [
+      "Global.LoginReward.Ok",
+      "Global.LoginReward",
+      "Global.LoginReward.Header",
+      "Global.AnnouncementListCollapse",
+      "Global.AnnouncementShutdown",
+      "Global.AnnouncementWebClose",
+      "Global.HomePage",
+      "Global.GoHomePage"
     ]
   },
   "Global.NetworkError": {
@@ -180,7 +319,9 @@
       "Startup.OpenGame.Title",
       "[JumpBack]Global.NetworkError",
       "Global.TeamSelectClose",
+      "Global.LoginReward.Ok",
       "Global.LoginReward",
+      "Global.LoginReward.Header",
       "Global.AnnouncementListCollapse",
       "Global.AnnouncementShutdown",
       "Global.AnnouncementWebClose",

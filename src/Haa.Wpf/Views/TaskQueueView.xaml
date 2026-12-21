@@ -7,357 +7,388 @@
              xmlns:controls="clr-namespace:Haa.Wpf.Views.Controls"
              Background="Transparent">
 
-    <Grid Margin="0" Background="{DynamicResource HaaSurfaceBrush}">
+    <Grid Margin="14,0,14,14" Background="Transparent">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="1.05*" MinWidth="250" />
-            <ColumnDefinition Width="1" />
-            <ColumnDefinition Width="1.25*" MinWidth="295" />
-            <ColumnDefinition Width="1" />
-            <ColumnDefinition Width="1.20*" MinWidth="270" />
+            <ColumnDefinition Width="1.05*" MinWidth="240" />
+            <ColumnDefinition Width="12" />
+            <ColumnDefinition Width="1.25*" MinWidth="285" />
+            <ColumnDefinition Width="12" />
+            <ColumnDefinition Width="1.20*" MinWidth="260" />
         </Grid.ColumnDefinitions>
 
-        <Border Grid.Column="1" Background="{DynamicResource HaaBorderBrush}" />
-        <Border Grid.Column="3" Background="{DynamicResource HaaBorderBrush}" />
-
         <!-- ==================== COLUMN 1: TASK QUEUE ==================== -->
-        <Border Grid.Column="0" Style="{StaticResource HaaCardBorderStyle}" Padding="12">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
+        <Grid Grid.Column="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
-                <!-- Queue Header with Tri-State Select All -->
-                <DockPanel Grid.Row="0" Margin="2,0,2,8">
-                    <CheckBox DockPanel.Dock="Left"
-                              IsThreeState="True"
-                              IsChecked="{Binding SelectAllState}"
-                              IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}"
-                              Content="任务队列"
-                              FontSize="{StaticResource HaaFontTitle}"
-                              FontWeight="SemiBold"
-                              Foreground="{DynamicResource HaaTextPrimaryBrush}"
-                              VerticalAlignment="Center" />
-                </DockPanel>
+            <!-- MAA-style Rounded Wireframe Card: Task Queue + Integrated Bottom [+ | 全选 | 清空] Toolbar -->
+            <Border Grid.Row="0"
+                    Background="{DynamicResource HaaSurfaceBrush}"
+                    BorderBrush="{DynamicResource HaaBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-                <!-- Task List (DragDrop + Idle-Only Hover Vector Icons beside Gear + MAA Status Tints) -->
-                <ListBox Grid.Row="1"
-                         x:Name="TaskListBox"
-                         Style="{StaticResource HaaWellListBoxStyle}"
-                         ItemsSource="{Binding Tasks}"
-                         VirtualizingStackPanel.IsVirtualizing="True"
-                         VirtualizingStackPanel.VirtualizationMode="Standard"
-                         dd:DragDrop.IsDragSource="{Binding IsRunning, Converter={StaticResource InvBool}}"
-                         dd:DragDrop.IsDropTarget="{Binding IsRunning, Converter={StaticResource InvBool}}"
-                         dd:DragDrop.DropHandler="{Binding}">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem">
-                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="0" />
-                            <Setter Property="Margin" Value="0,0,0,4" />
-                            <Setter Property="Background" Value="Transparent" />
-                            <Setter Property="BorderThickness" Value="0" />
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="ListBoxItem">
-                                        <ContentPresenter />
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate DataType="{x:Type vm:TaskItemViewModel}">
-                                    <Border x:Name="RowBorder"
-                                    Background="Transparent"
-                                    BorderThickness="0"
-                                    CornerRadius="5"
-                                    Padding="8,6"
-                                    Cursor="Hand"
-                                    Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                    ToolTipService.InitialShowDelay="450"
-                                    ContextMenuService.IsEnabled="{Binding DataContext.IsRunning, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource InvBool}}"
-                                    MouseLeftButtonUp="OnTaskRowClicked"
-                                    MouseRightButtonUp="OnTaskRowRightClicked">
-                                <Border.ToolTip>
-                                    <ToolTip>
-                                        <StackPanel>
-                                            <TextBlock Text="左键" FontWeight="SemiBold" Margin="0,0,0,1" />
-                                            <TextBlock Text="任务设置" Margin="0,0,0,5" />
-                                            <TextBlock Text="右键" FontWeight="SemiBold" Margin="0,0,0,1" />
-                                            <TextBlock Text="单次运行 / 从此处运行 / 上移 / 下移 / 复制 / 重命名 / 删除" />
-                                        </StackPanel>
-                                    </ToolTip>
-                                </Border.ToolTip>
-                                <Border.ContextMenu>
-                                    <ContextMenu>
-                                        <MenuItem Header="单次运行此任务"
-                                                  Command="{Binding PlacementTarget.Tag.RunSingleTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                  CommandParameter="{Binding}" />
-                                        <MenuItem Header="从此处开始运行"
-                                                  Command="{Binding PlacementTarget.Tag.RunFromHereCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                  CommandParameter="{Binding}" />
-                                        <Separator />
-                                        <MenuItem Header="上移"
-                                                  Command="{Binding PlacementTarget.Tag.MoveTaskUpCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                  CommandParameter="{Binding}" />
-                                        <MenuItem Header="下移"
-                                                  Command="{Binding PlacementTarget.Tag.MoveTaskDownCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                  CommandParameter="{Binding}" />
-                                        <Separator />
-                                        <MenuItem Header="复制"
-                                                  Command="{Binding PlacementTarget.Tag.DuplicateTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                  CommandParameter="{Binding}" />
-                                        <MenuItem Header="重命名"
-                                                  Command="{Binding PlacementTarget.Tag.RenameTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                  CommandParameter="{Binding}" />
-                                        <MenuItem Header="删除"
-                                                  Command="{Binding PlacementTarget.Tag.DeleteTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                  CommandParameter="{Binding}" />
-                                    </ContextMenu>
-                                </Border.ContextMenu>
-
-                                <Grid MinHeight="24">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-
-                                    <!-- Enable CheckBox (Clean MAA row without indicator dots) -->
-                                    <CheckBox Grid.Column="0"
-                                              IsChecked="{Binding IsEnabled}"
-                                              IsEnabled="{Binding DataContext.IsRunning, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource InvBool}}"
-                                              VerticalAlignment="Center"
-                                              Margin="0,0,8,0" />
-
-                                    <!-- Task Title + Floating Idle-Only Hover Vector Actions (fixed 24px row height, zero zoom) -->
-                                    <Grid Grid.Column="1" ClipToBounds="True">
-                                        <TextBlock Text="{Binding DisplayName}"
-                                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
-                                                   FontSize="{StaticResource HaaFontBody}"
-                                                   VerticalAlignment="Center"
-                                                   TextTrimming="CharacterEllipsis" />
-
-                                        <Border x:Name="HoverActions"
-                                                HorizontalAlignment="Right"
-                                                VerticalAlignment="Center"
-                                                Height="24"
-                                                Visibility="Collapsed"
-                                                Background="{DynamicResource HaaSurfaceBrush}"
-                                                BorderThickness="0"
-                                                CornerRadius="4"
-                                                Padding="2,0"
-                                                Margin="4,0,4,0">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <Button ToolTip="复制"
-                                                        Command="{Binding DataContext.DuplicateTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                        CommandParameter="{Binding}"
-                                                        Style="{StaticResource HaaIconActionButtonStyle}"
-                                                        Width="20" Height="20"
-                                                        Margin="0,0,2,0">
-                                                    <Path Width="12" Height="12" Stretch="Uniform" Data="{StaticResource CopyIconGeometry}"
-                                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                                </Button>
-                                                <Button ToolTip="重命名"
-                                                        Command="{Binding DataContext.RenameTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                        CommandParameter="{Binding}"
-                                                        Style="{StaticResource HaaIconActionButtonStyle}"
-                                                        Width="20" Height="20"
-                                                        Margin="0,0,2,0">
-                                                    <Path Width="12" Height="12" Stretch="Uniform" Data="{StaticResource EditIconGeometry}"
-                                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                                </Button>
-                                                <Button ToolTip="删除"
-                                                        Command="{Binding DataContext.DeleteTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                        CommandParameter="{Binding}"
-                                                        Style="{StaticResource HaaIconActionButtonStyle}"
-                                                        Width="20" Height="20">
-                                                    <Path Width="12" Height="12" Stretch="Uniform" Data="{StaticResource DeleteIconGeometry}"
-                                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                                                </Button>
-                                            </StackPanel>
-                                        </Border>
-                                    </Grid>
-
-                                    <!-- Right-Aligned 16px Dual-State Gear Button -->
-                                    <Button Grid.Column="2"
-                                            Width="24" Height="24"
-                                            Padding="0"
-                                            Background="Transparent"
-                                            BorderThickness="0"
-                                            FocusVisualStyle="{x:Null}"
-                                            Cursor="Hand"
-                                            ToolTip="任务设置"
-                                            Command="{Binding DataContext.SelectTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                            CommandParameter="{Binding}">
-                                        <Viewbox Width="15" Height="15">
-                                            <Path x:Name="GearPath"
-                                                  Stretch="Uniform"
-                                                  Data="{StaticResource GearIconGeometry}"
-                                                  Fill="{DynamicResource HaaTextSecondaryBrush}" />
-                                        </Viewbox>
-                                    </Button>
-                                </Grid>
-                            </Border>
-
-                            <DataTemplate.Triggers>
-                                <!-- MAA Task Execution Row Background Tints -->
-                                <DataTrigger Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Running}">
-                                    <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaTaskRunningBrush}" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Succeeded}">
-                                    <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaTaskSucceededBrush}" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Failed}">
-                                    <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaTaskFailedBrush}" />
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding IsEnabled}" Value="False">
-                                    <Setter TargetName="RowBorder" Property="Opacity" Value="0.65" />
-                                </DataTrigger>
-
-                                <!-- Selected Row State (soft fill only, no wireframe border) -->
-                                <DataTrigger Binding="{Binding IsSelected}" Value="True">
-                                    <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
-                                    <Setter TargetName="GearPath" Property="Fill" Value="{DynamicResource HaaAccentBrush}" />
-                                    <Setter TargetName="RowBorder" Property="Opacity" Value="1" />
-                                </DataTrigger>
-
-                                <!-- Subtle fill hover on unselected pending rows (no wireframe border) -->
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding IsMouseOver, ElementName=RowBorder}" Value="True" />
-                                        <Condition Binding="{Binding IsSelected}" Value="False" />
-                                        <Condition Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Pending}" />
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
-                                </MultiDataTrigger>
-
-                                <!-- Hover Icons: Shown ONLY when MouseOver AND Not Running AND Not Hidden by Settings -->
-                                <MultiDataTrigger>
-                                    <MultiDataTrigger.Conditions>
-                                        <Condition Binding="{Binding IsMouseOver, ElementName=RowBorder}" Value="True" />
-                                        <Condition Binding="{Binding DataContext.ShowTaskHoverActions, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
-                                    </MultiDataTrigger.Conditions>
-                                    <Setter TargetName="HoverActions" Property="Visibility" Value="Visible" />
-                                </MultiDataTrigger>
-                            </DataTemplate.Triggers>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
-
-                <!-- Bottom Queue Segmented Toolbar: [+ | 全选 | 清空/反选] -->
-                <Grid Grid.Row="2" Margin="0,8,0,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="38" />
-                        <ColumnDefinition Width="4" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="4" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-
-                    <Button Grid.Column="0"
-                            x:Name="AddTaskButton"
-                            Click="OnAddTaskButtonClick"
-                            IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}"
-                            ToolTip="添加任务"
-                            Padding="0,5"
-                            Style="{StaticResource HaaSubtleButtonStyle}">
-                        <Path Width="13" Height="13" Stretch="Uniform" Data="{StaticResource PlusIconGeometry}"
-                              Fill="{DynamicResource HaaTextPrimaryBrush}" />
-                        <Button.ContextMenu>
-                            <ContextMenu ItemsSource="{Binding TaskTemplates}">
-                                <ContextMenu.ItemContainerStyle>
-                                    <Style TargetType="MenuItem">
-                                        <Setter Property="Header" Value="{Binding Label}" />
-                                        <Setter Property="Command" Value="{Binding PlacementTarget.DataContext.AddTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                                        <Setter Property="CommandParameter" Value="{Binding}" />
-                                    </Style>
-                                </ContextMenu.ItemContainerStyle>
-                            </ContextMenu>
-                        </Button.ContextMenu>
-                    </Button>
-
-                    <Button Grid.Column="2" Content="全选" Command="{Binding SelectAllCommand}" IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}" Style="{StaticResource HaaSubtleButtonStyle}" />
-                    <Button Grid.Column="4" Content="{Binding ClearOrInverseButtonText}" Command="{Binding ClearSelectionCommand}" IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}" Style="{StaticResource HaaSubtleButtonStyle}" />
-                </Grid>
-
-                <!-- Post-Action Summary Row + Dual-State Gear (flat borderless MAA row) -->
-                <Border Grid.Row="3"
-                        Margin="0,0,0,10"
-                        CornerRadius="5"
-                        BorderThickness="0"
-                        Padding="8,7"
-                        Cursor="Hand"
-                        MouseLeftButtonUp="OnPostActionRowClicked">
-                    <Border.Style>
-                        <Style TargetType="Border">
-                            <Setter Property="Background" Value="Transparent" />
-                            <Style.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
-                                </Trigger>
-                                <DataTrigger Binding="{Binding IsPostActionSelected}" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Border.Style>
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right"
-                                Width="24" Height="24"
-                                Padding="0"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Cursor="Hand"
-                                ToolTip="配置完成后动作"
-                                Command="{Binding SelectPostActionCommand}">
-                            <Viewbox Width="15" Height="15">
-                                <Path Stretch="Uniform" Data="{StaticResource GearIconGeometry}">
-                                    <Path.Style>
-                                        <Style TargetType="Path">
-                                            <Setter Property="Fill" Value="{DynamicResource HaaTextSecondaryBrush}" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsPostActionSelected}" Value="True">
-                                                    <Setter Property="Fill" Value="{DynamicResource HaaAccentBrush}" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Path.Style>
-                                </Path>
-                            </Viewbox>
-                        </Button>
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="完成后" FontSize="{StaticResource HaaFontCaption}" Foreground="{DynamicResource HaaTextSecondaryBrush}" />
-                            <TextBlock Text="{Binding PostAction.SummaryText}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
+                    <!-- Queue Header with Tri-State Select All -->
+                    <DockPanel Grid.Row="0" Margin="10,10,10,6">
+                        <CheckBox DockPanel.Dock="Left"
+                                  IsThreeState="True"
+                                  IsChecked="{Binding SelectAllState}"
+                                  IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}"
+                                  Content="任务队列"
+                                  FontSize="{StaticResource HaaFontTitle}"
+                                  FontWeight="SemiBold"
+                                  Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                  VerticalAlignment="Center" />
                     </DockPanel>
-                </Border>
 
-                <!-- In-Place Primary Action Button: Link Start! / 停止 / 强制停止 -->
-                <Button Grid.Row="4"
-                        Content="{Binding StartButtonText}"
-                        Command="{Binding LinkStartOrStopCommand}"
-                        Height="38">
-                    <Button.Style>
-                        <Style TargetType="Button" BasedOn="{StaticResource HaaPrimaryButtonStyle}">
-                            <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsRunning}" Value="True">
-                                    <Setter Property="Background" Value="{DynamicResource HaaDangerBrush}" />
-                                </DataTrigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Button.Style>
-                </Button>
-            </Grid>
-        </Border>
+                    <!-- Task List (DragDrop + Idle-Only Hover Vector Icons beside Gear + MAA Status Tints) -->
+                    <ListBox Grid.Row="1"
+                             x:Name="TaskListBox"
+                             Margin="6,0,6,6"
+                             Style="{StaticResource HaaWellListBoxStyle}"
+                             ItemsSource="{Binding Tasks}"
+                             VirtualizingStackPanel.IsVirtualizing="True"
+                             VirtualizingStackPanel.VirtualizationMode="Standard"
+                             dd:DragDrop.IsDragSource="{Binding IsRunning, Converter={StaticResource InvBool}}"
+                             dd:DragDrop.IsDropTarget="{Binding IsRunning, Converter={StaticResource InvBool}}"
+                             dd:DragDrop.DropHandler="{Binding}">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0,0,0,4" />
+                                <Setter Property="Background" Value="Transparent" />
+                                <Setter Property="BorderThickness" Value="0" />
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <ContentPresenter />
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:TaskItemViewModel}">
+                                <Border x:Name="RowBorder"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        CornerRadius="5"
+                                        Padding="8,6"
+                                        Cursor="Hand"
+                                        Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                        ContextMenuService.IsEnabled="{Binding DataContext.IsRunning, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource InvBool}}"
+                                        MouseLeftButtonUp="OnTaskRowClicked"
+                                        MouseRightButtonUp="OnTaskRowRightClicked">
+                                    <Border.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="单次运行此任务"
+                                                      Command="{Binding PlacementTarget.Tag.RunSingleTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding}" />
+                                            <MenuItem Header="从此处开始运行"
+                                                      Command="{Binding PlacementTarget.Tag.RunFromHereCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding}" />
+                                            <Separator />
+                                            <MenuItem Header="上移"
+                                                      Command="{Binding PlacementTarget.Tag.MoveTaskUpCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding}" />
+                                            <MenuItem Header="下移"
+                                                      Command="{Binding PlacementTarget.Tag.MoveTaskDownCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding}" />
+                                            <Separator />
+                                            <MenuItem Header="复制"
+                                                      Command="{Binding PlacementTarget.Tag.DuplicateTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding}" />
+                                            <MenuItem Header="重命名"
+                                                      Command="{Binding PlacementTarget.Tag.RenameTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding}" />
+                                            <MenuItem Header="删除"
+                                                      Command="{Binding PlacementTarget.Tag.DeleteTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding}" />
+                                        </ContextMenu>
+                                    </Border.ContextMenu>
+
+                                    <Grid MinHeight="24">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- Enable CheckBox (Clean MAA row without indicator dots) -->
+                                        <CheckBox Grid.Column="0"
+                                                  IsChecked="{Binding IsEnabled}"
+                                                  IsEnabled="{Binding DataContext.IsRunning, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource InvBool}}"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,8,0" />
+
+                                        <!-- Task Title + Floating Idle-Only Hover Vector Actions (fixed 24px row height, zero zoom) -->
+                                        <Grid Grid.Column="1" ClipToBounds="True">
+                                            <TextBlock Text="{Binding DisplayName}"
+                                                       Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                                       FontSize="{StaticResource HaaFontBody}"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis" />
+
+                                            <Border x:Name="HoverActions"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Center"
+                                                    Height="24"
+                                                    Visibility="Collapsed"
+                                                    Background="{DynamicResource HaaSurfaceBrush}"
+                                                    BorderThickness="0"
+                                                    CornerRadius="4"
+                                                    Padding="2,0"
+                                                    Margin="4,0,4,0">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button ToolTip="复制"
+                                                            Command="{Binding DataContext.DuplicateTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{StaticResource HaaIconActionButtonStyle}"
+                                                            Width="20" Height="20"
+                                                            Margin="0,0,2,0">
+                                                        <Path Width="12" Height="12" Stretch="Uniform" Data="{StaticResource CopyIconGeometry}"
+                                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                                    </Button>
+                                                    <Button ToolTip="重命名"
+                                                            Command="{Binding DataContext.RenameTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{StaticResource HaaIconActionButtonStyle}"
+                                                            Width="20" Height="20"
+                                                            Margin="0,0,2,0">
+                                                        <Path Width="12" Height="12" Stretch="Uniform" Data="{StaticResource EditIconGeometry}"
+                                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                                    </Button>
+                                                    <Button ToolTip="删除"
+                                                            Command="{Binding DataContext.DeleteTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{StaticResource HaaIconActionButtonStyle}"
+                                                            Width="20" Height="20">
+                                                        <Path Width="12" Height="12" Stretch="Uniform" Data="{StaticResource DeleteIconGeometry}"
+                                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                                    </Button>
+                                                </StackPanel>
+                                            </Border>
+                                        </Grid>
+
+                                        <!-- Right-Aligned 16px Dual-State Gear Button (Tooltip shown ONLY on gear hover) -->
+                                        <Button Grid.Column="2"
+                                                Width="24" Height="24"
+                                                Padding="0"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                FocusVisualStyle="{x:Null}"
+                                                Cursor="Hand"
+                                                ToolTipService.InitialShowDelay="300"
+                                                Command="{Binding DataContext.SelectTaskCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
+                                                CommandParameter="{Binding}">
+                                            <Button.ToolTip>
+                                                <ToolTip>
+                                                    <StackPanel>
+                                                        <TextBlock Text="左键" FontWeight="SemiBold" Margin="0,0,0,1" />
+                                                        <TextBlock Text="任务设置" Margin="0,0,0,5" />
+                                                        <TextBlock Text="右键" FontWeight="SemiBold" Margin="0,0,0,1" />
+                                                        <TextBlock Text="单次运行/从此处运行/上移/下移/复制/重命名/删除" />
+                                                    </StackPanel>
+                                                </ToolTip>
+                                            </Button.ToolTip>
+                                            <Viewbox Width="15" Height="15">
+                                                <Path x:Name="GearPath"
+                                                      Stretch="Uniform"
+                                                      Data="{StaticResource GearIconGeometry}"
+                                                      Fill="{DynamicResource HaaTextSecondaryBrush}" />
+                                            </Viewbox>
+                                        </Button>
+                                    </Grid>
+                                </Border>
+
+                                <DataTemplate.Triggers>
+                                    <!-- MAA Task Execution Row Background Tints -->
+                                    <DataTrigger Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Running}">
+                                        <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaTaskRunningBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Succeeded}">
+                                        <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaTaskSucceededBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Failed}">
+                                        <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaTaskFailedBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsEnabled}" Value="False">
+                                        <Setter TargetName="RowBorder" Property="Opacity" Value="0.65" />
+                                    </DataTrigger>
+
+                                    <!-- Selected Row State (soft fill only, no wireframe border) -->
+                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                        <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
+                                        <Setter TargetName="GearPath" Property="Fill" Value="{DynamicResource HaaAccentBrush}" />
+                                        <Setter TargetName="RowBorder" Property="Opacity" Value="1" />
+                                    </DataTrigger>
+
+                                    <!-- Subtle fill hover on unselected pending rows (no wireframe border) -->
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsMouseOver, ElementName=RowBorder}" Value="True" />
+                                            <Condition Binding="{Binding IsSelected}" Value="False" />
+                                            <Condition Binding="{Binding RunState}" Value="{x:Static runner:TaskRunState.Pending}" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
+                                    </MultiDataTrigger>
+
+                                    <!-- Hover Icons: Shown ONLY when MouseOver AND Not Running AND Not Hidden by Settings -->
+                                    <MultiDataTrigger>
+                                        <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding IsMouseOver, ElementName=RowBorder}" Value="True" />
+                                            <Condition Binding="{Binding DataContext.ShowTaskHoverActions, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
+                                        </MultiDataTrigger.Conditions>
+                                        <Setter TargetName="HoverActions" Property="Visibility" Value="Visible" />
+                                    </MultiDataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <!-- Integrated Bottom Queue Segmented Toolbar: [+ | 全选 | 清空/反选] -->
+                    <Border Grid.Row="2"
+                            BorderBrush="{DynamicResource HaaBorderBrush}"
+                            BorderThickness="0,1,0,0"
+                            Padding="4,3">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="40" />
+                                <ColumnDefinition Width="1" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="1" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Button Grid.Column="0"
+                                    x:Name="AddTaskButton"
+                                    Click="OnAddTaskButtonClick"
+                                    IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}"
+                                    ToolTip="添加任务"
+                                    Padding="0,6"
+                                    Margin="0,0,2,0"
+                                    Style="{StaticResource HaaSubtleButtonStyle}">
+                                <Path Width="13" Height="13" Stretch="Uniform" Data="{StaticResource PlusIconGeometry}"
+                                      Fill="{DynamicResource HaaTextPrimaryBrush}" />
+                                <Button.ContextMenu>
+                                    <ContextMenu ItemsSource="{Binding TaskTemplates}">
+                                        <ContextMenu.ItemContainerStyle>
+                                            <Style TargetType="MenuItem">
+                                                <Setter Property="Header" Value="{Binding Label}" />
+                                                <Setter Property="Command" Value="{Binding PlacementTarget.DataContext.AddTaskCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                                <Setter Property="CommandParameter" Value="{Binding}" />
+                                            </Style>
+                                        </ContextMenu.ItemContainerStyle>
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                            </Button>
+
+                            <Border Grid.Column="1" Background="{DynamicResource HaaBorderBrush}" Margin="0,4" />
+
+                            <Button Grid.Column="2"
+                                    Content="全选"
+                                    Command="{Binding SelectAllCommand}"
+                                    IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}"
+                                    Padding="6,6"
+                                    Margin="2,0"
+                                    Style="{StaticResource HaaSubtleButtonStyle}" />
+
+                            <Border Grid.Column="3" Background="{DynamicResource HaaBorderBrush}" Margin="0,4" />
+
+                            <Button Grid.Column="4"
+                                    Content="{Binding ClearOrInverseButtonText}"
+                                    Command="{Binding ClearSelectionCommand}"
+                                    IsEnabled="{Binding IsRunning, Converter={StaticResource InvBool}}"
+                                    Padding="6,6"
+                                    Margin="2,0,0,0"
+                                    Style="{StaticResource HaaSubtleButtonStyle}" />
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- Post-Action Summary Row + Dual-State Gear (outside card, above Link Start!) -->
+            <Border Grid.Row="1"
+                    Margin="0,8,0,8"
+                    CornerRadius="5"
+                    BorderThickness="0"
+                    Padding="8,7"
+                    Cursor="Hand"
+                    MouseLeftButtonUp="OnPostActionRowClicked">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Background" Value="Transparent" />
+                        <Style.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource HaaHoverSurfaceBrush}" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsPostActionSelected}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource HaaAccentSoftBrush}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <DockPanel>
+                    <Button DockPanel.Dock="Right"
+                            Width="24" Height="24"
+                            Padding="0"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Cursor="Hand"
+                            ToolTip="配置完成后动作"
+                            Command="{Binding SelectPostActionCommand}">
+                        <Viewbox Width="15" Height="15">
+                            <Path Stretch="Uniform" Data="{StaticResource GearIconGeometry}">
+                                <Path.Style>
+                                    <Style TargetType="Path">
+                                        <Setter Property="Fill" Value="{DynamicResource HaaTextSecondaryBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsPostActionSelected}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource HaaAccentBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Path.Style>
+                            </Path>
+                        </Viewbox>
+                    </Button>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="完成后" FontSize="{StaticResource HaaFontCaption}" Foreground="{DynamicResource HaaTextSecondaryBrush}" />
+                        <TextBlock Text="{Binding PostAction.SummaryText}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- In-Place Primary Action Button: Link Start! / 停止 / 强制停止 -->
+            <Button Grid.Row="2"
+                    Content="{Binding StartButtonText}"
+                    Command="{Binding LinkStartOrStopCommand}"
+                    Height="38">
+                <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource HaaPrimaryButtonStyle}">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource HaaDangerBrush}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Button.Style>
+            </Button>
+        </Grid>
 
         <!-- ==================== COLUMN 2: DYNAMIC SETTINGS PANEL ==================== -->
-        <Border Grid.Column="2" Style="{StaticResource HaaCardBorderStyle}" Padding="12">
+        <Border Grid.Column="2" Background="Transparent" BorderThickness="0" Padding="6,10,6,0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -756,7 +787,12 @@
         </Border>
 
         <!-- ==================== COLUMN 3: CARD LOG + STEP THUMBNAILS ==================== -->
-        <Border Grid.Column="4" Style="{StaticResource HaaCardBorderStyle}" Padding="10">
+        <Border Grid.Column="4"
+                Background="{DynamicResource HaaSurfaceBrush}"
+                BorderBrush="{DynamicResource HaaBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="10">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -832,13 +868,12 @@
                                                Padding="4,2"
                                                TextWrapping="Wrap" />
 
-                                    <!-- MAA Card Mode with Left Time + Clickable Step Screenshot Thumbnail -->
+                                    <!-- MAA Card Mode with Left Time + Clickable Step Screenshot Thumbnail (clean spacing, no per-row divider) -->
                                     <Border Visibility="{Binding DataContext.UseCardLogStyle, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolToVis}}"
                                             Background="Transparent"
-                                            BorderBrush="{DynamicResource HaaBorderBrush}"
-                                            BorderThickness="0,0,0,1"
-                                            Padding="6,6"
-                                            Margin="0,0,0,2">
+                                            BorderThickness="0"
+                                            Padding="6,5"
+                                            Margin="0,0,0,4">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="84" />
