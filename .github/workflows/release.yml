@@ -1,0 +1,315 @@
+name: Cloud Release
+run-name: HAA ${{ inputs.version || github.ref_name }} / ${{ inputs.verify_only && 'verify' || 'publish' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Software version without v (e.g. 2.2.0-canary.5)'
+        type: string
+        required: true
+      channel:
+        description: Release channel
+        type: choice
+        options: [canary, beta, stable]
+        default: canary
+        required: true
+      verify_only:
+        description: 'Only build and verify. Do not create a tag, publish or update the baseline.'
+        type: boolean
+        default: false
+      release_notes:
+        description: Optional release notes (Markdown)
+        type: string
+      auto_commit_baseline:
+        description: Record the verified release baseline on main
+        type: boolean
+        default: true
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: haa-release-${{ inputs.verify_only && github.run_id || 'publish' }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  build:
+    name: Test, package and verify (Windows x64)
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      commit: ${{ steps.meta.outputs.commit }}
+      baseline: ${{ steps.meta.outputs.baseline }}
+      resource: ${{ steps.assets.outputs.resource }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: src/agent/requirements.txt
+
+      - name: Validate version, channel and source commit
+        id: meta
+        shell: python
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          import os, re, subprocess, sys
+          sys.path.insert(0, 'tools')
+          import haa_build as haa
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+
+          tag_trigger = os.environ['GITHUB_EVENT_NAME'] == 'push'
+          version = os.environ['GITHUB_REF_NAME'][1:] if tag_trigger else os.environ['INPUT_VERSION'].strip()
+          match = re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-(canary|beta)\.[0-9]+)?', version)
+          if not match:
+              raise SystemExit('Expected X.Y.Z, X.Y.Z-canary.N or X.Y.Z-beta.N')
+          channel = match[1] or 'stable'
+          if not tag_trigger and os.environ['INPUT_CHANNEL'] != channel:
+              raise SystemExit('Version and release channel disagree')
+          base = haa.load_release_baseline(haa.DEFAULT_BASELINE_MANIFEST)
+          if haa.compare_versions(version, base.software_version) <= 0:
+              raise SystemExit(f'{version} must be newer than {base.software_version}')
+          commit = git('rev-parse', 'HEAD')
+          tag = f'v{version}'
+          if git('tag', '--list', tag) and git('rev-list', '-1', f'refs/tags/{tag}') != commit:
+              raise SystemExit(f'{tag} already points to a different commit')
+          baseline = git('rev-parse', 'HEAD:tools/release_baseline.json')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              print(f'version={version}\nchannel={channel}\ncommit={commit}\nbaseline={baseline}', file=out)
+          print(f'Building {tag} ({channel}) at {commit}')
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/cache@v4
+        with:
+          path: .tools/nuget
+          key: nuget-release-${{ runner.os }}-${{ hashFiles('global.json', 'src/**/*.csproj', 'tests/**/*.csproj') }}
+
+      - name: Prepare the repository SDK and offline publish dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path .tools, .tools\nuget, .tools\dotnet-home -Force | Out-Null
+          $sdk = Split-Path -Parent (Get-Command dotnet -ErrorAction Stop).Source
+          New-Item -ItemType Junction -Path .tools\dotnet -Target $sdk | Out-Null
+          $env:NUGET_PACKAGES = Join-Path $PWD '.tools\nuget'
+          $env:DOTNET_CLI_HOME = Join-Path $PWD '.tools\dotnet-home'
+          dotnet restore tests/Haa.Core.Tests/Haa.Core.Tests.csproj
+          dotnet restore tests/Haa.Wpf.Tests/Haa.Wpf.Tests.csproj
+          dotnet restore src/Haa.Updater/Haa.Updater.csproj
+          dotnet restore src/Haa.Wpf/Haa.Wpf.csproj -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+          if (Get-Command link.exe -ErrorAction SilentlyContinue) {
+            dotnet restore src/Haa.Updater/Haa.Updater.csproj -r win-x64 -p:SelfContained=true -p:PublishAot=true -p:InvariantGlobalization=true
+          } else {
+            dotnet restore src/Haa.Updater/Haa.Updater.csproj -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:InvariantGlobalization=true
+          }
+
+      - name: Prepare runtime and test dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m venv .venv
+          & .venv\Scripts\python.exe -m pip install -r src/agent/requirements.txt MaaFw pytest PyYAML Pillow
+          if (!(Test-Path .venv\Lib\site-packages\maa\bin\MaaFramework.dll)) { throw 'MaaFramework missing' }
+
+      - name: Check FR-DP architecture matrix
+        run: '& .venv\Scripts\python.exe tools/check_fr_dp_matrix.py docs/architecture/fr_dp_matrix.json --base docs/architecture/fr_dp_baseline.json --baseline-lock docs/architecture/fr_dp_baseline.sha256'
+
+      - name: Run Core, WPF, Updater, Agent and tools tests
+        run: '& .venv\Scripts\python.exe -u tools/haa_build.py test-all'
+
+      - name: Build release from clean checkout
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: '& .venv\Scripts\python.exe -u tools/haa_build.py build --mode release --version $env:VERSION --output dist/HAA'
+
+      - name: Verify both ZIPs, checksums, upgrades and isolated startup
+        id: assets
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $resource = (Get-Content -Raw -Encoding utf8 dist/HAA/assets/interface.json | ConvertFrom-Json).version
+          if ($resource -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid resource version $resource" }
+          & .venv\Scripts\python.exe tools/verify_portable.py --candidate-version $env:VERSION --dist-dir dist --expected-resource-version $resource
+          & .venv\Scripts\python.exe -m pytest -q tests/tools/test_verify_portable.py -k test_read_pe_product_version_real_exe_if_present
+          "resource=$resource" >> $env:GITHUB_OUTPUT
+
+      - name: Derive baseline and list the three verified assets
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          RESOURCE: ${{ steps.assets.outputs.resource }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        shell: python
+        run: |
+          import dataclasses, hashlib, os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import haa_build as haa
+
+          root = Path('dist')
+          version, resource = os.environ['VERSION'], os.environ['RESOURCE']
+          full = root / f'HAA-{version}-win-x64.zip'
+          baseline = haa.load_release_baseline_from_zip(full, software_version=version)
+          if baseline.resource_version != resource:
+              raise SystemExit('Unexpected resource version inside release ZIP')
+          haa.write_release_baseline(root / 'release_baseline.json',
+                                     dataclasses.replace(baseline, git_commit=os.environ['COMMIT']))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+              print(f'### HAA v{version} / {resource}\n', file=out)
+              for path in [full, root / f'HAA-resource-{resource}.zip', root / 'SHA256SUMS.txt']:
+                  with path.open('rb') as f:
+                      digest = hashlib.file_digest(f, 'sha256').hexdigest()
+                  print(f'- {path.name} ({path.stat().st_size} bytes) SHA256 {digest}', file=out)
+
+      - name: Transfer verified packages to the publishing job
+        if: github.event_name == 'push' || !inputs.verify_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist/HAA-${{ steps.meta.outputs.version }}-win-x64.zip
+            dist/HAA-resource-${{ steps.assets.outputs.resource }}.zip
+            dist/SHA256SUMS.txt
+
+      - name: Preserve baseline for recovery
+        if: github.event_name == 'push' || !inputs.verify_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-baseline-${{ steps.meta.outputs.version }}
+          path: dist/release_baseline.json
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Publish three verified assets
+    needs: build
+    if: github.event_name == 'push' || !inputs.verify_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      RESOURCE: ${{ needs.build.outputs.resource }}
+      CHANNEL: ${{ needs.build.outputs.channel }}
+      COMMIT: ${{ needs.build.outputs.commit }}
+      BASELINE: ${{ needs.build.outputs.baseline }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-baseline-${{ needs.build.outputs.version }}
+          path: baseline
+
+      - name: Upload to draft, check all three server digests and publish
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.release_notes }}
+        run: |
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+
+          env = os.environ
+          repo = 'repos/' + env['GH_REPO']
+          version, resource = env['VERSION'], env['RESOURCE']
+          tag, prerelease = 'v' + version, env['CHANNEL'] != 'stable'
+
+          def api(path, method='GET', data=None):
+              cmd = ['gh', 'api', repo + path, '--method', method]
+              if data is not None:
+                  cmd += ['--input', '-']
+              return json.loads(subprocess.check_output(cmd, text=True,
+                  input=json.dumps(data) if data is not None else None))
+
+          # Refuse to publish an old baseline or attach files to an unrelated tag.
+          if api('/contents/tools/release_baseline.json?ref=main')['sha'] != env['BASELINE']:
+              raise SystemExit('The main baseline changed. Rebuild from the current baseline.')
+          refs = api(f'/git/matching-refs/tags/{tag}')
+          tagged = any(r['ref'] == 'refs/tags/' + tag for r in refs)
+          if tagged and api('/commits/' + tag)['sha'] != env['COMMIT']:
+              raise SystemExit('Tag points to a different commit')
+          if not tagged and env['GITHUB_EVENT_NAME'] == 'push':
+              raise SystemExit('Pushed tag was removed')
+          if subprocess.run(['gh', 'release', 'view', tag], stdout=subprocess.DEVNULL).returncode == 0:
+              raise SystemExit('Release already exists')
+
+          names = [f'HAA-{version}-win-x64.zip', f'HAA-resource-{resource}.zip', 'SHA256SUMS.txt']
+          files = [Path('assets') / name for name in names]
+          if set(Path('assets').iterdir()) != set(files):
+              raise SystemExit('Expected only the full ZIP, resource ZIP and SHA256SUMS.txt')
+          subprocess.run(['sha256sum', '--check', '--strict', names[2]], cwd='assets', check=True)
+          notes = env['NOTES'].strip() or (
+              f"HAA {tag} - Windows x64 - 资源 {resource}\n\n"
+              f"完整包 {names[0]}\n\n资源包 {names[1]}\n\n升级前请备份 config 和 data 目录。")
+          draft = api('/releases', 'POST', dict(tag_name=tag, name='HAA ' + tag,
+              target_commitish=env['COMMIT'], draft=True, prerelease=prerelease, body=notes))
+          endpoint = f"/releases/{draft['id']}"
+          subprocess.run(['gh', 'release', 'upload', tag, *files], check=True)
+          uploaded = api(endpoint)['assets']
+          if len(uploaded) != 3 or {a['name'] for a in uploaded} != set(names):
+              raise SystemExit('Draft does not contain exactly the expected three assets')
+          for item in uploaded:
+              with (Path('assets') / item['name']).open('rb') as f:
+                  digest = 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest()
+              if item['state'] != 'uploaded' or item.get('digest') != digest:
+                  raise SystemExit(f"Upload verification failed for {item['name']}")
+          release = api(endpoint, 'PATCH', dict(draft=False, prerelease=prerelease,
+                                                 make_latest='false' if prerelease else 'true'))
+          print(release['html_url'])
+
+      - name: Record baseline on main without moving the release tag
+        if: github.event_name == 'push' || inputs.auto_commit_baseline
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import base64, json, os, subprocess
+          from pathlib import Path
+          env = os.environ
+          repo = 'repos/' + env['GH_REPO']
+          compare = json.loads(subprocess.check_output(['gh', 'api',
+              f"{repo}/compare/{env['COMMIT']}...main?per_page=1"]))
+          if compare['status'] not in ('identical', 'ahead'):
+              print('::warning::Release commit is not on main. Baseline preserved as an artifact.')
+          else:
+              payload = dict(branch='main', sha=env['BASELINE'],
+                  message=f"chore(release): record verified v{env['VERSION']} and resource {env['RESOURCE']} baseline",
+                  content=base64.b64encode(Path('baseline/release_baseline.json').read_bytes()).decode())
+              result = subprocess.run(['gh', 'api', repo + '/contents/tools/release_baseline.json',
+                  '--method', 'PUT', '--input', '-', '--silent'], input=json.dumps(payload), text=True)
+              if result.returncode:
+                  print('::warning::Could not update main. Recover the verified baseline from the workflow artifact.')
