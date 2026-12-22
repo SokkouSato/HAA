@@ -1,0 +1,436 @@
+name: Exp Cloud Release
+run-name: HAA-exp ${{ inputs.version }} / ${{ inputs.ocr_profile }} / ${{ inputs.verify_only && 'verify' || 'publish' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Software version without v (e.g. 2.2.0-canary.7)'
+        type: string
+        required: true
+      channel:
+        description: Release channel
+        type: choice
+        options: [canary, beta, stable]
+        default: canary
+        required: true
+      ocr_profile:
+        description: OCR model profile
+        type: choice
+        options: [v6-small, legacy]
+        default: v6-small
+        required: true
+      include_tiny_ocr:
+        description: Bundle native AVX2 Tiny OCR (haa_ocr_tiny.dll + rec_v6_tiny.f16.bin + keys_v6_tiny.txt)
+        type: boolean
+        default: true
+      verify_only:
+        description: 'Only build and verify. Do not create a tag, publish or update the baseline.'
+        type: boolean
+        default: false
+      release_notes:
+        description: Optional release notes (Markdown)
+        type: string
+      auto_commit_baseline:
+        description: Record the verified release baseline on main
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: haa-exp-release-${{ inputs.verify_only && github.run_id || 'publish' }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
+
+jobs:
+  build:
+    name: Build, test, package and verify exp (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      commit: ${{ steps.meta.outputs.commit }}
+      baseline: ${{ steps.meta.outputs.baseline }}
+      resource: ${{ steps.assets.outputs.resource }}
+    steps:
+      - name: Configure release checkout
+        run: |
+          $attrs = Join-Path $env:RUNNER_TEMP 'release.gitattributes'
+          Set-Content -LiteralPath $attrs -Encoding ascii -Value 'assets/data/tools/heartpick_catalog.json text eol=lf'
+          "GIT_CONFIG_COUNT=2" >> $env:GITHUB_ENV
+          "GIT_CONFIG_KEY_0=core.attributesFile" >> $env:GITHUB_ENV
+          "GIT_CONFIG_VALUE_0=$attrs" >> $env:GITHUB_ENV
+          "GIT_CONFIG_KEY_1=core.autocrlf" >> $env:GITHUB_ENV
+          "GIT_CONFIG_VALUE_1=true" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: src/agent/requirements.txt
+
+      - name: Validate version, channel and source commit
+        id: meta
+        shell: python
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          import os, re, subprocess, sys
+          sys.path.insert(0, 'tools')
+          import haa_build as haa
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+
+          catalog = 'assets/data/tools/heartpick_catalog.json'
+          eol = git('ls-files', '--eol', '--', catalog)
+          print(eol)
+          if 'w/lf' not in eol or git('status', '--porcelain'):
+              raise SystemExit('Expected a clean checkout with an LF catalog')
+
+          version = os.environ['INPUT_VERSION'].strip()
+          match = re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-(canary|beta)\.[0-9]+)?', version)
+          if not match:
+              raise SystemExit('Expected X.Y.Z, X.Y.Z-canary.N or X.Y.Z-beta.N')
+          channel = match[1] or 'stable'
+          if os.environ['INPUT_CHANNEL'] != channel:
+              raise SystemExit('Version and release channel disagree')
+          base = haa.load_release_baseline(haa.DEFAULT_BASELINE_MANIFEST)
+          if haa.compare_versions(version, base.software_version) <= 0:
+              raise SystemExit(f'{version} must be newer than {base.software_version}')
+          commit = git('rev-parse', 'HEAD')
+          tag = f'v{version}'
+          if git('tag', '--list', tag) and git('rev-list', '-1', f'refs/tags/{tag}') != commit:
+              raise SystemExit(f'{tag} already points to a different commit')
+          baseline = git('rev-parse', 'HEAD:tools/release_baseline.json')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              print(f'version={version}\nchannel={channel}\ncommit={commit}\nbaseline={baseline}', file=out)
+          print(f'Building {tag} ({channel}) at {commit}')
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/cache@v4
+        with:
+          path: .tools/nuget
+          key: nuget-exp-release-${{ runner.os }}-${{ hashFiles('global.json', 'src/**/*.csproj', 'tests/**/*.csproj') }}
+
+      - name: Prepare the repository SDK and offline publish dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path .tools, .tools\nuget, .tools\dotnet-home -Force | Out-Null
+          $sdk = if ($env:DOTNET_ROOT -and (Test-Path (Join-Path $env:DOTNET_ROOT 'dotnet.exe'))) {
+            $env:DOTNET_ROOT
+          } else {
+            Split-Path -Parent (Get-Command dotnet -ErrorAction Stop).Source
+          }
+          New-Item -ItemType Junction -Path .tools\dotnet -Target $sdk | Out-Null
+          $env:NUGET_PACKAGES = Join-Path $PWD '.tools\nuget'
+          $env:DOTNET_CLI_HOME = Join-Path $PWD '.tools\dotnet-home'
+          dotnet restore tests/Haa.Core.Tests/Haa.Core.Tests.csproj
+          dotnet restore tests/Haa.Wpf.Tests/Haa.Wpf.Tests.csproj
+          dotnet restore src/Haa.Updater/Haa.Updater.csproj
+          dotnet restore src/Haa.Wpf/Haa.Wpf.csproj -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+          if (Get-Command link.exe -ErrorAction SilentlyContinue) {
+            dotnet restore src/Haa.Updater/Haa.Updater.csproj -r win-x64 -p:SelfContained=true -p:PublishAot=true -p:InvariantGlobalization=true
+          } else {
+            dotnet restore src/Haa.Updater/Haa.Updater.csproj -r win-x64 -p:SelfContained=true -p:PublishSingleFile=true -p:PublishTrimmed=true -p:InvariantGlobalization=true
+          }
+
+      - name: Prepare runtime and test dependencies
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m venv .venv
+          & .venv\Scripts\python.exe -m pip install -r src/agent/requirements.txt MaaFw pytest PyYAML Pillow
+          if (!(Test-Path .venv\Lib\site-packages\maa\bin\MaaFramework.dll)) { throw 'MaaFramework missing' }
+
+      - name: Compile native haa_ocr_tiny.dll
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gppCmd = Get-Command g++ -ErrorAction SilentlyContinue
+          if (-not $gppCmd) {
+            foreach ($cand in 'C:\msys64\mingw64\bin', 'C:\Strawberry\c\bin') {
+              if (Test-Path (Join-Path $cand 'g++.exe')) {
+                $env:PATH = "$cand;$env:PATH"
+                $gppCmd = Get-Command g++ -ErrorAction Stop
+                break
+              }
+            }
+          }
+          if (-not $gppCmd) { throw 'g++ compiler not found on runner' }
+          Write-Host "Using g++: $($gppCmd.Source)"
+          & g++ --version | Select-Object -First 2
+          New-Item -ItemType Directory -Path src/native/ocr_tiny/build -Force | Out-Null
+          & g++ -O3 -std=c++17 -mavx2 -mfma -mf16c -Wall -Wextra -shared -static-libgcc -static-libstdc++ -s `
+            -o src/native/ocr_tiny/build/haa_ocr_tiny.dll src/native/ocr_tiny/rec_tiny.cpp
+          $dll = Get-Item -LiteralPath src/native/ocr_tiny/build/haa_ocr_tiny.dll
+          $maxBytes = 75 * 1024
+          Write-Host ("Built haa_ocr_tiny.dll: {0} bytes ({1:N2} KiB)" -f $dll.Length, ($dll.Length / 1024))
+          if ($dll.Length -gt $maxBytes) {
+            throw "haa_ocr_tiny.dll exceeds 75 KiB limit: $($dll.Length) bytes"
+          }
+
+      - name: Fetch pinned PP-OCRv6 models and pack Tiny weights
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path .tools/v6_ocr/small -Force | Out-Null
+          & .venv\Scripts\python.exe tools/fetch_v6_ocr_models.py `
+            --small-dir .tools/v6_ocr/small `
+            --tiny-onnx .tools/v6_ocr/tiny_rec.onnx
+          & .venv\Scripts\python.exe src/native/ocr_tiny/pack_v6_tiny.py `
+            --onnx .tools/v6_ocr/tiny_rec.onnx `
+            --out-dir src/native/ocr_tiny/build
+          if (!(Test-Path -LiteralPath src/native/ocr_tiny/build/rec_v6_tiny.f16.bin)) {
+            throw 'Missing packed rec_v6_tiny.f16.bin'
+          }
+          $smallFull = (Resolve-Path -LiteralPath .tools/v6_ocr/small).Path
+          "HAA_V6_OCR_DIR=$smallFull" >> $env:GITHUB_ENV
+          Write-Host "Exported HAA_V6_OCR_DIR=$smallFull"
+
+      - name: Check FR-DP architecture matrix and workflow coverage
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          & .venv\Scripts\python.exe -X utf8 tools/check_fr_dp_matrix.py docs/architecture/fr_dp_matrix.json --base docs/architecture/fr_dp_baseline.json --baseline-lock docs/architecture/fr_dp_baseline.sha256
+          & .venv\Scripts\python.exe -X utf8 tools/check_workflow_coverage.py
+
+      - name: Run Core, WPF, Updater, Agent and tools tests
+        run: '& .venv\Scripts\python.exe -u tools/haa_build.py test-all'
+
+      - name: Build experimental release from clean checkout
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          OCR_PROFILE: ${{ inputs.ocr_profile }}
+          INCLUDE_TINY_OCR: ${{ inputs.include_tiny_ocr }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $buildArgs = @(
+            '-u', 'tools/haa_build.py', 'build',
+            '--mode', 'release',
+            '--version', $env:VERSION,
+            '--output', 'dist/HAA',
+            '--ocr-profile', $env:OCR_PROFILE,
+            '--v6-ocr-dir', $env:HAA_V6_OCR_DIR
+          )
+          if ($env:INCLUDE_TINY_OCR -eq 'true') {
+            $buildArgs += '--include-tiny-ocr'
+          }
+          & .venv\Scripts\python.exe @buildArgs
+
+      - name: Verify ZIPs, checksums, upgrades, isolated startup and exp assets
+        id: assets
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          OCR_PROFILE: ${{ inputs.ocr_profile }}
+          INCLUDE_TINY_OCR: ${{ inputs.include_tiny_ocr }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $resource = (Get-Content -Raw -Encoding utf8 dist/HAA/assets/interface.json | ConvertFrom-Json).version
+          if ($resource -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid resource version $resource" }
+
+          & .venv\Scripts\python.exe tools/verify_portable.py --candidate-version $env:VERSION --dist-dir dist --expected-resource-version $resource
+          & .venv\Scripts\python.exe -m pytest -q tests/tools/test_verify_portable.py -k test_read_pe_product_version_real_exe_if_present
+
+          # Assert experimental assets in dist/HAA
+          $avatarV2 = 'dist/HAA/assets/index/avatar_descriptors_v2.npz'
+          if (!(Test-Path -LiteralPath $avatarV2)) {
+            throw "Missing required experimental asset: $avatarV2"
+          }
+
+          if ($env:INCLUDE_TINY_OCR -eq 'true') {
+            foreach ($f in 'haa_ocr_tiny.dll', 'rec_v6_tiny.f16.bin', 'keys_v6_tiny.txt') {
+              $p = "dist/HAA/assets/model/ocr_tiny/$f"
+              if (!(Test-Path -LiteralPath $p)) { throw "Missing Tiny OCR asset: $p" }
+            }
+          }
+
+          if ($env:OCR_PROFILE -eq 'v6-small') {
+            foreach ($f in 'det.onnx', 'rec.onnx', 'keys.txt') {
+              $p = "dist/HAA/assets/resource/base/model/ocr/$f"
+              if (!(Test-Path -LiteralPath $p)) { throw "Missing v6-small OCR asset: $p" }
+            }
+            foreach ($srv in 'resource_en', 'resource_jp', 'resource_tw') {
+              $redundant = "dist/HAA/assets/resource/$srv/model/ocr"
+              if (Test-Path -LiteralPath $redundant) {
+                throw "Redundant OCR directory found for v6-small profile: $redundant"
+              }
+            }
+          }
+
+          Write-Host "[PASS] Experimental asset assertions succeeded (profile=$env:OCR_PROFILE, tiny=$env:INCLUDE_TINY_OCR)"
+          "resource=$resource" >> $env:GITHUB_OUTPUT
+
+      - name: Derive baseline and list the three verified assets
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          RESOURCE: ${{ steps.assets.outputs.resource }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+        shell: python
+        run: |
+          import dataclasses, hashlib, os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import haa_build as haa
+
+          root = Path('dist')
+          version, resource = os.environ['VERSION'], os.environ['RESOURCE']
+          full = root / f'HAA-{version}-win-x64.zip'
+          baseline = haa.load_release_baseline_from_zip(full, software_version=version)
+          if baseline.resource_version != resource:
+              raise SystemExit('Unexpected resource version inside release ZIP')
+          haa.write_release_baseline(root / 'release_baseline.json',
+                                     dataclasses.replace(baseline, git_commit=os.environ['COMMIT']))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+              print(f'### HAA v{version} / {resource}\n', file=out)
+              for path in [full, root / f'HAA-resource-{resource}.zip', root / 'SHA256SUMS.txt']:
+                  with path.open('rb') as f:
+                      digest = hashlib.file_digest(f, 'sha256').hexdigest()
+                  print(f'- {path.name} ({path.stat().st_size} bytes) SHA256 {digest}', file=out)
+
+      - name: Transfer verified packages to the publishing job
+        if: '!inputs.verify_only'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            dist/HAA-${{ steps.meta.outputs.version }}-win-x64.zip
+            dist/HAA-resource-${{ steps.assets.outputs.resource }}.zip
+            dist/SHA256SUMS.txt
+
+      - name: Preserve baseline for recovery
+        if: '!inputs.verify_only'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-baseline-${{ steps.meta.outputs.version }}
+          path: dist/release_baseline.json
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Publish three verified assets
+    needs: build
+    if: '!inputs.verify_only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      RESOURCE: ${{ needs.build.outputs.resource }}
+      CHANNEL: ${{ needs.build.outputs.channel }}
+      COMMIT: ${{ needs.build.outputs.commit }}
+      BASELINE: ${{ needs.build.outputs.baseline }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-baseline-${{ needs.build.outputs.version }}
+          path: baseline
+
+      - name: Upload to draft, check all three server digests and publish
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.release_notes }}
+        run: |
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+
+          env = os.environ
+          repo = 'repos/' + env['GH_REPO']
+          version, resource = env['VERSION'], env['RESOURCE']
+          tag, prerelease = 'v' + version, env['CHANNEL'] != 'stable'
+
+          def api(path, method='GET', data=None):
+              cmd = ['gh', 'api', repo + path, '--method', method]
+              if data is not None:
+                  cmd += ['--input', '-']
+              return json.loads(subprocess.check_output(cmd, text=True,
+                  input=json.dumps(data) if data is not None else None))
+
+          if api('/contents/tools/release_baseline.json?ref=main')['sha'] != env['BASELINE']:
+              raise SystemExit('The main baseline changed. Rebuild from the current baseline.')
+          refs = api(f'/git/matching-refs/tags/{tag}')
+          tagged = any(r['ref'] == 'refs/tags/' + tag for r in refs)
+          if tagged and api('/commits/' + tag)['sha'] != env['COMMIT']:
+              raise SystemExit('Tag points to a different commit')
+          if subprocess.run(['gh', 'release', 'view', tag], stdout=subprocess.DEVNULL).returncode == 0:
+              raise SystemExit('Release already exists')
+
+          names = [f'HAA-{version}-win-x64.zip', f'HAA-resource-{resource}.zip', 'SHA256SUMS.txt']
+          files = [Path('assets') / name for name in names]
+          if set(Path('assets').iterdir()) != set(files):
+              raise SystemExit('Expected only the full ZIP, resource ZIP and SHA256SUMS.txt')
+          subprocess.run(['sha256sum', '--check', '--strict', names[2]], cwd='assets', check=True)
+          notes = env['NOTES'].strip() or (
+              f"HAA {tag} - Windows x64 - 资源 {resource}\n\n"
+              f"完整包 {names[0]}\n\n资源包 {names[1]}\n\n升级前请备份 config 和 data 目录。")
+          draft = api('/releases', 'POST', dict(tag_name=tag, name='HAA ' + tag,
+              target_commitish=env['COMMIT'], draft=True, prerelease=prerelease, body=notes))
+          endpoint = f"/releases/{draft['id']}"
+          subprocess.run(['gh', 'release', 'upload', tag, *files], check=True)
+          uploaded = api(endpoint)['assets']
+          if len(uploaded) != 3 or {a['name'] for a in uploaded} != set(names):
+              raise SystemExit('Draft does not contain exactly the expected three assets')
+          for item in uploaded:
+              with (Path('assets') / item['name']).open('rb') as f:
+                  digest = 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest()
+              if item['state'] != 'uploaded' or item.get('digest') != digest:
+                  raise SystemExit(f"Upload verification failed for {item['name']}")
+          release = api(endpoint, 'PATCH', dict(draft=False, prerelease=prerelease,
+                                                 make_latest='false' if prerelease else 'true'))
+          print(release['html_url'])
+
+      - name: Record baseline on main without moving the release tag
+        if: inputs.auto_commit_baseline
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import base64, json, os, subprocess
+          from pathlib import Path
+          env = os.environ
+          repo = 'repos/' + env['GH_REPO']
+          compare = json.loads(subprocess.check_output(['gh', 'api',
+              f"{repo}/compare/{env['COMMIT']}...main?per_page=1"]))
+          if compare['status'] not in ('identical', 'ahead'):
+              print('::warning::Release commit is not on main. Baseline preserved as an artifact.')
+          else:
+              payload = dict(branch='main', sha=env['BASELINE'],
+                  message=f"chore(release): record verified v{env['VERSION']} and resource {env['RESOURCE']} baseline",
+                  content=base64.b64encode(Path('baseline/release_baseline.json').read_bytes()).decode())
+              result = subprocess.run(['gh', 'api', repo + '/contents/tools/release_baseline.json',
+                  '--method', 'PUT', '--input', '-', '--silent'], input=json.dumps(payload), text=True)
+              if result.returncode:
+                  print('::warning::Could not update main. Recover the verified baseline from the workflow artifact.')

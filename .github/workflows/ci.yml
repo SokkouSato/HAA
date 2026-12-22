@@ -142,6 +142,9 @@ jobs:
       - name: Check FR-DP architecture matrix
         run: '& .venv\Scripts\python.exe -X utf8 tools/check_fr_dp_matrix.py docs/architecture/fr_dp_matrix.json --base docs/architecture/fr_dp_baseline.json --baseline-lock docs/architecture/fr_dp_baseline.sha256'
 
+      - name: Check workflow coverage
+        run: '& .venv\Scripts\python.exe -X utf8 tools/check_workflow_coverage.py'
+
       - name: Run tools tests
         env:
           PYTHONPATH: ${{ github.workspace }}\tools
