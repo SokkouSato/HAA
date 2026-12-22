@@ -262,9 +262,7 @@ public sealed class FormationCatalog
     {
         if (string.IsNullOrWhiteSpace(arId))
             return null;
-        var key = arId.Trim();
-        if (key.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
-            key = key[..^4];
+        var key = StripSupportedIconExtension(arId.Trim());
         return _arById.GetValueOrDefault(key);
     }
 
@@ -556,6 +554,47 @@ public sealed class FormationCatalog
     private static string TitleCaseKey(string key)
         => string.IsNullOrEmpty(key) ? "" : char.ToUpperInvariant(key[0]) + key[1..];
 
+    private static bool IsSupportedIconExtension(string path)
+        => path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+           || path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase);
+
+    private static string StripSupportedIconExtension(string name)
+        => IsSupportedIconExtension(name) ? name[..^4] : name;
+
+    private static string ResolveImageFileWithFallback(string imageRoot, string normalizedRelPath)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedRelPath))
+            return "";
+
+        var fullPath = Path.Combine(imageRoot, normalizedRelPath.Replace('/', Path.DirectorySeparatorChar));
+        if (File.Exists(fullPath))
+            return fullPath;
+
+        if (normalizedRelPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            var jpg = Path.ChangeExtension(fullPath, ".jpg");
+            if (File.Exists(jpg))
+                return jpg;
+        }
+        else if (normalizedRelPath.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))
+        {
+            var png = Path.ChangeExtension(fullPath, ".png");
+            if (File.Exists(png))
+                return png;
+        }
+        else
+        {
+            var png = fullPath + ".png";
+            if (File.Exists(png))
+                return png;
+            var jpg = fullPath + ".jpg";
+            if (File.Exists(jpg))
+                return jpg;
+        }
+
+        return "";
+    }
+
     private static string ResolveCharacterIcon(string imageRoot, string? relDir)
     {
         if (string.IsNullOrWhiteSpace(relDir))
@@ -564,18 +603,24 @@ public sealed class FormationCatalog
         var fullDir = Path.Combine(imageRoot, normalized.Replace('/', Path.DirectorySeparatorChar));
         if (File.Exists(fullDir))
             return fullDir;
+        if (IsSupportedIconExtension(normalized))
+            return ResolveImageFileWithFallback(imageRoot, normalized);
         if (!Directory.Exists(fullDir))
             return "";
 
         var defDir = Path.Combine(fullDir, "default");
         if (Directory.Exists(defDir))
         {
-            var first = Directory.EnumerateFiles(defDir, "*.png").OrderBy(p => p, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+            var first = Directory.EnumerateFiles(defDir)
+                .Where(IsSupportedIconExtension)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
             if (!string.IsNullOrEmpty(first))
                 return first;
         }
 
-        return Directory.EnumerateFiles(fullDir, "*.png", SearchOption.AllDirectories)
+        return Directory.EnumerateFiles(fullDir, "*", SearchOption.AllDirectories)
+            .Where(IsSupportedIconExtension)
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .FirstOrDefault() ?? "";
     }
@@ -805,7 +850,7 @@ public sealed class FormationCatalog
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
                 if (prop.Value.ValueKind != JsonValueKind.Object) continue;
-                var id = prop.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? prop.Name[..^4] : prop.Name;
+                var id = StripSupportedIconExtension(prop.Name);
                 var v = prop.Value;
                 var jp = v.TryGetProperty("jp_rawname", out var j) ? j.GetString() ?? "" : "";
                 var rarity = v.TryGetProperty("rarity", out var r) && r.TryGetInt32(out var rv) ? rv : 3;
@@ -837,11 +882,7 @@ public sealed class FormationCatalog
                 {
                     var relPath = v.TryGetProperty("path", out var p) ? p.GetString() ?? $"ar/{id}.png" : $"ar/{id}.png";
                     var norm = NormalizeRelImagePath(relPath);
-                    if (!norm.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
-                        norm += ".png";
-                    iconPath = Path.Combine(imageRoot, norm.Replace('/', Path.DirectorySeparatorChar));
-                    if (!File.Exists(iconPath))
-                        iconPath = "";
+                    iconPath = ResolveImageFileWithFallback(imageRoot, norm);
                     fallbackScans++;
                     Interlocked.Increment(ref _totalCardPathScanCount);
                 }
@@ -859,7 +900,7 @@ public sealed class FormationCatalog
     {
         var arDir = Path.Combine(imageRoot, "ar");
         if (!Directory.Exists(arDir)) return;
-        foreach (var file in Directory.EnumerateFiles(arDir, "*.png"))
+        foreach (var file in Directory.EnumerateFiles(arDir).Where(IsSupportedIconExtension))
         {
             var id = Path.GetFileNameWithoutExtension(file);
             target.Add(new ArCardEntry(id, "", 3, [], new Dictionary<string, string>(), file));
@@ -902,8 +943,7 @@ public sealed class FormationCatalog
                         else
                         {
                             var rel = NormalizeRelImagePath(prop.Value.GetString() ?? $"fight/community/community_{prop.Name}.png");
-                            var candidate = Path.Combine(imageRoot, rel.Replace('/', Path.DirectorySeparatorChar));
-                            iconPath = File.Exists(candidate) ? candidate : "";
+                            iconPath = ResolveImageFileWithFallback(imageRoot, rel);
                             fallbackScans++;
                             Interlocked.Increment(ref _totalCardPathScanCount);
                         }
@@ -943,7 +983,7 @@ public sealed class FormationCatalog
             {
                 fallbackScans++;
                 Interlocked.Increment(ref _totalCardPathScanCount);
-                foreach (var f in Directory.EnumerateFiles(commDir, "community_*.png"))
+                foreach (var f in Directory.EnumerateFiles(commDir, "community_*").Where(IsSupportedIconExtension))
                 {
                     var id = Path.GetFileNameWithoutExtension(f)["community_".Length..];
                     if (string.Equals(id, "empty", StringComparison.OrdinalIgnoreCase) || !seen.Add(id))
@@ -985,10 +1025,10 @@ public sealed class FormationCatalog
             }
             else
             {
-                var elemCandidate = Path.Combine(imageRoot, "fight", "element", $"element_{(key == "default" ? "god" : key)}.png");
-                var tabCandidate = Path.Combine(imageRoot, "fight", "support", $"support_{key}.png");
-                elemIcon = File.Exists(elemCandidate) ? elemCandidate : "";
-                tabIcon = File.Exists(tabCandidate) ? tabCandidate : "";
+                var elemRel = $"fight/element/element_{(key == "default" ? "god" : key)}.png";
+                var tabRel = $"fight/support/support_{key}.png";
+                elemIcon = ResolveImageFileWithFallback(imageRoot, elemRel);
+                tabIcon = ResolveImageFileWithFallback(imageRoot, tabRel);
                 fallbackScans++;
                 Interlocked.Increment(ref _totalCardPathScanCount);
             }

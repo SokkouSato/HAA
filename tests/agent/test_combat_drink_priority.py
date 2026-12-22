@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock
 
+import numpy as np
 from maa.define import Rect
 from agent_modules import load_agent_module
 
@@ -251,6 +252,79 @@ class CombatDrinkTargetApTests(unittest.TestCase):
         argv = NS(node_name="Global.AutoCombat.Drink1", custom_action_param=json.dumps({"Ranpoil": 2}))
         self.assertTrue(self.action.run(self.context, argv))
         self.assertEqual(self.shared.drink_times["Ranpoil"], 1)
+
+    def test_tiny_dll_cn_fast_path_skips_utils_ocr_and_excludes_stone(self):
+        fake_engine = Mock()
+        fake_engine.recognize_batch_bgr.return_value = [
+            ("使用转光石，体力+72（剩余89个）", 0.96),
+            ("使用全体力补充液，体力+72（剩余8个）", 0.97),
+            ("使用半体力补充液，体力+36（剩余7个）", 0.96),
+            ("使用1个微体力补充液，体力+10（剩余0个）", 0.97),
+        ]
+        fake_tiny = NS(try_get_engine=Mock(return_value=fake_engine))
+        mod = load_agent_module(
+            "agent/custom/action/combat_drink.py",
+            info_share=self.shared,
+            proj_path=NS(AUTO_COMBAT_DIR="unused"),
+            act_mgr=Mock(
+                detect_lang=Mock(return_value="cn"),
+                task_succeeded=lambda task: task.status.succeeded,
+            ),
+            tiny_ocr_ctypes=fake_tiny,
+        )
+        action = mod.CombatDrink()
+        ctx = Mock()
+        ctx.tasker.stopping = False
+        ctx.tasker.controller.cached_image = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        inv = action._scan_stamina_dialog(ctx, lang="cn")
+        ctx.run_recognition.assert_not_called()
+        fake_engine.recognize_batch_bgr.assert_called_once()
+        self.assertEqual(set(inv.keys()), {"Mini", "Half", "All"})
+        self.assertEqual(inv["Mini"]["remaining"], 0)
+        self.assertEqual(inv["Mini"]["restore_ap"], 10)
+        self.assertEqual(inv["Half"]["remaining"], 7)
+        self.assertEqual(inv["Half"]["restore_ap"], 36)
+        self.assertEqual(inv["Half"]["box"], [470, 412, 440, 38])
+        self.assertEqual(inv["All"]["remaining"], 8)
+        self.assertEqual(inv["All"]["restore_ap"], 72)
+
+    def test_tiny_dll_non_cn_and_parse_anomaly_fallback_to_utils_ocr(self):
+        fake_engine = Mock()
+        fake_engine.recognize_batch_bgr.return_value = [
+            ("garbled text", 0.40),
+            ("使用全体力补充液", 0.95),
+            ("使用半体力补充液", 0.95),
+            ("使用微体力补充液", 0.95),
+        ]
+        fake_tiny = NS(try_get_engine=Mock(return_value=fake_engine))
+        mod = load_agent_module(
+            "agent/custom/action/combat_drink.py",
+            info_share=self.shared,
+            proj_path=NS(AUTO_COMBAT_DIR="unused"),
+            act_mgr=Mock(
+                detect_lang=Mock(return_value="cn"),
+                task_succeeded=lambda task: task.status.succeeded,
+            ),
+            tiny_ocr_ctypes=fake_tiny,
+        )
+        action = mod.CombatDrink()
+        ctx = Mock()
+        ctx.tasker.stopping = False
+        ctx.tasker.controller.cached_image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        ctx.run_recognition.return_value = _dialog_ocr_results(mini=1, half=2, full=3, stone=89)
+
+        # 1) Non-CN skips Tiny DLL completely and uses UtilsOCR
+        inv_jp = action._scan_stamina_dialog(ctx, lang="jp")
+        fake_engine.recognize_batch_bgr.assert_not_called()
+        self.assertEqual(ctx.run_recognition.call_count, 1)
+        self.assertEqual(inv_jp["Mini"]["remaining"], 1)
+
+        # 2) CN with garbled/low-conf Tiny output falls back cleanly to UtilsOCR
+        inv_cn = action._scan_stamina_dialog(ctx, lang="cn")
+        fake_engine.recognize_batch_bgr.assert_called_once()
+        self.assertEqual(ctx.run_recognition.call_count, 2)
+        self.assertEqual(inv_cn["Half"]["remaining"], 2)
 
 
 if __name__ == "__main__":

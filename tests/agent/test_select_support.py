@@ -364,6 +364,86 @@ class SelectSupportTests(unittest.TestCase):
         self.assertIsNone(res_empty.box)
         self.ctx.run_recognition.assert_not_called()
 
+    def test_v2_rule_p03_sa_aliases_require_ocr_while_plain_atk_stays_fast(self):
+        import numpy as np
+
+        sr = self.module.support_rules
+        fake_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.ctx.tasker.stopping = False
+        self.ctx.tasker.controller.cached_image = fake_frame
+        self.ctx.tasker.controller.post_screencap.return_value.wait.return_value = None
+        self.ctx.tasker.controller.post_click.return_value.wait.return_value = None
+        self.shared.select_support_fast = True
+
+        sample_card = {
+            "Level": 80, "Skill": 100, "S.A.Lv": 80, "HP": 9000, "ATK": 8500, "AR_Lv": 0,
+            "box": [730, 210, 220, 90], "_band": [190, 320],
+            "_identity": {"player": "p1", "HP": 9000, "ATK": 8500, "Level": 80},
+        }
+
+        for label, raw_rule, expect_require_ocr in [
+            ("sa_filter", {"custom_filter": True, "filter_expression": "sa >= 50", "sort": {"mode": "atk"}}, True),
+            ("salv_score", {"sort": {"mode": "expression", "expression": "salv * 100 + atk"}}, True),
+            ("plain_atk", {"filters": [{"field": "ATK", "op": "gte", "value": 8000}], "sort": {"mode": "atk"}}, False),
+        ]:
+            with self.subTest(case=label):
+                seen_hints = []
+
+                def fake_scan(_ctx, _img, hint, _tab, _poff, _gidx):
+                    seen_hints.append(hint)
+                    return [dict(sample_card)], ["p1"]
+
+                rule = sr.normalize_support_rule({"rule": raw_rule})
+                with (
+                    patch.object(self.action, "_click_support_tab", return_value=True),
+                    patch.object(self.action, "_ensure_info_view", return_value=True),
+                    patch.object(self.action, "_scan_live_page_cards", side_effect=fake_scan),
+                    patch.object(self.action, "_identify_winner_card_if_needed"),
+                ):
+                    self.assertTrue(self.action._run_v2_rule(self.ctx, rule, {}))
+                self.assertEqual(len(seen_hints), 1)
+                if expect_require_ocr:
+                    self.assertEqual(seen_hints[0], {"_require_ocr": True})
+                else:
+                    self.assertIsNone(seen_hints[0])
+
+    def test_relocate_selected_box_routes_by_info_view_mode(self):
+        import numpy as np
+
+        fake_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.ctx.tasker.controller.cached_image = fake_frame
+        self.ctx.tasker.controller.post_screencap.return_value.wait.return_value = None
+
+        # info1 mode must call _scan_info1_fields (NEVER _scan_live_page_cards) and match by Level + AR_Lv
+        self.action._best_identity = {"player": "", "Level": 85, "AR_Lv": 50}
+        info1_card = {
+            "box": [730, 350, 220, 90],
+            "_identity": {"player": "I1_85_50_10", "Level": 85, "AR_Lv": 50},
+        }
+        with (
+            patch.object(self.action, "_scan_info1_fields", return_value=([info1_card], ["I1_85_50_10"])) as m_i1,
+            patch.object(self.action, "_scan_live_page_cards") as m_i2,
+        ):
+            box1 = self.action._relocate_selected_box(self.ctx, view_mode=1)
+        self.assertEqual(box1, [730, 350, 220, 90])
+        m_i1.assert_called_once()
+        m_i2.assert_not_called()
+
+        # info2 mode must call _scan_live_page_cards and match by HP + ATK + Level
+        self.action._best_identity = {"player": "", "Level": 85, "HP": 11240, "ATK": 12568}
+        info2_card = {
+            "box": [730, 198, 220, 90],
+            "_identity": {"player": "F85_11240_12568_10", "Level": 85, "HP": 11240, "ATK": 12568},
+        }
+        with (
+            patch.object(self.action, "_scan_info1_fields") as m_i1b,
+            patch.object(self.action, "_scan_live_page_cards", return_value=([info2_card], ["F85_11240_12568_10"])) as m_i2b,
+        ):
+            box2 = self.action._relocate_selected_box(self.ctx, view_mode=2)
+        self.assertEqual(box2, [730, 198, 220, 90])
+        m_i2b.assert_called_once()
+        m_i1b.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

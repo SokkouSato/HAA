@@ -68,3 +68,6 @@ Desktop.ini
 /.env
 /.env.local
 /.env.*.local
+
+# Local native OCR tiny build outputs and benchmarks
+src/native/ocr_tiny/build/

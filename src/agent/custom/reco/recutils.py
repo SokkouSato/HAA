@@ -18,7 +18,7 @@ _TEMPLATE_DIR_CACHE: dict[str, list[Path]] = {}
 @AgentServer.custom_recognition("TraverseMatch")
 class TraverseMatch(CustomRecognition):
     """
-    遍历文件夹下的所有png模板, 支持输出所有匹配对象以及其对应的最可能模板
+    遍历文件夹下的所有png/jpg模板, 支持输出所有匹配对象以及其对应的最可能模板
     
     Args:
         pipeline输入参数要求:
@@ -122,9 +122,17 @@ class TraverseMatch(CustomRecognition):
 
         path_obj = Path(path_str)
         if path_obj.is_absolute():
-            return path_obj
+            resolved = path_obj
+        else:
+            resolved = self.BASE_PATH / path_obj
 
-        return self.BASE_PATH / path_obj
+        if resolved.suffix.lower() == ".png" and not resolved.exists():
+            jpg_fallback = resolved.with_suffix(".jpg")
+            if jpg_fallback.exists():
+                logger.debug(f"模板路径 .png 不存在，回退同名 .jpg: {jpg_fallback}")
+                return jpg_fallback
+
+        return resolved
 
     def analyze(
         self,
@@ -235,7 +243,10 @@ class TraverseMatch(CustomRecognition):
             cache_key = str(template_path.resolve())
             tpl_files = _TEMPLATE_DIR_CACHE.get(cache_key)
             if tpl_files is None:
-                tpl_files = sorted(template_path.rglob("*.png"))
+                tpl_files = sorted(
+                    p for p in template_path.rglob("*")
+                    if p.is_file() and p.suffix.lower() in (".png", ".jpg")
+                )
                 _TEMPLATE_DIR_CACHE[cache_key] = tpl_files
             for tpl_file in tpl_files:
                 tpl_rel = tpl_file.relative_to(self.BASE_PATH)

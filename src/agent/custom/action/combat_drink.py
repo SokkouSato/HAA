@@ -1,11 +1,22 @@
 from maa.agent.agent_server import AgentServer
 from maa.custom_action import CustomAction
 from maa.context import Context
+from types import SimpleNamespace
 import json
 import re
 import time
 import unicodedata
 from utils import logger, timeout_mgr, match_mgr, act_mgr, data_io, proj_path, info_share, ActionContext
+
+try:
+    import numpy as np
+except (ImportError, ModuleNotFoundError):
+    np = None
+
+try:
+    from utils import tiny_ocr_ctypes
+except (ImportError, ModuleNotFoundError):
+    tiny_ocr_ctypes = None
 
 try:
     from utils.resource_repo import CONFIRM_BACK_MARKERS
@@ -33,6 +44,14 @@ ITEM_DISPLAY_NAMES = {
 DIALOG_OCR_ROI = [260, 130, 820, 490]
 ROW_MERGE_Y_TOLERANCE = 30
 RESTORED_AP_KEY = "RestoredAP"
+STAMINA_TINY_ROW_ROIS = (
+    [470, 236, 440, 38],
+    [470, 324, 440, 38],
+    [470, 412, 440, 38],
+    [470, 500, 440, 38],
+)
+STAMINA_TINY_BATCH_WIDTH = 480
+STAMINA_TINY_MIN_CONF = 0.70
 
 _STONE_MARKERS = (
     "转光石",
@@ -262,6 +281,84 @@ def parse_stamina_dialog(ocr_results) -> dict[str, dict]:
     return inventory
 
 
+def _is_stone_row_text(text: str) -> bool:
+    norm = unicodedata.normalize("NFKC", text or "").strip().lower()
+    if not norm:
+        return False
+    return any(marker in norm for marker in _STONE_MARKERS) or bool(_STONE_WORD_RE.search(norm))
+
+
+def try_scan_stamina_dialog_tiny(
+    image,
+    lang: str = "cn",
+    engine=None,
+    min_conf: float = STAMINA_TINY_MIN_CONF,
+) -> dict[str, dict] | None:
+    """CN stamina popup fast-path via single recognize_batch_bgr; returns None on any anomaly to fallback."""
+    if lang != "cn":
+        return None
+    if (
+        np is None
+        or not isinstance(image, np.ndarray)
+        or image.ndim != 3
+        or image.shape != (720, 1280, 3)
+        or image.dtype != np.uint8
+    ):
+        return None
+    try:
+        if engine is None:
+            if tiny_ocr_ctypes is None:
+                return None
+            engine = tiny_ocr_ctypes.try_get_engine(max_w=560)
+            if engine is None:
+                return None
+        crops = [image[y : y + h, x : x + w] for x, y, w, h in STAMINA_TINY_ROW_ROIS]
+        batch_results = engine.recognize_batch_bgr(
+            crops,
+            width=STAMINA_TINY_BATCH_WIDTH,
+            digit_only=False,
+        )
+        if not batch_results or len(batch_results) != len(STAMINA_TINY_ROW_ROIS):
+            return None
+
+        synthetic_items = []
+        seen_potions: set[str] = set()
+        saw_stone = False
+        for roi, item in zip(STAMINA_TINY_ROW_ROIS, batch_results):
+            text, conf = item
+            cleaned = str(text or "").strip()
+            if not cleaned or conf is None or float(conf) < min_conf:
+                return None
+            if _is_stone_row_text(cleaned):
+                saw_stone = True
+            else:
+                kind = classify_potion_row(cleaned)
+                if kind is None or kind in seen_potions:
+                    return None
+                if parse_restore_ap(cleaned) is None or parse_remaining_count(cleaned) is None:
+                    return None
+                seen_potions.add(kind)
+            synthetic_items.append(SimpleNamespace(text=cleaned, box=list(roi)))
+
+        if not saw_stone or seen_potions != set(AP_PRIORITY):
+            return None
+
+        inventory = parse_stamina_dialog(synthetic_items)
+        if not all(inventory[k]["present"] for k in AP_PRIORITY):
+            return None
+        if not (
+            inventory["All"]["restore_ap"]
+            >= inventory["Half"]["restore_ap"]
+            >= inventory["Mini"]["restore_ap"]
+            > 0
+        ):
+            return None
+        return inventory
+    except Exception as exc:
+        logger.debug(f"CombatDrink Tiny DLL 直读失败，回退 UtilsOCR: {exc}")
+        return None
+
+
 @AgentServer.custom_action("CombatDrink")
 class CombatDrink(CustomAction):
     def __init__(self):
@@ -326,9 +423,13 @@ class CombatDrink(CustomAction):
             }}}},
         )
 
-    def _scan_stamina_dialog(self, context) -> dict[str, dict]:
+    def _scan_stamina_dialog(self, context, lang: str | None = None) -> dict[str, dict]:
         context.tasker.controller.post_screencap().wait()
         image = context.tasker.controller.cached_image
+        resolved_lang = lang if lang is not None else getattr(self._session(context), "current_lang", "")
+        tiny_inventory = try_scan_stamina_dialog_tiny(image, lang=resolved_lang)
+        if tiny_inventory is not None:
+            return tiny_inventory
         ocr_res = self._ocr(context, image, list(DIALOG_OCR_ROI), [""])
         results = []
         if ocr_res is not None:
@@ -444,7 +545,7 @@ class CombatDrink(CustomAction):
         logger.error(f"未能确认 {ITEM_DISPLAY_NAMES.get(item, item)} 恢复成功")
         return False
 
-    def _run_target_ap(self, context, session, target_ap: int, markers, is_pre_drink: bool) -> bool:
+    def _run_target_ap(self, context, session, target_ap: int, markers, is_pre_drink: bool, lang: str | None = None) -> bool:
         restored = self._get_restored_ap(context)
         remaining_need = max(0, target_ap - restored)
 
@@ -464,7 +565,7 @@ class CombatDrink(CustomAction):
         if context.tasker.stopping:
             return False
 
-        inventory = self._scan_stamina_dialog(context)
+        inventory = self._scan_stamina_dialog(context, lang=lang)
         mini = inventory["Mini"]
         half = inventory["Half"]
         full = inventory["All"]
@@ -554,7 +655,7 @@ class CombatDrink(CustomAction):
             # 1) 目标补充体力模式（新版体力药配置，含平滑兼容空参默认 0）
             if "target_ap" in param:
                 target_ap = _safe_nonneg_int(param.get("target_ap"), 0)
-                return self._run_target_ap(context, session, target_ap, markers, is_pre_drink)
+                return self._run_target_ap(context, session, target_ap, markers, is_pre_drink, lang=lang)
 
             # 2) 地城灯油 (DP) 模式
             if "Ranpoil" in param:
@@ -594,7 +695,7 @@ class CombatDrink(CustomAction):
                     if session.drink_times.get(item, 0) > used_before:
                         return False
 
-            return self._run_target_ap(context, session, 0, markers, is_pre_drink)
+            return self._run_target_ap(context, session, 0, markers, is_pre_drink, lang=lang)
         finally:
             self._active_context = prev_ctx
             timeout_mgr.stop_monitoring(argv.node_name)

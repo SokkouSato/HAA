@@ -3,10 +3,16 @@ from maa.custom_action import CustomAction
 from maa.context import Context
 import inspect
 import json
+import os
 import random
 import re
 import time
 from utils import logger, timeout_mgr, match_mgr, act_mgr, data_io, proj_path, info_share
+
+try:
+    import numpy as _np
+except (ImportError, ModuleNotFoundError):
+    _np = None
 
 try:
     from utils import support_rules
@@ -33,6 +39,19 @@ except (ImportError, ModuleNotFoundError):
         _ai_spec.loader.exec_module(avatar_identifier)
     else:
         avatar_identifier = None
+
+try:
+    from utils import support_fast_scan
+except (ImportError, ModuleNotFoundError):
+    import importlib.util as _ilu_sfs
+    from pathlib import Path as _Path_sfs
+    _sfs_path = _Path_sfs(__file__).resolve().parents[2] / "utils" / "support_fast_scan.py"
+    if _sfs_path.is_file():
+        _sfs_spec = _ilu_sfs.spec_from_file_location("haa_support_fast_scan", _sfs_path)
+        support_fast_scan = _ilu_sfs.module_from_spec(_sfs_spec)
+        _sfs_spec.loader.exec_module(support_fast_scan)
+    else:
+        support_fast_scan = None
 
 try:
     from utils.resource_repo import resource_repo
@@ -110,6 +129,11 @@ class SelectSupport(CustomAction):
     def _is_real_image(img) -> bool:
         shape = getattr(img, "shape", None)
         return img is not None and isinstance(shape, tuple) and len(shape) >= 2
+
+    @staticmethod
+    def _fast_support_enabled() -> bool:
+        val = str(os.environ.get("HAA_EXP_FAST_SUPPORT", "1")).strip().lower()
+        return val not in ("0", "false", "no", "off")
 
     @staticmethod
     def _safe_go_back_home(context: Context) -> None:
@@ -687,8 +711,75 @@ class SelectSupport(CustomAction):
                 break
         return True
 
-    def _scan_info1_fields(self, context: Context, current_image, active_element: str | None, page_offset: int, global_idx_start: int) -> tuple[list[dict], list[str]]:
-        """解析「信息1」页面：Level、Skill Lv、S.A. Lv、AR Lv 以及玩家指纹与战友状态。"""
+    def _scan_info1_fields(
+        self,
+        context: Context,
+        current_image,
+        active_element: str | None,
+        page_offset: int,
+        global_idx_start: int,
+        *,
+        require_ocr: bool = False,
+        read_level: bool = True,
+    ) -> tuple[list[dict], list[str]]:
+        """解析「信息1」页面：Level、Skill Lv、S.A. Lv、AR Lv 以及玩家指纹与战友状态，优先走 Tiny DLL 快扫。"""
+        if (
+            not require_ocr
+            and self._fast_support_enabled()
+            and support_fast_scan is not None
+            and hasattr(support_fast_scan, "scan_page_info1_fast")
+            and _np is not None
+            and isinstance(current_image, _np.ndarray)
+            and current_image.ndim == 3
+            and current_image.shape[:2] == (720, 1280)
+            and support_fast_scan.is_tiny_ocr_available()
+        ):
+            try:
+                fast_res = support_fast_scan.scan_page_info1_fast(current_image, read_level=read_level)
+                if not fast_res.get("fallback_required") and fast_res.get("cards"):
+                    fast_cards: list[dict] = []
+                    fast_fps: list[str] = []
+                    for i, fc in enumerate(fast_res["cards"]):
+                        ctop, cbot = fc["band_y"]
+                        fp = str(fc.get("fingerprint") or f"I1_{i}_{fc['AR_Lv']}")
+                        fast_fps.append(fp)
+                        fast_cards.append({
+                            "Level": int(fc["Level"]),
+                            "Skill": 0,
+                            "S.A.Lv": 0,
+                            "HP": 0,
+                            "ATK": 0,
+                            "AR_Lv": int(fc["AR_Lv"]),
+                            "SLevel": 0,
+                            "SSkill": 0,
+                            "SHP": 0,
+                            "SATK": 0,
+                            "AR": {"name": None, "matched": True, "matched_names": []},
+                            "character_name": "",
+                            "character_id": 0,
+                            "ar_name": "",
+                            "is_friend": False,
+                            "element": active_element or "",
+                            "box": list(fc["box"]),
+                            "_band": [int(ctop), int(cbot)],
+                            "avatar_roi": list(fc.get("avatar_roi") or [488, int(ctop), 104, int(cbot) - int(ctop)]),
+                            "ar_roi": list(fc.get("ar_roi") or [611, int(ctop), 104, int(cbot) - int(ctop)]),
+                            "pos": page_offset + i,
+                            "_identity": {
+                                "player": fp,
+                                "rank": None,
+                                "Level": int(fc["Level"]),
+                                "AR_Lv": int(fc["AR_Lv"]),
+                            },
+                        })
+                    logger.debug(
+                        f"助战信息1快扫命中 {len(fast_cards)} 卡 ({fast_res.get('timings_ms', {}).get('total', 0)} ms)"
+                    )
+                    return fast_cards, fast_fps
+                logger.debug(f"助战信息1快扫安全回退 UtilsOCR: {fast_res.get('reason')}")
+            except Exception as exc:
+                logger.debug(f"助战信息1快扫异常已回退 UtilsOCR: {exc}")
+
         res = context.run_recognition(
             "UtilsOCR",
             current_image,
@@ -833,6 +924,28 @@ class SelectSupport(CustomAction):
 
         return cards, fingerprints
 
+    @staticmethod
+    def _is_empty_ar_slot(image, band: list[int] | tuple[int, int]) -> bool:
+        """快速纯 NumPy 检测空 AR 卡槽（NO EQUIPMENT 灰暗低彩度框），避免触发无效 SIFT 回退。"""
+        if _np is None or not isinstance(image, _np.ndarray) or image.ndim < 3:
+            return False
+        h, w = image.shape[:2]
+        if w <= 706:
+            return False
+        y0 = max(0, min(h - 4, int(band[0]) + 16))
+        y1 = max(y0 + 4, min(h, int(band[1]) - 16))
+        patch = image[y0:y1, 620:706, :3]
+        if patch.size == 0:
+            return False
+        if float(patch.std()) < 18.0:
+            return True
+        chroma = _np.ptp(patch.astype(_np.int16), axis=2)
+        if float(_np.percentile(chroma, 90)) < 12.0:
+            return True
+        if float(patch.mean()) < 75.0 and float(chroma.std()) < 10.0:
+            return True
+        return False
+
     def _enrich_cards_with_character_and_ar(
         self,
         context: Context,
@@ -841,13 +954,88 @@ class SelectSupport(CustomAction):
         target_chars: list[dict],
         target_ar_names: set[str],
         match_logic: str,
+        *,
+        needs_element: bool = False,
     ) -> None:
-        """在当前页对规则关注的目标角色与 AR 卡做精准图标识别并回填至卡片字典。"""
-        if not cards:
+        """在当前页对规则关注的目标角色与 AR 卡做精准图标识别并回填至卡片字典（优先直连 avatar_identifier v2）。"""
+        if not cards or (not target_chars and not target_ar_names):
             return
 
-        # 1. 目标角色匹配（支持指定卡面 ID 或同角色全卡面）
-        if target_chars:
+        char_fallback_cards: list[dict] = []
+        ar_fallback_cards: list[dict] = []
+
+        v2_ready = (
+            self._fast_support_enabled()
+            and avatar_identifier is not None
+            and self._is_real_image(current_image)
+            and _np is not None
+            and isinstance(current_image, _np.ndarray)
+            and hasattr(avatar_identifier, "load_v2_index")
+            and avatar_identifier.load_v2_index() is not None
+        )
+
+        if v2_ready:
+            for card in cards:
+                band = card.get("_band")
+                if not band or len(band) < 2:
+                    if target_chars:
+                        char_fallback_cards.append(card)
+                    if target_ar_names:
+                        ar_fallback_cards.append(card)
+                    continue
+
+                want_char = bool(target_chars) and not bool(card.get("character_name"))
+                ar_empty = bool(target_ar_names) and self._is_empty_ar_slot(current_image, band)
+                want_ar = bool(target_ar_names) and not bool(card.get("ar_name")) and not ar_empty
+                if ar_empty and target_ar_names:
+                    card["AR"] = {"name": "", "matched": False, "matched_names": []}
+
+                ident: dict = {}
+                if want_char or want_ar:
+                    elem_hint = str(card.get("tab") or card.get("element") or "").strip().lower()
+                    try:
+                        ident = avatar_identifier.identify_support_card(
+                            None,
+                            current_image,
+                            band,
+                            element_hint=elem_hint,
+                            need_character=want_char,
+                            need_ar=want_ar,
+                        ) or {}
+                    except Exception as exc:
+                        logger.debug(f"助战页 v2 头像/AR 快识异常，回退 TraverseMatch: {exc}")
+                        ident = {}
+
+                if target_chars and want_char:
+                    cname = str(ident.get("character_name") or "").strip().lower()
+                    if cname:
+                        cid = int(ident.get("character_id") or 0)
+                        card["character_name"] = cname
+                        card["character_id"] = cid
+                        celem = str(ident.get("character_element") or "").strip().lower()
+                        if celem and (not card.get("element") or card.get("element") in ("default", "god")):
+                            card["element"] = celem
+                        card.setdefault("_identity", {})["character"] = f"{cname}_{cid:02d}"
+                        if ident.get("element_unknown") and needs_element:
+                            char_fallback_cards.append(card)
+                    else:
+                        char_fallback_cards.append(card)
+
+                if target_ar_names and want_ar:
+                    ar_key = str(ident.get("ar_name") or "").strip()
+                    if ar_key:
+                        card["ar_name"] = ar_key
+                        card["AR"] = {"name": ar_key, "matched": True, "matched_names": [ar_key]}
+                    else:
+                        ar_fallback_cards.append(card)
+        else:
+            if target_chars:
+                char_fallback_cards = list(cards)
+            if target_ar_names:
+                ar_fallback_cards = list(cards)
+
+        # 1. 目标角色回退匹配（仅当 v2 未命中或 element_unknown 且规则强依赖属性时执行 SIFT）
+        if target_chars and char_fallback_cards:
             for tchar in target_chars:
                 cname = tchar["name"]
                 vid = int(tchar.get("variant_id") or 0)
@@ -892,19 +1080,26 @@ class SelectSupport(CustomAction):
                     elif getattr(res, "box", None):
                         boxes.append(list(res.box))
 
+                    char_elem = ""
+                    if isinstance(self.CHAR_DATA, dict):
+                        char_elem = str(
+                            (self.CHAR_DATA.get(cname, {}) or {}).get(f"{cur_vid:02d}", {}).get("element") or ""
+                        ).strip().lower()
                     for b in boxes:
                         cy = b[1] + b[3] / 2
-                        for card in cards:
+                        for card in char_fallback_cards:
                             band = card.get("_band")
                             if band and band[0] - 8 <= cy <= band[1] + 8:
                                 card["character_name"] = cname
                                 card["character_id"] = cur_vid
+                                if char_elem:
+                                    card["element"] = char_elem
                                 card.setdefault("_identity", {})["character"] = f"{cname}_{cur_vid:02d}"
 
-        # 2. 目标 AR 卡匹配（AND 模式下仅对命中目标角色的卡做 AR 校验，大幅提速）
-        if target_ar_names:
+        # 2. 目标 AR 卡回退匹配（AND 模式下仅对命中目标角色的未识别卡做 AR SIFT 校验）
+        if target_ar_names and ar_fallback_cards:
             target_char_names = {t["name"] for t in target_chars}
-            for card in cards:
+            for card in ar_fallback_cards:
                 if match_logic == "AND" and target_char_names and card.get("character_name") not in target_char_names:
                     continue
                 band = card.get("_band")
@@ -951,7 +1146,7 @@ class SelectSupport(CustomAction):
             },
         )
 
-    def _scroll_support_to_top(self, context: Context, swipes_hint: int = 3) -> None:
+    def _scroll_support_to_top(self, context: Context, swipes_hint: int = 3, *, view_mode: int = 2) -> None:
         """切换属性页签后将助战列表滚动回顶端（游戏内切换属性页签时滚动条位置会保留）。"""
         steps = max(1, min(10, int(swipes_hint) + 1))
         prev_fp: list[str] | None = None
@@ -964,7 +1159,10 @@ class SelectSupport(CustomAction):
                 img = self._capture_image(context)
                 if not self._is_real_image(img):
                     continue
-                _, cur_fp = self._scan_live_page_cards(context, img, None, None, 0, 0)
+                if view_mode == 1:
+                    _, cur_fp = self._scan_info1_fields(context, img, None, 0, 0)
+                else:
+                    _, cur_fp = self._scan_live_page_cards(context, img, None, None, 0, 0)
                 if cur_fp and prev_fp is not None and cur_fp == prev_fp:
                     logger.debug(f"助战列表已回顶（第 {idx + 1} 次上滑后稳定）")
                     return
@@ -989,16 +1187,31 @@ class SelectSupport(CustomAction):
         if not self._is_real_image(img):
             return
         band = None
-        if raw_box and len(raw_box) >= 4:
+        card_band = card.get("_band")
+        if (
+            raw_box
+            and len(raw_box) >= 4
+            and not (
+                card_band
+                and len(card_band) >= 2
+                and abs(int(raw_box[1]) - (int(card_band[0]) + 22)) <= 2
+            )
+        ):
             band = [max(165, int(raw_box[1]) - 22), min(715, int(raw_box[1]) + int(raw_box[3]) + 15)]
-        elif card.get("_band"):
-            band = card["_band"]
+        elif card_band:
+            band = card_band
         if not band:
             return
         elem_hint = str(card.get("tab") or card.get("element") or "").strip().lower()
+        # 优先直连 avatar_identifier v2 纯 NumPy 路径（0 次 UtilsFeatureMatch）；仅 v2 不可用时才传 context 回退
+        v2_ready = (
+            self._fast_support_enabled()
+            and hasattr(avatar_identifier, "load_v2_index")
+            and avatar_identifier.load_v2_index() is not None
+        )
         try:
             ident = avatar_identifier.identify_support_card(
-                context,
+                None if v2_ready else context,
                 img,
                 band,
                 element_hint=elem_hint,
@@ -1042,7 +1255,11 @@ class SelectSupport(CustomAction):
         all_candidates: list[dict] = []
         active_tab = None
         scroll_depth = 0  # 游戏内切换属性页签时滚动条位置保持不变，因此跨页签追踪当前下滑深度
-        seed_support_hint = {"SATK": 1} if needs_seed else None
+        referenced_fields = support_rules.extract_referenced_fields(rule)
+        needs_full_ocr = bool(referenced_fields & {"Skill", "S.A.Lv", "is_friend"})
+        needs_element = "element" in referenced_fields
+        reloc_view = 2 if needs_info2 else 1
+        seed_support_hint = {"SATK": 1} if needs_seed else ({"_require_ocr": True} if needs_full_ocr else None)
 
         for tab in tabs:
             if getattr(getattr(context, "tasker", None), "stopping", False) is True:
@@ -1055,7 +1272,7 @@ class SelectSupport(CustomAction):
 
             # 切换属性后若滚动条不在顶端，先回顶再从第 1 页完整扫描
             if scroll_depth > 0:
-                self._scroll_support_to_top(context, swipes_hint=scroll_depth)
+                self._scroll_support_to_top(context, swipes_hint=scroll_depth, view_mode=reloc_view)
                 scroll_depth = 0
 
             last_fingerprint: list[str] = []
@@ -1092,7 +1309,9 @@ class SelectSupport(CustomAction):
                         self._ensure_info_view(context, 1)
                         info1_img = self._capture_image(context)
                         if self._is_real_image(info1_img):
-                            info1_cards, _ = self._scan_info1_fields(context, info1_img, tab, page_idx * 3, 0)
+                            info1_cards, _ = self._scan_info1_fields(
+                                context, info1_img, tab, page_idx * 3, 0, require_ocr=False, read_level=False
+                            )
                             for c2 in cards:
                                 b2 = c2.get("_band") or [c2["box"][1] - 20, c2["box"][1] + 95]
                                 p2 = (c2.get("_identity") or {}).get("player", "")
@@ -1107,7 +1326,13 @@ class SelectSupport(CustomAction):
                         self._ensure_info_view(context, 2)
                 else:
                     cards, cur_fp = self._scan_info1_fields(
-                        context, current_image, tab, page_idx * 3, len(all_candidates)
+                        context,
+                        current_image,
+                        tab,
+                        page_idx * 3,
+                        len(all_candidates),
+                        require_ocr=needs_full_ocr,
+                        read_level=True,
                     )
 
                 if not act_mgr.if_bottom(last_fingerprint, cur_fp):
@@ -1126,7 +1351,13 @@ class SelectSupport(CustomAction):
                         c["_band"] = [max(165, c["box"][1] - 22), min(715, c["box"][1] + c["box"][3] + 15)]
 
                 self._enrich_cards_with_character_and_ar(
-                    context, current_image, cards, target_chars, target_ar_names, match_logic
+                    context,
+                    current_image,
+                    cards,
+                    target_chars,
+                    target_ar_names,
+                    match_logic,
+                    needs_element=needs_element,
                 )
                 all_candidates.extend(cards)
 
@@ -1154,24 +1385,24 @@ class SelectSupport(CustomAction):
 
         if scroll_depth > 0 or winner_tab != active_tab:
             if scroll_depth > 0:
-                self._scroll_support_to_top(context, swipes_hint=scroll_depth)
+                self._scroll_support_to_top(context, swipes_hint=scroll_depth, view_mode=reloc_view)
                 scroll_depth = 0
             for _ in range(winner_page):
                 self._swipe_support_list(context, down=True)
                 scroll_depth += 1
 
             # 重新定位目标卡片；未命中则在目标页附近逐页搜索，绝不沿用扫描时的过期坐标
-            relocated = self._relocate_selected_box(context)
+            relocated = self._relocate_selected_box(context, view_mode=reloc_view)
             if not relocated and winner_page > 0:
                 self._swipe_support_list(context, down=False)
-                relocated = self._relocate_selected_box(context)
+                relocated = self._relocate_selected_box(context, view_mode=reloc_view)
                 if not relocated:
                     self._swipe_support_list(context, down=True)
             for _ in range(2):
                 if relocated:
                     break
                 self._swipe_support_list(context, down=True)
-                relocated = self._relocate_selected_box(context)
+                relocated = self._relocate_selected_box(context, view_mode=reloc_view)
             if not relocated:
                 logger.error("未能重新定位目标助战卡片（列表滚动位置已变化），已取消点击以避免选错助战")
                 return False
@@ -1204,8 +1435,8 @@ class SelectSupport(CustomAction):
         self._post_click(context, x1, y1)
         return True
 
-    def _relocate_selected_box(self, context: Context):
-        """回滚页码后在当前画面重新定位选中卡片，避免底部不足整页时点错位置。"""
+    def _relocate_selected_box(self, context: Context, view_mode: int = 2):
+        """回滚页码后在当前画面重新定位选中卡片，避免底部不足整页时点错位置，并按当前信息视图(info1/info2)选择扫描路径。"""
         ident = getattr(self, "_best_identity", None)
         if not isinstance(ident, dict):
             return None
@@ -1214,13 +1445,24 @@ class SelectSupport(CustomAction):
             return None
 
         def _find_on_screen(cur_img):
-            live_cards, _ = self._scan_live_page_cards(context, cur_img, None, None, 0, 0)
+            if view_mode == 1:
+                live_cards, _ = self._scan_info1_fields(context, cur_img, None, 0, 0)
+            else:
+                live_cards, _ = self._scan_live_page_cards(context, cur_img, None, None, 0, 0)
             target_player = (ident.get("player") or "").strip()
             for c in live_cards:
                 c_id = c.get("_identity") or {}
                 if target_player and c_id.get("player") == target_player:
                     return c.get("box")
-                if (
+                if view_mode == 1:
+                    if (
+                        ident.get("Level")
+                        and c_id.get("Level") == ident.get("Level")
+                        and ident.get("AR_Lv") is not None
+                        and c_id.get("AR_Lv") == ident.get("AR_Lv")
+                    ):
+                        return c.get("box")
+                elif (
                     ident.get("HP")
                     and c_id.get("HP") == ident.get("HP")
                     and c_id.get("ATK") == ident.get("ATK")
@@ -1247,9 +1489,69 @@ class SelectSupport(CustomAction):
         return None
 
     def _scan_live_page_cards(self, context, current_image, support_data, active_element: str | None, page_offset: int, global_idx_start: int) -> tuple[list[dict], list[str]]:
-        """实机单次宽区域 OCR 解析助战列表全部完整卡片（含 NO MEMBER 过滤）。"""
+        """实机单次宽区域 OCR 解析助战列表全部完整卡片（含 NO MEMBER 过滤），优先走零-det Tiny DLL 快路径。"""
         use_type_b = isinstance(support_data, dict) and any(support_data.get(k) for k in _TYPE_B_KEYS)
         ar_name = support_data.get("AR") if isinstance(support_data, dict) else None
+        needs_ocr_only_fields = isinstance(support_data, dict) and bool(
+            support_data.get("Skill") or support_data.get("S.A.Lv") or support_data.get("_require_ocr")
+        )
+
+        # 实验快路径：仅需信息 2 数值且 Tiny DLL 可用时走零-det + 墨迹防截断直读；任一异常/触边立即无缝回退 UtilsOCR
+        if (
+            self._fast_support_enabled()
+            and support_fast_scan is not None
+            and not use_type_b
+            and not ar_name
+            and not needs_ocr_only_fields
+            and _np is not None
+            and isinstance(current_image, _np.ndarray)
+            and current_image.ndim == 3
+            and current_image.shape[:2] == (720, 1280)
+            and support_fast_scan.is_tiny_ocr_available()
+        ):
+            try:
+                fast_res = support_fast_scan.scan_page_numbers_fast(current_image)
+                if not fast_res.get("fallback_required") and fast_res.get("cards"):
+                    fast_cards: list[dict] = []
+                    fast_fps: list[str] = []
+                    for i, fc in enumerate(fast_res["cards"]):
+                        ctop, cbot = fc["band_y"]
+                        fp = str(fc.get("fingerprint") or f"F{i}_{fc['ATK']}")
+                        fast_fps.append(fp)
+                        fast_cards.append({
+                            "Level": int(fc["Level"]),
+                            "Skill": 0,
+                            "S.A.Lv": 0,
+                            "ATK": int(fc["ATK"]),
+                            "HP": int(fc["HP"]),
+                            "AR_Lv": 0,
+                            "SLevel": None,
+                            "SSkill": None,
+                            "SATK": None,
+                            "SHP": None,
+                            "AR": {"name": None, "matched": True, "matched_names": []},
+                            "is_friend": False,
+                            "element": active_element or "",
+                            "box": list(fc["box"]),
+                            "_band": [int(ctop), int(cbot)],
+                            "avatar_roi": list(fc.get("avatar_roi") or [488, int(ctop), 104, int(cbot) - int(ctop)]),
+                            "ar_roi": list(fc.get("ar_roi") or [611, int(ctop), 104, int(cbot) - int(ctop)]),
+                            "pos": page_offset + i,
+                            "_identity": {
+                                "player": fp,
+                                "rank": None,
+                                "Level": int(fc["Level"]),
+                                "HP": int(fc["HP"]),
+                                "ATK": int(fc["ATK"]),
+                            },
+                        })
+                    logger.debug(
+                        f"助战快路径命中 {len(fast_cards)} 卡 ({fast_res.get('timings_ms', {}).get('total', 0)} ms)"
+                    )
+                    return fast_cards, fast_fps
+                logger.debug(f"助战快路径安全回退 UtilsOCR: {fast_res.get('reason')}")
+            except Exception as exc:
+                logger.debug(f"助战快路径异常已回退 UtilsOCR: {exc}")
 
         res = context.run_recognition(
             "UtilsOCR",

@@ -769,34 +769,40 @@ def normalize_support_rule(raw_support: dict[str, Any] | None) -> dict[str, Any]
     }
 
 
-def required_info_views(rule: dict[str, Any]) -> tuple[bool, bool, bool]:
-    """Return (needs_info1, needs_info2, needs_seed) based on fields referenced by rule."""
+def extract_referenced_fields(rule: dict[str, Any] | None) -> set[str]:
+    """Parse rule filters, custom filter AST/expression, sort formula AST, and modes to return canonical fields."""
+    if not isinstance(rule, dict):
+        return set()
     referenced: set[str] = set()
+
+    if str(rule.get("friend_mode") or "").strip().lower() == "only_friend":
+        referenced.add("is_friend")
+
     if rule.get("custom_filter") and rule.get("filter_expression"):
         try:
             used_fields, _ = parse_filter_expression_meta(rule["filter_expression"])
-            for fld in used_fields:
-                if fld in NUMERIC_FIELDS:
-                    referenced.add(fld)
+            referenced.update(used_fields)
         except ValueError:
             pass
     else:
         for f in rule.get("filters") or []:
-            fld = f.get("field")
-            if fld in NUMERIC_FIELDS:
+            if not isinstance(f, dict):
+                continue
+            fld = normalize_field_name(f.get("field"))
+            if fld:
                 referenced.add(fld)
 
-    sort_cfg = rule.get("sort") or {}
-    mode = str(sort_cfg.get("mode") or "atk").lower()
+    sort_cfg = rule.get("sort") if isinstance(rule.get("sort"), dict) else {}
+    mode = str(sort_cfg.get("mode") or sort_cfg.get("preset") or "atk").strip().lower()
     if mode == "atk":
         referenced.add("ATK")
     elif mode == "hp":
         referenced.add("HP")
-    elif mode == "level":
+    elif mode in ("level", "lv"):
         referenced.add("Level")
-    elif mode == "skill":
+    elif mode in ("skill", "skl"):
         referenced.add("Skill")
-    elif mode in ("sa_lv", "s.a.lv"):
+    elif mode in ("sa_lv", "s.a.lv", "sa", "sal", "salv", "s_a_lv"):
         referenced.add("S.A.Lv")
     elif mode in ("ar_lv", "arlv"):
         referenced.add("AR_Lv")
@@ -806,17 +812,25 @@ def required_info_views(rule: dict[str, Any]) -> tuple[bool, bool, bool]:
         referenced.update({"Level", "Skill", "S.A.Lv", "HP", "ATK"})
     elif mode == "weighted":
         for k, w in (sort_cfg.get("weights") or {}).items():
-            if w != 0:
-                referenced.add(k)
+            if to_number(w) != 0.0:
+                nf = normalize_field_name(k)
+                if nf:
+                    referenced.add(nf)
     elif mode == "expression" and sort_cfg.get("expression"):
         try:
             referenced.update(extract_expression_variables(sort_cfg["expression"]))
         except ValueError:
             referenced.add("ATK")
 
-    if rule.get("fallback") == "highest_atk":
+    if str(rule.get("fallback") or "").strip().lower() == "highest_atk":
         referenced.add("ATK")
 
+    return referenced
+
+
+def required_info_views(rule: dict[str, Any]) -> tuple[bool, bool, bool]:
+    """Return (needs_info1, needs_info2, needs_seed) based on fields referenced by rule."""
+    referenced = extract_referenced_fields(rule)
     needs_info1 = bool(referenced & INFO1_ONLY_FIELDS)
     needs_info2 = bool(referenced & INFO2_FIELDS) or not needs_info1
     needs_seed = bool(referenced & SEED_FIELDS)

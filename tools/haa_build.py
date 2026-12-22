@@ -110,6 +110,14 @@ OCR_MODEL_MAP = (
     ("resource/resource_jp/model/ocr", "ppocr_v3/ja_jp"),
     ("resource/resource_tw/model/ocr", "ppocr_v3/zh_tw"),
 )
+OCR_PROFILES = ("legacy", "v6-small")
+OCR_REQUIRED_FILES = ("det.onnx", "rec.onnx", "keys.txt")
+_V6_OCR_ENV = os.environ.get("HAA_V6_OCR_DIR", "").strip()
+DEFAULT_V6_OCR_DIR: Path | None = Path(_V6_OCR_ENV) if _V6_OCR_ENV else None
+TINY_OCR_SRC_DIR = REPO_ROOT / "src" / "native" / "ocr_tiny"
+TINY_OCR_REL_DST = "model/ocr_tiny"
+TINY_OCR_REQUIRED_FILES = ("haa_ocr_tiny.dll", "rec_v6_tiny.f16.bin", "keys_v6_tiny.txt")
+_ICON_IMAGE_EXTENSIONS = (".png", ".jpg")
 
 RESOURCE_STATE_FILENAME = "resource-version-state.json"
 DEFAULT_BASELINE_MANIFEST = REPO_ROOT / "tools" / "release_baseline.json"
@@ -694,15 +702,15 @@ def _resolve_character_icon_rel(image_root: Path, rel_dir: str) -> str:
 
     def_dir = full_path / "default"
     if def_dir.is_dir():
-        def_pngs = [p for p in def_dir.iterdir() if p.is_file() and p.suffix.lower() == ".png"]
-        if def_pngs:
-            first = min(def_pngs, key=_win_sort_key)
+        def_imgs = [p for p in def_dir.iterdir() if p.is_file() and p.suffix.lower() in _ICON_IMAGE_EXTENSIONS]
+        if def_imgs:
+            first = min(def_imgs, key=_win_sort_key)
             return _validate_relative_posix_icon_path(first.relative_to(image_root).as_posix())
 
-    all_pngs = [p for p in full_path.rglob("*") if p.is_file() and p.suffix.lower() == ".png"]
-    if not all_pngs:
+    all_imgs = [p for p in full_path.rglob("*") if p.is_file() and p.suffix.lower() in _ICON_IMAGE_EXTENSIONS]
+    if not all_imgs:
         return ""
-    first = min(all_pngs, key=_win_sort_key)
+    first = min(all_imgs, key=_win_sort_key)
     return _validate_relative_posix_icon_path(first.relative_to(image_root).as_posix())
 
 
@@ -759,12 +767,30 @@ def build_catalog_icon_index(assets_dir: Path, *, output_path: Path | None = Non
             for raw_id, v in sorted(ar_data.items()):
                 if not isinstance(v, dict):
                     continue
-                ar_id = raw_id[:-4] if raw_id.lower().endswith(".png") else raw_id
+                ar_id = raw_id[:-4] if raw_id.lower().endswith(_ICON_IMAGE_EXTENSIONS) else raw_id
                 rel_path = v.get("path") if isinstance(v.get("path"), str) else f"ar/{ar_id}.png"
                 norm = _normalize_rel_image_path(rel_path)
-                if norm and not norm.lower().endswith(".png"):
-                    norm += ".png"
-                full_file = image_root / Path(*norm.split("/")) if norm else None
+                full_file: Path | None = None
+                if norm:
+                    low_norm = norm.lower()
+                    if low_norm.endswith(_ICON_IMAGE_EXTENSIONS):
+                        cand = image_root / Path(*norm.split("/"))
+                        if cand.is_file():
+                            full_file = cand
+                        elif low_norm.endswith(".png"):
+                            jpg_cand = cand.with_suffix(".jpg")
+                            if jpg_cand.is_file():
+                                full_file = jpg_cand
+                        elif low_norm.endswith(".jpg"):
+                            png_cand = cand.with_suffix(".png")
+                            if png_cand.is_file():
+                                full_file = png_cand
+                    else:
+                        for ext in _ICON_IMAGE_EXTENSIONS:
+                            cand = image_root / Path(*(norm + ext).split("/"))
+                            if cand.is_file():
+                                full_file = cand
+                                break
                 if full_file is not None and full_file.is_file():
                     ar_icons[ar_id] = _validate_relative_posix_icon_path(full_file.relative_to(image_root).as_posix())
                 else:
@@ -960,7 +986,57 @@ def copy_shared_maa_dlls(maa_bin_src: Path, dist_root: Path) -> list[str]:
     return copied
 
 
-def stage_assets(repo_assets: Path, dist_assets: Path) -> None:
+def stage_tiny_ocr(
+    dist_assets: Path,
+    *,
+    tiny_ocr_dir: Path | None = None,
+    required: bool = False,
+) -> list[str]:
+    """Copies the 3 PP-OCRv6 Tiny runtime files into dist_assets/model/ocr_tiny/ if present."""
+    search_dirs: list[Path]
+    if tiny_ocr_dir is not None:
+        base = Path(tiny_ocr_dir)
+        search_dirs = [base, base.parent] if base.name.lower() == "build" else [base, base / "build"]
+    else:
+        search_dirs = [TINY_OCR_SRC_DIR / "build", TINY_OCR_SRC_DIR]
+
+    resolved: dict[str, Path] = {}
+    missing: list[str] = []
+    for fname in TINY_OCR_REQUIRED_FILES:
+        found = next((d / fname for d in search_dirs if (d / fname).is_file()), None)
+        if found is None:
+            missing.append(fname)
+        else:
+            resolved[fname] = found
+
+    if missing:
+        if required:
+            raise FileNotFoundError(
+                f"Missing Tiny OCR file(s): {', '.join(missing)} (searched {[str(d) for d in search_dirs]})"
+            )
+        return []
+
+    dst_dir = dist_assets / Path(*TINY_OCR_REL_DST.split("/"))
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    for fname in TINY_OCR_REQUIRED_FILES:
+        shutil.copy2(resolved[fname], dst_dir / fname)
+        copied.append(f"{TINY_OCR_REL_DST}/{fname}")
+    return copied
+
+
+def stage_assets(
+    repo_assets: Path,
+    dist_assets: Path,
+    *,
+    ocr_profile: str = "legacy",
+    v6_ocr_dir: Path | None = None,
+    include_tiny_ocr: bool = False,
+    tiny_ocr_dir: Path | None = None,
+) -> None:
+    if ocr_profile not in OCR_PROFILES:
+        raise ValueError(f"Unsupported ocr_profile: {ocr_profile!r} (expected one of {OCR_PROFILES})")
+
     dist_assets.mkdir(parents=True, exist_ok=True)
 
     # Top-level interface.json, announcement.md & optimized icon.png
@@ -980,18 +1056,44 @@ def stage_assets(repo_assets: Path, dist_assets: Path) -> None:
                 dirs_exist_ok=True,
             )
 
-    # Sync exact 4 required OCR models from assets/MaaCommonAssets/OCR
-    ocr_root = repo_assets / "MaaCommonAssets" / "OCR"
-    for rel_dst, rel_src in OCR_MODEL_MAP:
-        src_dir = ocr_root / rel_src
-        dst_dir = dist_assets / rel_dst
-        if src_dir.is_dir():
-            shutil.copytree(
-                src_dir,
-                dst_dir,
-                ignore=shutil.ignore_patterns("README.md", ".gitignore"),
-                dirs_exist_ok=True,
+    if ocr_profile == "legacy":
+        # Sync exact 4 required OCR models from assets/MaaCommonAssets/OCR
+        ocr_root = repo_assets / "MaaCommonAssets" / "OCR"
+        for rel_dst, rel_src in OCR_MODEL_MAP:
+            src_dir = ocr_root / rel_src
+            dst_dir = dist_assets / rel_dst
+            if src_dir.is_dir():
+                shutil.copytree(
+                    src_dir,
+                    dst_dir,
+                    ignore=shutil.ignore_patterns("README.md", ".gitignore"),
+                    dirs_exist_ok=True,
+                )
+    else:
+        # Experimental single shared PP-OCRv6 Small model in resource/base/model/ocr only
+        if v6_ocr_dir is not None:
+            src_dir = Path(v6_ocr_dir)
+        else:
+            env_dir = os.environ.get("HAA_V6_OCR_DIR", "").strip()
+            src_dir = Path(env_dir) if env_dir else DEFAULT_V6_OCR_DIR
+        if src_dir is None:
+            raise FileNotFoundError(
+                "Missing v6-small OCR directory: pass --v6-ocr-dir or set HAA_V6_OCR_DIR"
             )
+        for fname in OCR_REQUIRED_FILES:
+            if not (src_dir / fname).is_file():
+                raise FileNotFoundError(f"Missing v6-small OCR file: {src_dir / fname}")
+        for rel_dst, _ in OCR_MODEL_MAP:
+            stale = dist_assets / rel_dst
+            if stale.exists():
+                shutil.rmtree(stale)
+        base_ocr_dst = dist_assets / "resource" / "base" / "model" / "ocr"
+        base_ocr_dst.mkdir(parents=True, exist_ok=True)
+        for fname in OCR_REQUIRED_FILES:
+            shutil.copy2(src_dir / fname, base_ocr_dst / fname)
+
+    if include_tiny_ocr:
+        stage_tiny_ocr(dist_assets, tiny_ocr_dir=tiny_ocr_dir, required=False)
 
     # Deterministically generate/refresh character & AR relative icon path index inside staged assets/index/
     staged_index = dist_assets / "index"
@@ -1247,7 +1349,14 @@ def cmd_build(args: argparse.Namespace) -> int:
         )
 
     # 5. Stage assets + OCR models + content-hash resource version resolution + agent
-    stage_assets(REPO_ROOT / "assets", dist_root / "assets")
+    stage_assets(
+        REPO_ROOT / "assets",
+        dist_root / "assets",
+        ocr_profile=getattr(args, "ocr_profile", "legacy"),
+        v6_ocr_dir=Path(args.v6_ocr_dir) if getattr(args, "v6_ocr_dir", None) else None,
+        include_tiny_ocr=bool(getattr(args, "include_tiny_ocr", False)),
+        tiny_ocr_dir=Path(args.tiny_ocr_dir) if getattr(args, "tiny_ocr_dir", None) else None,
+    )
     state_arg = getattr(args, "resource_state_file", None)
     if mode == "release":
         assert baseline is not None
@@ -1428,6 +1537,27 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-dirty",
         action="store_true",
         help="Allow dirty git working tree in --mode release (ONLY for automated release-candidate test harnesses)",
+    )
+    p_build.add_argument(
+        "--ocr-profile",
+        choices=OCR_PROFILES,
+        default="legacy",
+        help="OCR model profile: 'legacy' (4 per-server models) or 'v6-small' (single shared base model)",
+    )
+    p_build.add_argument(
+        "--v6-ocr-dir",
+        default=None,
+        help="Path to PP-OCRv6 Small OCR directory (det.onnx, rec.onnx, keys.txt) for --ocr-profile v6-small (or set HAA_V6_OCR_DIR)",
+    )
+    p_build.add_argument(
+        "--include-tiny-ocr",
+        action="store_true",
+        help="Experimental: bundle haa_ocr_tiny.dll + rec_v6_tiny.f16.bin + keys_v6_tiny.txt into assets/model/ocr_tiny/ when present",
+    )
+    p_build.add_argument(
+        "--tiny-ocr-dir",
+        default=None,
+        help="Optional directory containing Tiny OCR runtime artifacts (defaults to src/native/ocr_tiny/build)",
     )
 
     p_rec = sub.add_parser(

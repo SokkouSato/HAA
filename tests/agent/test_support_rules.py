@@ -509,6 +509,76 @@ class SupportRuleEngineTests(unittest.TestCase):
         print(f"[Metric 3.2/GoldenFormula] cases={total} passed={passed} mismatches={mismatches}")
         self.assertEqual(mismatches, 0, "\n".join(failures))
 
+    def test_extract_referenced_fields_ast_and_aliases(self):
+        # P0-3: AST-level field extraction must resolve all S.A.Lv / Skill / is_friend aliases accurately
+        r_sa_expr = sr.normalize_support_rule({
+            "rule": {
+                "custom_filter": True,
+                "filter_expression": "sa >= 50 && atk >= 7000",
+                "sort": {"mode": "atk"},
+            }
+        })
+        self.assertEqual(sr.extract_referenced_fields(r_sa_expr), {"S.A.Lv", "ATK"})
+
+        r_salv_score = sr.normalize_support_rule({
+            "rule": {
+                "filters": [{"field": "ATK", "op": "gte", "value": 5000}],
+                "sort": {"mode": "expression", "expression": "salv * 100 + atk"},
+                "fallback": "fail",
+            }
+        })
+        self.assertEqual(sr.extract_referenced_fields(r_salv_score), {"S.A.Lv", "ATK"})
+
+        r_weighted = sr.normalize_support_rule({
+            "rule": {
+                "sort": {"mode": "weighted", "weights": {"sa_lv": 5, "skl": 2, "hp": 0}},
+                "fallback": "fail",
+            }
+        })
+        self.assertEqual(sr.extract_referenced_fields(r_weighted), {"S.A.Lv", "Skill"})
+
+        r_raw_aliases = {
+            "filters": [
+                {"field": "sal", "op": "gte", "value": 10},
+                {"field": "s_a_lv", "op": "lte", "value": 100},
+                {"field": "skl", "op": "gte", "value": 80},
+            ],
+            "sort": {"mode": "atk"},
+            "fallback": "fail",
+        }
+        self.assertEqual(sr.extract_referenced_fields(r_raw_aliases), {"S.A.Lv", "Skill", "ATK"})
+
+        # Default friend_mode='prefer_friend' must NOT force is_friend full-OCR
+        r_default_atk = sr.normalize_support_rule({
+            "rule": {
+                "filters": [{"field": "ATK", "op": "gte", "value": 8000}],
+                "sort": {"mode": "atk"},
+            }
+        })
+        self.assertEqual(sr.extract_referenced_fields(r_default_atk), {"ATK"})
+        self.assertNotIn("is_friend", sr.extract_referenced_fields(r_default_atk))
+
+        # Explicit only_friend / frd expression / is_friend filter MUST include is_friend
+        r_only_friend = sr.normalize_support_rule({"rule": {"friend_mode": "only_friend", "sort": {"mode": "atk"}}})
+        self.assertIn("is_friend", sr.extract_referenced_fields(r_only_friend))
+
+        r_frd_expr = sr.normalize_support_rule({
+            "rule": {
+                "custom_filter": True,
+                "filter_expression": "frd && lv >= 70",
+                "sort": {"mode": "atk"},
+            }
+        })
+        self.assertEqual(sr.extract_referenced_fields(r_frd_expr), {"is_friend", "Level", "ATK"})
+
+        r_frd_score = sr.normalize_support_rule({
+            "rule": {
+                "sort": {"mode": "expression", "expression": "ATK + FRD * 1000"},
+                "fallback": "fail",
+            }
+        })
+        self.assertEqual(sr.extract_referenced_fields(r_frd_score), {"ATK", "is_friend"})
+
 
 if __name__ == "__main__":
     unittest.main()

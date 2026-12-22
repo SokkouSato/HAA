@@ -50,6 +50,7 @@ internal static class Program
         AllowTrailingCommas = false,
         CommentHandling = JsonCommentHandling.Disallow
     };
+    private static readonly string[] LegacyOverlayOcrServers = ["resource_en", "resource_jp", "resource_tw"];
     private static readonly HashSet<string> ControlFiles = new(StringComparer.OrdinalIgnoreCase) { "changes.json", "removelist.txt" };
     private static readonly string[] AlwaysPreservedPrefixes =
     [
@@ -391,10 +392,15 @@ internal static class Program
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(source, target, true);
         }
+        var assetsRoot = Path.Combine(root, "assets");
+        var assetsPrefix = Path.GetFullPath(assetsRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         foreach (var relative in plan.Remove)
         {
             var target = ResolveUnder(root, relative);
-            if (File.Exists(target)) File.Delete(target);
+            if (!File.Exists(target)) continue;
+            File.Delete(target);
+            if (target.StartsWith(assetsPrefix, StringComparison.OrdinalIgnoreCase))
+                TryPruneEmptyAssetParents(assetsRoot, Path.GetDirectoryName(target));
         }
         foreach (var relative in plan.Move)
         {
@@ -403,6 +409,54 @@ internal static class Program
             var target = ResolveUnder(root, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(input, target, true);
+        }
+        CleanupLegacyServerOcrDirs(plan, root);
+    }
+
+    private static void CleanupLegacyServerOcrDirs(UpdatePlan plan, string root)
+    {
+        var assetsRoot = Path.Combine(root, "assets");
+        var unifiedBaseDet = Path.Combine(assetsRoot, "resource", "base", "model", "ocr", "det.onnx");
+        if (!File.Exists(unifiedBaseDet))
+            return;
+
+        var hasIncomingOverlayOcr = plan.Move.Any(rel =>
+        {
+            var norm = rel.Replace('\\', '/');
+            return LegacyOverlayOcrServers.Any(srv =>
+                norm.StartsWith($"assets/resource/{srv}/model/ocr/", StringComparison.OrdinalIgnoreCase));
+        });
+        if (hasIncomingOverlayOcr)
+            return;
+
+        foreach (var srv in LegacyOverlayOcrServers)
+        {
+            var legacyOcrDir = ResolveUnder(assetsRoot, $"resource/{srv}/model/ocr");
+            if (!Directory.Exists(legacyOcrDir))
+                continue;
+            if ((File.GetAttributes(legacyOcrDir) & FileAttributes.ReparsePoint) != 0)
+            {
+                Console.Error.WriteLine("跳过重解析点清理：" + legacyOcrDir);
+                continue;
+            }
+            if (_backupDirectory is not null)
+            {
+                foreach (var leftover in Directory.EnumerateFiles(legacyOcrDir, "*", SearchOption.AllDirectories))
+                {
+                    if ((File.GetAttributes(leftover) & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                    var relFromRoot = Relative(root, leftover);
+                    var backupTarget = ResolveUnder(_backupDirectory, relFromRoot);
+                    if (!File.Exists(backupTarget))
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(backupTarget)!);
+                        File.Copy(leftover, backupTarget, overwrite: true);
+                    }
+                }
+            }
+            _modified = true;
+            TryDeleteDirectory(legacyOcrDir);
+            TryPruneEmptyAssetParents(assetsRoot, Path.GetDirectoryName(legacyOcrDir));
         }
     }
 

@@ -8,9 +8,19 @@ import time
 from utils import logger, timeout_mgr, data_io, act_mgr, match_mgr, proj_path, info_share, ActionContext
 
 try:
+    import numpy as np
+except (ImportError, ModuleNotFoundError):
+    np = None
+
+try:
     from utils import avatar_identifier
 except (ImportError, ModuleNotFoundError):
     avatar_identifier = None
+
+try:
+    from utils import tiny_ocr_ctypes
+except (ImportError, ModuleNotFoundError):
+    tiny_ocr_ctypes = None
 
 try:
     from utils.resource_repo import resource_repo
@@ -197,6 +207,14 @@ class Formation(CustomAction):
         info = char_data.get(char_id, {})
         return (info if isinstance(info, dict) else {}), False
 
+    @staticmethod
+    def _path_exists_with_jpg_fallback(candidate: Path) -> bool:
+        if candidate.exists():
+            return True
+        if candidate.suffix.lower() == ".png":
+            return candidate.with_suffix(".jpg").exists()
+        return False
+
     def _template_path_exists(self, raw_path):
         normalized_path = self._normalize_template_path(raw_path)
         if not normalized_path:
@@ -204,14 +222,14 @@ class Formation(CustomAction):
 
         path = Path(normalized_path)
         if path.is_absolute():
-            return path.exists()
+            return self._path_exists_with_jpg_fallback(path)
 
         roots = (
             proj_path.IMAGE_DIR,
             proj_path.RESOURCE_DIR / "base" / "image",
             proj_path.RESOURCE_DIR / "image",
         )
-        return any((root / path).exists() for root in roots)
+        return any(self._path_exists_with_jpg_fallback(root / path) for root in roots)
 
     def _validate_team_resources(self, team_data):
         """阻止索引或模板不完整时进入无效编队。"""
@@ -330,11 +348,94 @@ class Formation(CustomAction):
 
         return int(match.group(1)), int(match.group(2))
 
+    @staticmethod
+    def _extract_cost_text_crops(roi_bgr):
+        """Extract vertical text bands (bottom-first) from TEAM_COST_ROI via pure NumPy."""
+        sub = roi_bgr[::3, ::3].reshape(-1, 3)
+        bg = np.partition(sub, sub.shape[0] // 2, axis=0)[sub.shape[0] // 2].astype(np.int16)
+        fg = np.max(np.abs(roi_bgr.astype(np.int16) - bg), axis=2)
+        row_ink = fg.max(axis=1)
+        peak = int(row_ink.max()) if row_ink.size else 0
+        if peak < 35:
+            return []
+        thr = max(35.0, 0.30 * peak)
+        idx = np.flatnonzero(row_ink >= thr)
+        if not idx.size:
+            return []
+        splits = np.flatnonzero(np.diff(idx) > 3) + 1
+        h, w = roi_bgr.shape[:2]
+        bands = []
+        for seg in np.split(idx, splits):
+            y0, y1 = int(seg[0]), int(seg[-1]) + 1
+            if (y1 - y0) < 8:
+                continue
+            py0, py1 = max(0, y0 - 4), min(h, y1 + 4)
+            col_ink = fg[py0:py1].max(axis=0)
+            nz = np.flatnonzero(col_ink >= thr)
+            if nz.size:
+                px0, px1 = max(0, int(nz[0]) - 6), min(w, int(nz[-1]) + 6)
+            else:
+                px0, px1 = 0, w
+            if (px1 - px0) >= 8:
+                bands.append(roi_bgr[py0:py1, px0:px1])
+        if not bands:
+            return [roi_bgr]
+        # Numeric "xx/yy" sits below "TOTAL COST", so check lower bands first.
+        return list(reversed(bands))[:3]
+
+    def _read_team_cost_tiny(self, image, engine=None, min_conf: float = 0.70):
+        """Try reading TEAM_COST_ROI directly via Tiny DLL (~1.5 ms); returns None on fallback."""
+        if (
+            np is None
+            or not isinstance(image, np.ndarray)
+            or image.ndim != 3
+            or image.shape != (720, 1280, 3)
+            or image.dtype != np.uint8
+        ):
+            return None
+        try:
+            x, y, w, h = self.TEAM_COST_ROI
+            roi_bgr = image[y : y + h, x : x + w]
+            crops = self._extract_cost_text_crops(roi_bgr)
+            if not crops:
+                return None
+            if engine is None:
+                if tiny_ocr_ctypes is None:
+                    return None
+                engine = tiny_ocr_ctypes.try_get_engine(max_w=256)
+                if engine is None:
+                    return None
+            # Check bottom-most band first at W=96 (~1.3 ms); only scan upper bands if needed.
+            text, conf = engine.recognize_bgr(crops[0], width=96, digit_only=False)
+            if conf is not None and float(conf) >= min_conf:
+                cost = self._parse_team_cost_text(text)
+                if cost is not None and cost[1] > 0:
+                    return cost
+            if len(crops) > 1:
+                results = engine.recognize_batch_bgr(crops[1:], width=96, digit_only=False)
+                for text, conf in results:
+                    if conf is None or float(conf) < min_conf:
+                        continue
+                    cost = self._parse_team_cost_text(text)
+                    if cost is not None and cost[1] > 0:
+                        return cost
+        except Exception as exc:
+            logger.debug(f"Formation TOTAL COST Tiny DLL 直读失败，回退 UtilsOCR: {exc}")
+        return None
+
     def _read_team_cost(self, context, retries=3):
         """从当前编队画面读取动态队伍消耗上限。"""
         for attempt in range(1, retries + 1):
             context.tasker.controller.post_screencap().wait()
             current_image = context.tasker.controller.cached_image
+            tiny_cost = self._read_team_cost_tiny(current_image)
+            if tiny_cost is not None:
+                logger.info(
+                    f"动态编队消耗: {tiny_cost[0]}/{tiny_cost[1]} "
+                    f"(TinyOCR, 第 {attempt}/{retries} 次读取)"
+                )
+                return tiny_cost
+
             result = context.run_recognition(
                 "UtilsOCR",
                 current_image,
