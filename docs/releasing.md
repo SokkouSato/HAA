@@ -19,7 +19,36 @@
 
 按照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 在 [CHANGELOG.md](../CHANGELOG.md) 顶部维护「未发布」。按需分为新增、变更、弃用、移除、修复和安全。发版时填写 UTC 日期 `YYYY-MM-DD`、资源号、下载链接和版本比较链接，保留新的未发布区。正式版覆盖自上个正式版以来的变化。撤回版本保留记录，标记 `[YANKED]` 并说明。
 
-## 构建与验收
+## 推荐：通过 GitHub Actions `release.yml` 云端编译发版（零本地构建产物）
+
+自 `2.2.0-canary.4` 后，编译、测试、打包与验收统一交由 GitHub Actions [`release.yml`](../.github/workflows/release.yml) 在 `windows-latest` runner 上完成，本地不再执行 `.NET` 编译或保留 `dist/` 构建产物。
+
+### 触发方式
+
+1. **手动触发（`workflow_dispatch`）**：在 GitHub Actions 页面选择 **Cloud Release**，填写：
+   - `version`（必填）：目标版本号，不含前导 `v`（例如 `2.2.0-canary.6` 或 `2.2.0`）。
+   - `channel`（必选）：`canary` / `beta` / `stable`（必须与版本号后缀一致；前两者自动设 `prerelease=true`、`make_latest=false`，`stable` 自动设 `make_latest=true`）。
+   - `verify_only`（可选，默认 `false`）：仅在云端完成测试、构建与验收，不发布 Release，也不更新基线。
+   - `release_notes`（可选）：自定义 Markdown 发布说明；留空时使用默认简洁正文。
+   - `auto_commit_baseline`（可选，默认 `true`）：手动发版成功后在 `main` 分支单独提交 `tools/release_baseline.json`（标签触发时始终尝试回写；绝不移动已发标签；若因分支保护无法直推，从 Artifact 手动提交）。
+2. **标签触发（`push.tags: v*`）**：在已完成 `CHANGELOG.md` 的提交上创建并推送附注标签（如 `git tag -a v2.2.0-canary.6 -m "HAA v2.2.0-canary.6" && git push origin v2.2.0-canary.6`）。流水线自动去除前缀 `v` 得到版本号，按后缀识别通道（`-canary` / `-beta` 为 Pre-release，其余为 Latest）。
+
+### 流水线自动执行内容
+
+1. 校验检出干净且 `assets/data/tools/heartpick_catalog.json` 保持 LF 行尾、版本号格式合法、与通道一致、严格大于 `tools/release_baseline.json` 的软件版本，且若同名标签已存在必须指向当前提交。
+2. 安装 `.NET 10`（`10.0.x`）与 `Python 3.12`（`.venv` + `src/agent/requirements.txt` + `MaaFw` + `pytest` + `PyYAML` + `Pillow`），准备 `.tools/dotnet` 与 `.tools/nuget` 缓存并恢复离线发布依赖。
+3. 运行 `tools/check_fr_dp_matrix.py` 架构门禁与完整 `tools/haa_build.py test-all`。
+4. 执行 `tools/haa_build.py build --mode release --version <ver> --output dist/HAA`，读取实际资源版本 `r`，并执行 `tools/verify_portable.py` 及实机 PE 版本校验。
+5. 由已验证完整包生成 `release_baseline.json`，将 3 个附件（`release-assets`，保留 1 天）与基线文件（`release-baseline-<ver>`，保留 30 天）传给发布任务（`verify_only=true` 时到此结束）。
+6. 发布任务再次校验 `main` 上的 `tools/release_baseline.json` 未变更、标签指向一致且 Release 尚不存在，校验 `SHA256SUMS.txt` 后先创建 Draft Release 上传且仅上传 3 个附件（`HAA-<ver>-win-x64.zip`、`HAA-resource-<r>.zip`、`SHA256SUMS.txt`），逐一核对服务端 `sha256` 摘要无误后再正式公开。
+7. 若发布提交位于 `main` 上且允许回写基线（标签触发或 `auto_commit_baseline=true`），以独立提交更新 `tools/release_baseline.json`（不移动已发标签）。
+
+### 回滚与补救
+
+- 若发布后发现问题，**不删除、不覆盖、不移动**已有标签与资产，应按规范发布新的修订版本（或撤回记录并在 `CHANGELOG.md` 标记 `[YANKED]`）。
+- 若 `auto_commit_baseline` 因分支保护或并发推送未自动落库，从对应 Run 的 `release-baseline-<ver>` Artifact 下载 `release_baseline.json`，通过独立提交/PR 更新 `tools/release_baseline.json`。
+
+## 构建与验收（规范与手动参考）
 
 准备 .NET 10 SDK、Python 3.12 虚拟环境、MaaFramework 和本地依赖缓存，运行 Windows CI。普通开发使用 `build --mode smoke --output dist/smoke/HAA`，试构建不得上传。正式与预发布均使用 release 模式。以下示例中的版本、提交和期望资源号随发行调整。
 

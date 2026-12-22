@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using Haa.Wpf.Infrastructure;
 using Haa.Wpf.ViewModels;
 
@@ -12,7 +11,6 @@ namespace Haa.Wpf.Views;
 public partial class TaskQueueView : UserControl
 {
     private TaskQueueViewModel? _boundVm;
-    private ScrollViewer? _logScrollViewer;
     private bool _isPinnedToBottom = true;
     private bool _scrollPending;
     private bool _isProgrammaticScroll;
@@ -21,21 +19,6 @@ public partial class TaskQueueView : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
-        Loaded += OnLoaded;
-    }
-
-    private void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        AttachLogScrollViewer();
-    }
-
-    private void AttachLogScrollViewer()
-    {
-        if (_logScrollViewer is not null)
-            return;
-        _logScrollViewer = FindDescendant<ScrollViewer>(LogListBox);
-        if (_logScrollViewer is not null)
-            _logScrollViewer.ScrollChanged += OnLogScrollChanged;
     }
 
     private void SetPinnedToBottom(bool pinned)
@@ -110,12 +93,9 @@ public partial class TaskQueueView : UserControl
             return;
         }
 
-        // Never touch the ListBox generator from inside its own CollectionChanged notification
-        // (forcing layout there raises "ItemsControl is inconsistent with its items source").
+        // Never mutate layout synchronously inside CollectionChanged
         if (e.Action != NotifyCollectionChangedAction.Add || _scrollPending)
             return;
-
-        AttachLogScrollViewer();
 
         // Respect user reading scroll position: only auto-scroll if already pinned near bottom
         if (!_isPinnedToBottom)
@@ -130,37 +110,13 @@ public partial class TaskQueueView : UserControl
             _isProgrammaticScroll = true;
             try
             {
-                if (_logScrollViewer is not null)
-                {
-                    _logScrollViewer.ScrollToEnd();
-                }
-                else
-                {
-                    var count = LogListBox.Items.Count;
-                    if (count > 0)
-                        LogListBox.ScrollIntoView(LogListBox.Items[count - 1]);
-                }
+                LogScrollViewer.ScrollToEnd();
             }
             finally
             {
                 _isProgrammaticScroll = false;
             }
         }, System.Windows.Threading.DispatcherPriority.Background);
-    }
-
-    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is T match)
-                return match;
-            var nested = FindDescendant<T>(child);
-            if (nested is not null)
-                return nested;
-        }
-        return null;
     }
 
     private void OnTaskRowClicked(object sender, MouseButtonEventArgs e)

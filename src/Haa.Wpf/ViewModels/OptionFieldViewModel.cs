@@ -32,9 +32,9 @@ public sealed class OptionCheckboxItemViewModel : ObservableObject
     public OptionCheckboxItemViewModel(string name, string label, string description, bool isChecked, Action onChanged, bool showHelp = false)
     {
         Name = name;
-        Label = label;
-        Description = description;
-        HelpBadgeText = showHelp ? description : "";
+        Label = OptionFieldViewModel.SanitizeDisplayText(label);
+        Description = OptionFieldViewModel.SanitizeDisplayText(description);
+        HelpBadgeText = showHelp ? Description : "";
         _isChecked = isChecked;
         _onChanged = onChanged;
     }
@@ -48,6 +48,8 @@ public sealed class OptionInputItemViewModel : ObservableObject
 
     public string Name { get; }
     public string Label { get; }
+    public string DisplayLabel { get; }
+    public string Placeholder { get; }
     public string Description { get; }
     public bool HasDescription => !string.IsNullOrWhiteSpace(Description);
     public string HelpBadgeText { get; }
@@ -92,10 +94,12 @@ public sealed class OptionInputItemViewModel : ObservableObject
     {
         _spec = spec;
         Name = spec.Name;
-        Label = spec.Label;
-        Description = spec.Description;
+        Label = OptionFieldViewModel.SanitizeDisplayText(spec.Label);
+        DisplayLabel = ResolveDisplayLabel(spec.Name, Label);
+        Description = OptionFieldViewModel.SanitizeDisplayText(spec.Description);
+        Placeholder = ResolvePlaceholder(spec, DisplayLabel);
         ShowLabel = showLabel;
-        HelpBadgeText = showHelp ? spec.Description : "";
+        HelpBadgeText = showHelp ? Description : "";
         PipelineType = spec.PipelineType;
         VerifyPattern = spec.Verify;
         IsPresetFileInput = string.Equals(spec.Verify, ".+\\.json$", StringComparison.Ordinal) ||
@@ -105,6 +109,44 @@ public sealed class OptionInputItemViewModel : ObservableObject
         _text = initialValue;
         _onChanged = onChanged;
         Validate();
+    }
+
+    private static string ResolveDisplayLabel(string name, string label)
+    {
+        if (name == "兑换物种类") return "兑换物 / 副本关键词";
+        if (name is "难度" or "难度关键词" or "地城难度") return "难度关键词";
+        if (name is "关卡名称关键词" or "自定义关卡") return "关卡名称关键词";
+        if (name == "输入队伍ID") return "队伍编号";
+
+        var trimmed = (label ?? "").Trim();
+        var parenIdx = trimmed.IndexOfAny(['(', '（']);
+        if (parenIdx > 0)
+        {
+            var head = trimmed[..parenIdx].Trim();
+            if (!string.IsNullOrEmpty(head))
+                return head;
+        }
+        return trimmed;
+    }
+
+    private static string ResolvePlaceholder(InterfaceInputField spec, string displayLabel)
+    {
+        return spec.Name switch
+        {
+            "兑换物种类" => "输入副本或兑换物关键词",
+            "关卡名称关键词" or "自定义关卡" => "输入副本或关卡名称关键词",
+            "难度" => "输入难度关键词（单难度填副本名）",
+            "难度关键词" or "地城难度" => "输入难度关键词（勿填纯数字）",
+            "输入队伍ID" or "team" => "留空沿用当前队伍 (1-15)",
+            "挑战次数" => "如 999（>= 2 启用连战）",
+            "目标补充体力" => "0 表示不使用（如 200）",
+            "DP" => "0 表示不使用",
+            "combat" => "留空使用官方自动作战",
+            "全部文件名" or "助战文件名" or "编队文件名" or "战斗列表文件名" => "选择或输入 .json 文件名",
+            _ when string.Equals(spec.PipelineType, "int", StringComparison.OrdinalIgnoreCase) =>
+                string.IsNullOrWhiteSpace(spec.Default) ? "留空不限" : spec.Default,
+            _ => string.IsNullOrWhiteSpace(displayLabel) ? "" : $"输入{displayLabel}"
+        };
     }
 
     public void RefreshPresetChoices(IReadOnlyList<string> fileNames)
@@ -147,8 +189,6 @@ public sealed class OptionFieldViewModel : ObservableObject
         "use_DP_potion",
         "force_open_support",
         "claim_event_missions",
-        "check_special_daily",
-        "special_daily_use_AP_potion",
         "custom_stage_dungeon",
         "custom_stage_AP",
         "custom_stage_Activity",
@@ -170,6 +210,7 @@ public sealed class OptionFieldViewModel : ObservableObject
         "自定义关卡",
         "关卡名称关键词",
         "难度关键词",
+        "地城难度",
         "兑换物种类",
         "难度",
         "全部文件名",
@@ -179,20 +220,28 @@ public sealed class OptionFieldViewModel : ObservableObject
         "输入队伍ID",
     };
 
+    internal static string SanitizeDisplayText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return "";
+        return text.Contains('\u00B7') ? text.Replace("\u00B7", " - ") : text;
+    }
+
     public InterfaceOptionConfig Spec { get; }
     public string OptionName => Spec.Name;
-    public string Label => Spec.Label;
-    public string Description => Spec.Description;
+    public string Label => SanitizeDisplayText(Spec.Label);
+    public string Description => SanitizeDisplayText(Spec.Description);
     public bool HasDescription => !string.IsNullOrWhiteSpace(Description);
     public string HelpBadgeText => HelpOptionKeys.Contains(OptionName) ? Description : "";
     public bool ShowCheckboxHeader => CheckboxItems.Count != 1 || !string.Equals(CheckboxItems[0].Label, Label, StringComparison.Ordinal);
     public string OptionType => Spec.Type;
     public int IndentLevel { get; private set; }
     public bool IsNested => IndentLevel > 0;
-    public Thickness IndentMargin => IsNested ? new Thickness(IndentLevel * 14, 2, 0, 8) : new Thickness(0, 0, 0, 8);
+    public Thickness IndentMargin => IsNested ? new Thickness(0, 2, 0, 10) : new Thickness(0, 0, 0, 10);
     public bool IsAdvanced { get; }
 
     public IReadOnlyList<InterfaceOptionCase> Cases => Spec.Cases;
+    public IReadOnlyList<NamedOption> DisplayCases { get; }
     public ObservableCollection<OptionCheckboxItemViewModel> CheckboxItems { get; } = [];
     public ObservableCollection<OptionInputItemViewModel> InputItems { get; } = [];
 
@@ -201,6 +250,13 @@ public sealed class OptionFieldViewModel : ObservableObject
     public bool IsCheckbox => Spec.Type == "checkbox";
     public bool IsInput => Spec.Type == "input";
     public bool IsShow => Spec.Type == "show";
+
+    public bool IsCompactNumericGrid =>
+        IsInput &&
+        InputItems.Count is >= 2 and <= 4 &&
+        InputItems.All(i => !i.IsPresetFileInput && string.Equals(i.PipelineType, "int", StringComparison.OrdinalIgnoreCase));
+
+    public int CompactGridColumns => InputItems.Count == 3 ? 3 : 2;
 
     public OptionFieldViewModel(
         InterfaceOptionConfig spec,
@@ -218,6 +274,9 @@ public sealed class OptionFieldViewModel : ObservableObject
         IsAdvanced = isAdvanced;
         _onValueChanged = onValueChanged;
         _onStructureChanged = onStructureChanged;
+        DisplayCases = spec.Cases
+            .Select(c => new NamedOption(c.Name, SanitizeDisplayText(c.Label)))
+            .ToList();
 
         if (IsSelect || IsSwitch)
         {
@@ -236,7 +295,8 @@ public sealed class OptionFieldViewModel : ObservableObject
         else if (IsInput)
         {
             var singleSameLabel = spec.Inputs.Count == 1 &&
-                                  string.Equals(spec.Inputs[0].Label, spec.Label, StringComparison.Ordinal);
+                                  (string.Equals(spec.Inputs[0].Label, spec.Label, StringComparison.Ordinal) ||
+                                   string.Equals(spec.Name, "select_team", StringComparison.Ordinal));
             foreach (var inp in spec.Inputs)
             {
                 var init = inp.Default;

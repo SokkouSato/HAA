@@ -3,115 +3,136 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Background="Transparent">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel MaxWidth="520" HorizontalAlignment="Left" Margin="20,16">
-            <!-- Active global default policy + live directory stats -->
-            <Border Background="{DynamicResource HaaSubtleSurfaceBrush}"
-                    BorderBrush="{DynamicResource HaaBorderBrush}"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    Padding="12,10"
-                    Margin="0,0,0,14">
-                <StackPanel>
-                    <TextBlock Text="{Binding DefaultPolicySummary}"
-                               FontSize="{StaticResource HaaFontBody}"
-                               FontWeight="Medium"
-                               Foreground="{DynamicResource HaaTextPrimaryBrush}"
-                               TextWrapping="Wrap" />
-                    <DockPanel Margin="0,6,0,0">
-                        <Button DockPanel.Dock="Right"
-                                Content="刷新统计"
-                                Command="{Binding RefreshStatsCommand}"
-                                Style="{StaticResource HaaSubtleButtonStyle}"
-                                FontSize="{StaticResource HaaFontCaption}"
-                                Padding="8,3" />
-                        <TextBlock Text="{Binding DirectoryStatsSummary}"
-                                   FontSize="{StaticResource HaaFontCaption}"
-                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                   VerticalAlignment="Center"
+        <Grid Margin="20,16,24,18">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="660" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0">
+                <!-- Global Default Policy & Directory Stats -->
+                <Border Background="{DynamicResource HaaSurfaceBrush}"
+                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="16,14"
+                        Margin="0,0,0,14">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <Button DockPanel.Dock="Right"
+                                    Content="刷新统计"
+                                    Command="{Binding RefreshStatsCommand}"
+                                    Style="{StaticResource HaaSubtleButtonStyle}"
+                                    FontSize="{StaticResource HaaFontBody}"
+                                    Padding="10,4" />
+                            <TextBlock Text="当前状态"
+                                       FontSize="{StaticResource HaaFontTitle}"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                       VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock Text="{Binding DefaultPolicySummary}"
+                                   FontSize="{StaticResource HaaFontBody}"
+                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
                                    TextWrapping="Wrap"
-                                   Margin="0,0,8,0" />
-                    </DockPanel>
-                </StackPanel>
-            </Border>
+                                   Margin="0,0,0,4" />
+                        <TextBlock Text="{Binding DirectoryStatsSummary}"
+                                   FontSize="{StaticResource HaaFontBody}"
+                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
 
-            <ContentControl Content="本次清理参数（默认仅本次生效，不修改全局配置）"
-                            Style="{StaticResource HaaLabeledDividerStyle}"
-                            Margin="0,0,0,12" />
+                <!-- One-Off Cleanup Parameters -->
+                <Border Background="{DynamicResource HaaSurfaceBrush}"
+                        BorderBrush="{DynamicResource HaaBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="16,14"
+                        Margin="0,0,0,12">
+                    <StackPanel>
+                        <TextBlock Text="本次清理参数"
+                                   FontSize="{StaticResource HaaFontTitle}"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                   ToolTip="默认仅本次生效，不修改全局配置；点击「保存为默认策略」可同步至设置"
+                                   Margin="0,0,0,12" />
 
-            <Grid Margin="0,0,0,10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="136" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0"
-                           Text="本次保留天数"
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="104" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="保留天数"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       VerticalAlignment="Center" />
+                            <TextBox Grid.Column="1"
+                                     Text="{Binding OverrideRetentionDays, UpdateSourceTrigger=PropertyChanged}"
+                                     Width="88"
+                                     HorizontalContentAlignment="Center"
+                                     Padding="6,4"
+                                     ToolTip="有效范围：1-30 天" />
+                            <TextBlock Grid.Column="2"
+                                       Text="天"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       VerticalAlignment="Center"
+                                       Margin="8,0,0,0" />
+                        </Grid>
+
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="104" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0"
+                                       Text="最大图片数"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       VerticalAlignment="Center" />
+                            <TextBox Grid.Column="1"
+                                     Text="{Binding OverrideMaxImages, UpdateSourceTrigger=PropertyChanged}"
+                                     Width="88"
+                                     HorizontalContentAlignment="Center"
+                                     Padding="6,4"
+                                     ToolTip="有效范围：10-2000 张" />
+                            <TextBlock Grid.Column="2"
+                                       Text="张"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       VerticalAlignment="Center"
+                                       Margin="8,0,0,0" />
+                        </Grid>
+
+                        <WrapPanel>
+                            <Button Content="立即清理"
+                                    Command="{Binding CleanDebugNowCommand}"
+                                    Style="{StaticResource HaaPrimaryButtonStyle}"
+                                    FontSize="{StaticResource HaaFontBody}"
+                                    Padding="14,6"
+                                    Margin="0,0,8,0" />
+                            <Button Content="保存为默认策略"
+                                    Command="{Binding SaveAsDefaultPolicyCommand}"
+                                    Style="{StaticResource HaaSubtleButtonStyle}"
+                                    FontSize="{StaticResource HaaFontBody}"
+                                    Margin="0,0,6,0" />
+                            <Button Content="恢复默认参数"
+                                    Command="{Binding ResetToDefaultsCommand}"
+                                    Style="{StaticResource HaaSubtleButtonStyle}"
+                                    FontSize="{StaticResource HaaFontBody}" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Text="{Binding CleanupStatus}"
+                           Visibility="{Binding CleanupStatus, Converter={StaticResource NonEmptyToVis}}"
                            FontSize="{StaticResource HaaFontBody}"
-                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                           VerticalAlignment="Center" />
-                <TextBox Grid.Column="1"
-                         Text="{Binding OverrideRetentionDays, UpdateSourceTrigger=PropertyChanged}"
-                         Width="88"
-                         HorizontalAlignment="Left"
-                         HorizontalContentAlignment="Center"
-                         Padding="6,4" />
-                <TextBlock Grid.Column="2"
-                           Text="范围：1–30 天"
-                           FontSize="{StaticResource HaaFontCaption}"
-                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                           VerticalAlignment="Center"
-                           Margin="10,0,0,0" />
-            </Grid>
-
-            <Grid Margin="0,0,0,16">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="136" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0"
-                           Text="本次最大图片数"
-                           FontSize="{StaticResource HaaFontBody}"
-                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                           VerticalAlignment="Center" />
-                <TextBox Grid.Column="1"
-                         Text="{Binding OverrideMaxImages, UpdateSourceTrigger=PropertyChanged}"
-                         Width="88"
-                         HorizontalAlignment="Left"
-                         HorizontalContentAlignment="Center"
-                         Padding="6,4" />
-                <TextBlock Grid.Column="2"
-                           Text="范围：10–2000 张"
-                           FontSize="{StaticResource HaaFontCaption}"
-                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                           VerticalAlignment="Center"
-                           Margin="10,0,0,0" />
-            </Grid>
-
-            <WrapPanel Margin="0,0,0,12">
-                <Button Content="立即清理"
-                        Command="{Binding CleanDebugNowCommand}"
-                        Style="{StaticResource HaaPrimaryButtonStyle}"
-                        FontSize="{StaticResource HaaFontBody}"
-                        Padding="14,6"
-                        Margin="0,0,8,4" />
-                <Button Content="保存为默认策略"
-                        Command="{Binding SaveAsDefaultPolicyCommand}"
-                        Style="{StaticResource HaaSubtleButtonStyle}"
-                        FontSize="{StaticResource HaaFontBody}"
-                        Margin="0,0,8,4" />
-                <Button Content="恢复默认参数"
-                        Command="{Binding ResetToDefaultsCommand}"
-                        Style="{StaticResource HaaSubtleButtonStyle}"
-                        FontSize="{StaticResource HaaFontBody}"
-                        Margin="0,0,0,4" />
-            </WrapPanel>
-
-            <TextBlock Text="{Binding CleanupStatus}"
-                       Visibility="{Binding CleanupStatus, Converter={StaticResource NonEmptyToVis}}"
-                       FontSize="{StaticResource HaaFontBody}"
-                       Foreground="{DynamicResource HaaLogSuccessBrush}"
-                       TextWrapping="Wrap" />
-        </StackPanel>
+                           Foreground="{DynamicResource HaaLogSuccessBrush}"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </UserControl>

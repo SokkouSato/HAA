@@ -82,7 +82,7 @@ public sealed class DeviceConnectionReadModel : IDeviceConnectionReadModel, IDis
                 return "未配置设备";
 
             var preset = (PresetName ?? "").Trim();
-            return string.IsNullOrWhiteSpace(preset) ? addr : $"{preset} · {addr}";
+            return string.IsNullOrWhiteSpace(preset) ? addr : $"{preset} - {addr}";
         }
     }
 

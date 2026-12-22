@@ -3211,6 +3211,130 @@ testRunner.AddAsync("P1_2.MainViewModel_ColdStartWarmIpcLateWakeDedupAndDisabled
     finally { Cleanup(tempDir); }
 });
 
+testRunner.Add("LogCards.SplitsPerTaskRun_AndSyncsWithVisibleLogsAndEviction", () =>
+{
+    using var vm = CreateMainVm(out var dir, out _, out _, out _);
+    try
+    {
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+        Assert.False(vm.TaskQueue.HasLogs);
+        Assert.Equal(0, vm.TaskQueue.LogCards.Count);
+
+        var thumb = CreateModule12PatternFrame(64, 36, 20, 80, 140);
+
+        // Run 1: Startup stopped manually
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Info, "HAA", "开始任务：启动游戏", IsSectionDivider: true));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Warning, "HAA", "正在停止任务..."));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Warning, "HAA", "任务已停止：启动游戏", DurationText: "用时 0h 0m 10s", Thumbnail: thumb));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Warning, "HAA", "任务已由用户手动停止。"));
+
+        Assert.True(vm.TaskQueue.HasLogs);
+        Assert.Equal(1, vm.TaskQueue.LogCards.Count);
+        Assert.Equal("启动游戏", vm.TaskQueue.LogCards[0].HeaderTitle);
+        Assert.Equal(LogRunCardStatus.Stopped, vm.TaskQueue.LogCards[0].Status);
+        Assert.Equal("用时 0h 0m 10s", vm.TaskQueue.LogCards[0].DurationText);
+        Assert.Equal(3, vm.TaskQueue.LogCards[0].Entries.Count);
+
+        // Run 2: Connection preamble -> new card automatically after stopped card
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Success, "HAA", "Python Agent 已连接"));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Success, "HAA", "设备已连接：127.0.0.1:5555"));
+        Assert.Equal(2, vm.TaskQueue.LogCards.Count);
+        Assert.Equal("运行准备", vm.TaskQueue.LogCards[1].HeaderTitle);
+        Assert.Equal(LogRunCardStatus.Running, vm.TaskQueue.LogCards[1].Status);
+        Assert.Equal(2, vm.TaskQueue.LogCards[1].Entries.Count);
+
+        // Run 2 Task 1: Startup succeeds
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Info, "HAA", "开始任务：启动游戏", IsSectionDivider: true));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Success, "HAA", "完成任务：启动游戏", DurationText: "用时 0h 0m 13s", Thumbnail: thumb));
+        Assert.Equal(3, vm.TaskQueue.LogCards.Count);
+        Assert.Equal(LogRunCardStatus.Succeeded, vm.TaskQueue.LogCards[1].Status);
+        Assert.Equal("启动游戏", vm.TaskQueue.LogCards[2].HeaderTitle);
+        Assert.Equal(LogRunCardStatus.Succeeded, vm.TaskQueue.LogCards[2].Status);
+        Assert.Equal("用时 0h 0m 13s", vm.TaskQueue.LogCards[2].DurationText);
+
+        // Run 2 Task 2: Mid-task error stays in same card until terminal failure
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Info, "HAA", "开始任务：地城作战", IsSectionDivider: true));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Error, "Agent", "进入的地城与所选不符，已中止并返回主页", Thumbnail: thumb));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Success, "Agent", "返回主页成功", Thumbnail: thumb));
+        Assert.Equal(4, vm.TaskQueue.LogCards.Count);
+        Assert.Equal(LogRunCardStatus.Running, vm.TaskQueue.LogCards[3].Status);
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Error, "HAA", "任务失败：地城作战（Failed）", DurationText: "用时 0h 0m 12s", Thumbnail: thumb));
+        vm.TaskQueue.AppendLogOnUiThread(new HaaLogEntry(DateTime.Now, LogLevel.Warning, "HAA", "部分任务执行失败。"));
+        Assert.Equal(4, vm.TaskQueue.LogCards.Count);
+        Assert.Equal("地城作战", vm.TaskQueue.LogCards[3].HeaderTitle);
+        Assert.Equal(LogRunCardStatus.Failed, vm.TaskQueue.LogCards[3].Status);
+        Assert.Equal(4, vm.TaskQueue.LogCards[3].Entries.Count);
+
+        // Rebuild via toggling CompactLogs & ShowDetailedLogs preserves exact 4 cards and statuses
+        vm.TaskQueue.CompactLogs = false;
+        vm.TaskQueue.ShowDetailedLogs = true;
+        Assert.Equal(4, vm.TaskQueue.LogCards.Count);
+        Assert.Equal(LogRunCardStatus.Stopped, vm.TaskQueue.LogCards[0].Status);
+        Assert.Equal(LogRunCardStatus.Succeeded, vm.TaskQueue.LogCards[2].Status);
+        Assert.Equal(LogRunCardStatus.Failed, vm.TaskQueue.LogCards[3].Status);
+
+        vm.TaskQueue.ClearLogsCommand.Execute(null);
+        Assert.False(vm.TaskQueue.HasLogs);
+        Assert.Equal(0, vm.TaskQueue.LogCards.Count);
+        Assert.Equal(0, vm.TaskQueue.VisibleLogs.Count);
+    }
+    finally { Cleanup(dir); }
+});
+
+testRunner.Add("OptionField.SanitizesMiddleDots_CompactNumericGrid_AndCustomStagePlaceholders", () =>
+{
+    using var vm = CreateMainVm(out var dir, out _, out _, out _);
+    try
+    {
+        var combat = vm.TaskQueue.Tasks.First(t => t.Model.Entry == "Combat.Entry");
+        vm.TaskQueue.SelectTask(combat);
+
+        // CombatTeamField collapses redundant sub-label and supplies clear placeholder
+        Assert.NotNull(vm.TaskQueue.CombatTeamField);
+        Assert.False(vm.TaskQueue.CombatTeamField!.InputItems[0].ShowLabel);
+        Assert.Contains("1-15", vm.TaskQueue.CombatTeamField.InputItems[0].Placeholder);
+
+        // choose_stage_AP DisplayCases has zero middle dots (\u00B7) and SanitizeDisplayText strips them cleanly
+        var stageField = vm.TaskQueue.ActiveOptionFields.First(f => f.OptionName == "choose_stage_AP");
+        Assert.False(stageField.DisplayCases.Any(c => c.Label.Contains('\u00B7')));
+        Assert.Equal("属性 - 火 N3", OptionFieldViewModel.SanitizeDisplayText("属性\u00B7火 N3"));
+
+        // use_AP_potion single-input ("目标补充体力") collapses duplicate sub-label and has clear placeholder
+        var potionField = vm.TaskQueue.ActiveOptionFields.First(f => f.OptionName == "use_AP_potion");
+        Assert.Equal(1, potionField.InputItems.Count);
+        Assert.False(potionField.InputItems[0].ShowLabel);
+        Assert.Contains("0", potionField.InputItems[0].Placeholder);
+
+        // Multi-int schema option ("A") activates compact 2-column numeric grid automatically
+        var multiIntSpec = interfaceDoc.Options["A"];
+        var multiIntVm = new OptionFieldViewModel(
+            multiIntSpec,
+            new OptionValue(),
+            indentLevel: 0,
+            isAdvanced: false,
+            stateFilePath: Path.Combine(dir, "state.json"),
+            onValueChanged: () => { },
+            onStructureChanged: () => { });
+        Assert.True(multiIntVm.IsCompactNumericGrid);
+        Assert.Equal(2, multiIntVm.CompactGridColumns);
+
+        // Activity custom stage inputs provide clear placeholders and clean labels
+        stageField.SelectedCase = "活动关卡";
+        var activityField = vm.TaskQueue.ActiveOptionFields.First(f => f.OptionName == "custom_stage_Activity");
+        Assert.True(activityField.IsNested);
+        Assert.False(activityField.IsCompactNumericGrid);
+        Assert.Equal("输入副本或兑换物关键词", activityField.InputItems[0].Placeholder);
+        Assert.False(string.IsNullOrWhiteSpace(activityField.InputItems[1].Placeholder));
+
+        // Daily custom stage inputs provide clear placeholders
+        stageField.SelectedCase = "自定义每日任务";
+        var dailyField = vm.TaskQueue.ActiveOptionFields.First(f => f.OptionName == "custom_stage_AP");
+        Assert.True(dailyField.IsNested);
+        Assert.Equal("输入副本或关卡名称关键词", dailyField.InputItems[0].Placeholder);
+    }
+    finally { Cleanup(dir); }
+});
+
 ToolboxArchitectureGuardTests.Register(testRunner, repoRoot, interfaceDoc);
 ToolboxBugRegressionTests.Register(testRunner, interfaceDoc);
 HeartpickViewModelTests.Register(testRunner, repoRoot, interfaceDoc);

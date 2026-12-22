@@ -139,8 +139,7 @@
             "description": "$claim_rewards_description",
             "entry": "Reward.Entry",
             "option": [
-                "claim_event_missions",
-                "check_special_daily"
+                "claim_event_missions"
             ]
         }
     ],
@@ -187,623 +186,6 @@
                     }
                 }
             ]
-        },
-        "check_special_daily": {
-            "type": "switch",
-            "label": "$check_special_daily",
-            "description": "$check_special_daily_description",
-            "default_case": "Yes",
-            "cases": [
-                {
-                    "name": "Yes",
-                    "option": [
-                        "special_daily_use_AP_potion",
-                        "special_daily_experience_config",
-                        "special_daily_experience_select_support_fast",
-                        "special_daily_experience_select_support",
-                        "special_daily_coin_config",
-                        "special_daily_coin_select_support_fast",
-                        "special_daily_coin_select_support"
-                    ]
-                },
-                {
-                    "name": "No",
-                    "pipeline_override": {
-                        "Reward.Entry": {
-                            "next": [
-                                "Reward.Claim.Entry"
-                            ]
-                        }
-                    }
-                }
-            ]
-        },
-        "special_daily_use_AP_potion": {
-            "type": "switch",
-            "label": "$special_daily_use_AP_potion",
-            "description": "$special_daily_use_AP_potion_description",
-            "default_case": "No",
-            "cases": [
-                {
-                    "name": "Yes",
-                    "pipeline_override": {
-                        "Reward.SpecialDaily.NoStamina": {
-                            "next": [
-                                "Reward.SpecialDaily.Drink"
-                            ]
-                        }
-                    }
-                },
-                {
-                    "name": "No"
-                }
-            ]
-        },
-        "special_daily_experience_config": {
-            "type": "input",
-            "label": "$special_daily_experience_config",
-            "description": "$special_daily_experience_config_description",
-            "inputs": [
-                {
-                    "name": "team",
-                    "label": "$select_team",
-                    "description": "$special_daily_team_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": "^([1-9]|1[0-5])?$"
-                },
-                {
-                    "name": "combat",
-                    "label": "$special_daily_combat",
-                    "description": "$special_daily_combat_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": "^$|.+\\.json$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "experience": {
-                            "team": "{team}",
-                            "combat": "{combat}"
-                        }
-                    }
-                }
-            }
-        },
-        "special_daily_experience_select_support_fast": {
-            "type": "switch",
-            "label": "$special_daily_experience_select_support_fast",
-            "description": "$select_support_fast_description",
-            "default_case": "No",
-            "cases": [
-                {
-                    "name": "Yes",
-                    "pipeline_override": {
-                        "Reward.SpecialDaily.Entry": {
-                            "attach": {
-                                "experience_support_fast": true
-                            }
-                        }
-                    }
-                },
-                {
-                    "name": "No",
-                    "pipeline_override": {
-                        "Reward.SpecialDaily.Entry": {
-                            "attach": {
-                                "experience_support_fast": false
-                            }
-                        }
-                    }
-                }
-            ]
-        },
-        "special_daily_experience_select_support": {
-            "type": "select",
-            "label": "$special_daily_experience_select_support",
-            "description": "$select_support_description",
-            "cases": [
-                {
-                    "name": "从选择的json文件中自动获取",
-                    "label": "$select_from_list",
-                    "description": "$select_from_list_description",
-                    "option": [
-                        "special_daily_experience_select_json_support"
-                    ]
-                },
-                {
-                    "name": "自定义选择组合",
-                    "label": "$custom_select",
-                    "description": "$custom_select_description",
-                    "option": [
-                        "special_daily_experience_select_support_notlist_basic_info",
-                        "special_daily_experience_select_support_notlist"
-                    ]
-                }
-            ]
-        },
-        "special_daily_experience_select_json_support": {
-            "type": "input",
-            "label": "$select_json",
-            "description": "$select_json_description",
-            "inputs": [
-                {
-                    "name": "助战文件名",
-                    "label": "$json_path",
-                    "description": "$json_path_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": ".+\\.json$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "experience_support": "{助战文件名}"
-                    }
-                }
-            }
-        },
-        "special_daily_experience_select_support_notlist_basic_info": {
-            "type": "input",
-            "label": "$basic_info",
-            "description": "$basic_info_description",
-            "inputs": [
-                {
-                    "name": "name",
-                    "label": "$name",
-                    "description": "$name_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": ".+"
-                },
-                {
-                    "name": "id",
-                    "label": "$id",
-                    "description": "$id_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "S.A.Lv",
-                    "label": "$S.A.Lv",
-                    "description": "$S.A.Lv_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "AR",
-                    "label": "$AR",
-                    "description": "$AR_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": ".+"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "experience_support": {
-                            "name": "{name}",
-                            "id": "{id}",
-                            "S.A.Lv": "{S.A.Lv}",
-                            "AR": "{AR}"
-                        }
-                    }
-                }
-            }
-        },
-        "special_daily_experience_select_support_notlist": {
-            "type": "select",
-            "label": "$select_support_distinct",
-            "description": "$select_support_distinct_description",
-            "cases": [
-                {
-                    "name": "数值筛选",
-                    "label": "$template_A",
-                    "description": "$template_A_description",
-                    "option": [
-                        "special_daily_experience_A"
-                    ]
-                },
-                {
-                    "name": "种子筛选",
-                    "label": "$template_B",
-                    "description": "$template_B_description",
-                    "option": [
-                        "special_daily_experience_B"
-                    ]
-                }
-            ]
-        },
-        "special_daily_experience_A": {
-            "type": "input",
-            "label": "$template_A",
-            "description": "$template_A_description",
-            "inputs": [
-                {
-                    "name": "Level",
-                    "label": "$level",
-                    "description": "$level_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "Skill",
-                    "label": "$Skill",
-                    "description": "$Skill_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "ATK",
-                    "label": "$atk",
-                    "description": "$atk_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "HP",
-                    "label": "$hp",
-                    "description": "$hp_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "experience_support_filter": {
-                            "Level": "{Level}",
-                            "Skill": "{Skill}",
-                            "ATK": "{ATK}",
-                            "HP": "{HP}"
-                        }
-                    }
-                }
-            }
-        },
-        "special_daily_experience_B": {
-            "type": "input",
-            "label": "$template_B",
-            "description": "$template_B_description",
-            "inputs": [
-                {
-                    "name": "SLevel",
-                    "label": "$SLevel",
-                    "description": "$SLevel_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "SSkill",
-                    "label": "$SSkill",
-                    "description": "$SSkill_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "SATK",
-                    "label": "$SATK",
-                    "description": "$SATK_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "SHP",
-                    "label": "$SHP",
-                    "description": "$SHP_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "experience_support_filter": {
-                            "SLevel": "{SLevel}",
-                            "SSkill": "{SSkill}",
-                            "SATK": "{SATK}",
-                            "SHP": "{SHP}"
-                        }
-                    }
-                }
-            }
-        },
-        "special_daily_coin_config": {
-            "type": "input",
-            "label": "$special_daily_coin_config",
-            "description": "$special_daily_coin_config_description",
-            "inputs": [
-                {
-                    "name": "team",
-                    "label": "$select_team",
-                    "description": "$special_daily_team_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": "^([1-9]|1[0-5])?$"
-                },
-                {
-                    "name": "combat",
-                    "label": "$special_daily_combat",
-                    "description": "$special_daily_combat_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": "^$|.+\\.json$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "coin": {
-                            "team": "{team}",
-                            "combat": "{combat}"
-                        }
-                    }
-                }
-            }
-        },
-        "special_daily_coin_select_support_fast": {
-            "type": "switch",
-            "label": "$special_daily_coin_select_support_fast",
-            "description": "$select_support_fast_description",
-            "default_case": "No",
-            "cases": [
-                {
-                    "name": "Yes",
-                    "pipeline_override": {
-                        "Reward.SpecialDaily.Entry": {
-                            "attach": {
-                                "coin_support_fast": true
-                            }
-                        }
-                    }
-                },
-                {
-                    "name": "No",
-                    "pipeline_override": {
-                        "Reward.SpecialDaily.Entry": {
-                            "attach": {
-                                "coin_support_fast": false
-                            }
-                        }
-                    }
-                }
-            ]
-        },
-        "special_daily_coin_select_support": {
-            "type": "select",
-            "label": "$special_daily_coin_select_support",
-            "description": "$select_support_description",
-            "cases": [
-                {
-                    "name": "从选择的json文件中自动获取",
-                    "label": "$select_from_list",
-                    "description": "$select_from_list_description",
-                    "option": [
-                        "special_daily_coin_select_json_support"
-                    ]
-                },
-                {
-                    "name": "自定义选择组合",
-                    "label": "$custom_select",
-                    "description": "$custom_select_description",
-                    "option": [
-                        "special_daily_coin_select_support_notlist_basic_info",
-                        "special_daily_coin_select_support_notlist"
-                    ]
-                }
-            ]
-        },
-        "special_daily_coin_select_json_support": {
-            "type": "input",
-            "label": "$select_json",
-            "description": "$select_json_description",
-            "inputs": [
-                {
-                    "name": "助战文件名",
-                    "label": "$json_path",
-                    "description": "$json_path_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": ".+\\.json$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "coin_support": "{助战文件名}"
-                    }
-                }
-            }
-        },
-        "special_daily_coin_select_support_notlist_basic_info": {
-            "type": "input",
-            "label": "$basic_info",
-            "description": "$basic_info_description",
-            "inputs": [
-                {
-                    "name": "name",
-                    "label": "$name",
-                    "description": "$name_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": ".+"
-                },
-                {
-                    "name": "id",
-                    "label": "$id",
-                    "description": "$id_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "S.A.Lv",
-                    "label": "$S.A.Lv",
-                    "description": "$S.A.Lv_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "AR",
-                    "label": "$AR",
-                    "description": "$AR_description",
-                    "default": "",
-                    "pipeline_type": "string",
-                    "verify": ".+"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "coin_support": {
-                            "name": "{name}",
-                            "id": "{id}",
-                            "S.A.Lv": "{S.A.Lv}",
-                            "AR": "{AR}"
-                        }
-                    }
-                }
-            }
-        },
-        "special_daily_coin_select_support_notlist": {
-            "type": "select",
-            "label": "$select_support_distinct",
-            "description": "$select_support_distinct_description",
-            "cases": [
-                {
-                    "name": "数值筛选",
-                    "label": "$template_A",
-                    "description": "$template_A_description",
-                    "option": [
-                        "special_daily_coin_A"
-                    ]
-                },
-                {
-                    "name": "种子筛选",
-                    "label": "$template_B",
-                    "description": "$template_B_description",
-                    "option": [
-                        "special_daily_coin_B"
-                    ]
-                }
-            ]
-        },
-        "special_daily_coin_A": {
-            "type": "input",
-            "label": "$template_A",
-            "description": "$template_A_description",
-            "inputs": [
-                {
-                    "name": "Level",
-                    "label": "$level",
-                    "description": "$level_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "Skill",
-                    "label": "$Skill",
-                    "description": "$Skill_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "ATK",
-                    "label": "$atk",
-                    "description": "$atk_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "HP",
-                    "label": "$hp",
-                    "description": "$hp_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "coin_support_filter": {
-                            "Level": "{Level}",
-                            "Skill": "{Skill}",
-                            "ATK": "{ATK}",
-                            "HP": "{HP}"
-                        }
-                    }
-                }
-            }
-        },
-        "special_daily_coin_B": {
-            "type": "input",
-            "label": "$template_B",
-            "description": "$template_B_description",
-            "inputs": [
-                {
-                    "name": "SLevel",
-                    "label": "$SLevel",
-                    "description": "$SLevel_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "SSkill",
-                    "label": "$SSkill",
-                    "description": "$SSkill_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "SATK",
-                    "label": "$SATK",
-                    "description": "$SATK_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "SHP",
-                    "label": "$SHP",
-                    "description": "$SHP_description",
-                    "default": "",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                }
-            ],
-            "pipeline_override": {
-                "Reward.SpecialDaily.Entry": {
-                    "attach": {
-                        "coin_support_filter": {
-                            "SLevel": "{SLevel}",
-                            "SSkill": "{SSkill}",
-                            "SATK": "{SATK}",
-                            "SHP": "{SHP}"
-                        }
-                    }
-                }
-            }
         },
         "show_progress": {
             "type": "show",
@@ -1058,25 +440,9 @@
             ],
             "inputs": [
                 {
-                    "name": "全体力",
-                    "label": "$all_stamina",
-                    "description": "$all_stamina_description",
-                    "default": "0",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "半体力",
-                    "label": "$half_stamina",
-                    "description": "$half_stamina_description",
-                    "default": "0",
-                    "pipeline_type": "int",
-                    "verify": "^(0|[1-9]\\d*)$"
-                },
-                {
-                    "name": "小体力",
-                    "label": "$mini_stamina",
-                    "description": "$mini_stamina_description",
+                    "name": "目标补充体力",
+                    "label": "$target_ap_restore",
+                    "description": "$target_ap_restore_description",
                     "default": "0",
                     "pipeline_type": "int",
                     "verify": "^(0|[1-9]\\d*)$"
@@ -1087,9 +453,7 @@
                     "action": {
                         "param": {
                             "custom_action_param": {
-                                "All": "{全体力}",
-                                "Half": "{半体力}",
-                                "Mini": "{小体力}"
+                                "target_ap": "{目标补充体力}"
                             }
                         }
                     }
@@ -1098,9 +462,7 @@
                     "action": {
                         "param": {
                             "custom_action_param": {
-                                "All": "{全体力}",
-                                "Half": "{半体力}",
-                                "Mini": "{小体力}"
+                                "target_ap": "{目标补充体力}"
                             }
                         }
                     }
@@ -1273,7 +635,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·火n3",
+                    "name": "突破界限-火n3",
                     "label": "$limit_fire_n3",
                     "description": "$limit_fire_n3_description",
                     "pipeline_override": {
@@ -1289,7 +651,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·水n3",
+                    "name": "突破界限-水n3",
                     "label": "$limit_water_n3",
                     "description": "$limit_water_n3_description",
                     "pipeline_override": {
@@ -1305,7 +667,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·木n3",
+                    "name": "突破界限-木n3",
                     "label": "$limit_wood_n3",
                     "description": "$limit_wood_n3_description",
                     "pipeline_override": {
@@ -1321,7 +683,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·世界n3",
+                    "name": "突破界限-世界n3",
                     "label": "$limit_world_n3",
                     "description": "$limit_world_n3_description",
                     "pipeline_override": {
@@ -1337,7 +699,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·天n3",
+                    "name": "突破界限-天n3",
                     "label": "$limit_heaven_n3",
                     "description": "$limit_heaven_n3_description",
                     "pipeline_override": {
@@ -1353,7 +715,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·冥n3",
+                    "name": "突破界限-冥n3",
                     "label": "$limit_underworld_n3",
                     "description": "$limit_underworld_n3_description",
                     "pipeline_override": {
@@ -1369,7 +731,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·魔n3",
+                    "name": "突破界限-魔n3",
                     "label": "$limit_demon_n3",
                     "description": "$limit_demon_n3_description",
                     "pipeline_override": {
@@ -1385,7 +747,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·英雄n3",
+                    "name": "突破界限-英雄n3",
                     "label": "$limit_hero_n3",
                     "description": "$limit_hero_n3_description",
                     "pipeline_override": {
@@ -1401,7 +763,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·零n3",
+                    "name": "突破界限-零n3",
                     "label": "$limit_zero_n3",
                     "description": "$limit_zero_n3_description",
                     "pipeline_override": {
@@ -1417,7 +779,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·神n3",
+                    "name": "突破界限-神n3",
                     "label": "$limit_god_n3",
                     "description": "$limit_god_n3_description",
                     "pipeline_override": {
@@ -1433,7 +795,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·全n3",
+                    "name": "突破界限-全n3",
                     "label": "$limit_all_n3",
                     "description": "$limit_all_n3_description",
                     "pipeline_override": {
@@ -1449,7 +811,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·无限n3",
+                    "name": "突破界限-无限n3",
                     "label": "$limit_infinity_n3",
                     "description": "$limit_infinity_n3_description",
                     "pipeline_override": {
@@ -1465,7 +827,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·斩击n2",
+                    "name": "突破界限-斩击n2",
                     "label": "$limit_slash_n2",
                     "description": "$limit_slash_n2_description",
                     "pipeline_override": {
@@ -1481,7 +843,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·刺击n2",
+                    "name": "突破界限-刺击n2",
                     "label": "$limit_thrust_n2",
                     "description": "$limit_thrust_n2_description",
                     "pipeline_override": {
@@ -1497,7 +859,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·打击n2",
+                    "name": "突破界限-打击n2",
                     "label": "$limit_knock_n2",
                     "description": "$limit_knock_n2_description",
                     "pipeline_override": {
@@ -1513,7 +875,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·无n2",
+                    "name": "突破界限-无n2",
                     "label": "$limit_none_n2",
                     "description": "$limit_none_n2_description",
                     "pipeline_override": {
@@ -1529,7 +891,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·射击n2",
+                    "name": "突破界限-射击n2",
                     "label": "$limit_shot_n2",
                     "description": "$limit_shot_n2_description",
                     "pipeline_override": {
@@ -1545,7 +907,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·魔法n2",
+                    "name": "突破界限-魔法n2",
                     "label": "$limit_magic_n2",
                     "description": "$limit_magic_n2_description",
                     "pipeline_override": {
@@ -1561,7 +923,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·横一文字n2",
+                    "name": "突破界限-横一文字n2",
                     "label": "$limit_horizontal_n2",
                     "description": "$limit_horizontal_n2_description",
                     "pipeline_override": {
@@ -1577,7 +939,7 @@
                     }
                 },
                 {
-                    "name": "突破界限·狙击n2",
+                    "name": "突破界限-狙击n2",
                     "label": "$limit_snipe_n2",
                     "description": "$limit_snipe_n2_description",
                     "pipeline_override": {

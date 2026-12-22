@@ -388,6 +388,31 @@
                         "template": "fight/recovery/apRecoveryAll.png"
                     },
                     {
+                        "recognition": "TemplateMatch",
+                        "template": "fight/recovery/apRecoveryHalf.png"
+                    },
+                    {
+                        "recognition": "TemplateMatch",
+                        "template": "fight/recovery/apRecoveryMini.png"
+                    },
+                    {
+                        "recognition": "OCR",
+                        "roi": [
+                            260,
+                            130,
+                            820,
+                            120
+                        ],
+                        "expected": [
+                            "体力不足",
+                            "體力不足",
+                            "スタミナ.*不足",
+                            "スタミナが足り",
+                            "Not enough Stamina",
+                            "Insufficient Stamina"
+                        ]
+                    },
+                    {
                         "recognition": "OCR",
                         "expected": "DP"
                     }
@@ -560,6 +585,31 @@
                         "template": "fight/recovery/apRecoveryAll.png"
                     },
                     {
+                        "recognition": "TemplateMatch",
+                        "template": "fight/recovery/apRecoveryHalf.png"
+                    },
+                    {
+                        "recognition": "TemplateMatch",
+                        "template": "fight/recovery/apRecoveryMini.png"
+                    },
+                    {
+                        "recognition": "OCR",
+                        "roi": [
+                            260,
+                            130,
+                            820,
+                            120
+                        ],
+                        "expected": [
+                            "体力不足",
+                            "體力不足",
+                            "スタミナ.*不足",
+                            "スタミナが足り",
+                            "Not enough Stamina",
+                            "Insufficient Stamina"
+                        ]
+                    },
+                    {
                         "recognition": "OCR",
                         "expected": "DP"
                     }
@@ -585,6 +635,7 @@
             "threshold": 0.999
         },
         "next": [
+            "Global.AutoCombat.PreDrink",
             "Global.AutoCombat.Filter",
             "Global.AutoCombat.SelectSupportInfo"
         ]

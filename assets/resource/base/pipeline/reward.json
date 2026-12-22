@@ -195,7 +195,7 @@
     },
     "Reward.Entry": {
         "next": [
-            "Reward.SpecialDaily.Entry"
+            "Reward.Claim.Entry"
         ]
     },
     "Reward.Claim.Entry": {

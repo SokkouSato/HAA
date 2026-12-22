@@ -386,12 +386,7 @@
                                            FontSize="{StaticResource HaaFontBody}"
                                            FontWeight="SemiBold"
                                            Foreground="{DynamicResource HaaTextPrimaryBrush}" />
-                                <controls:HelpBadge HelpText="右键任意非队长槽位可设为助战位。" />
-                                <TextBlock Text="请务必确保选择的角色已拥有，否则战斗将出错"
-                                           FontSize="{StaticResource HaaFontCaption}"
-                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                           VerticalAlignment="Center"
-                                           Margin="12,0,0,0" />
+                                <controls:HelpBadge HelpText="右键任意非队长槽位可设为助战位。请务必确保所选角色已拥有，否则编队或战斗将出错。" />
                             </StackPanel>
                             <TextBlock Grid.Column="2"
                                        Text="替补位"

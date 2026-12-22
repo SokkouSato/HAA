@@ -279,6 +279,73 @@ public sealed class LogItemViewModel : ObservableObject
     }
 }
 
+public enum LogRunCardStatus
+{
+    Running,
+    Succeeded,
+    Failed,
+    Stopped
+}
+
+public sealed class LogRunCard : ObservableObject
+{
+    private string _headerTitle;
+    private LogRunCardStatus _status;
+    private string _durationText;
+
+    public string HeaderTitle
+    {
+        get => _headerTitle;
+        internal set => SetProperty(ref _headerTitle, value);
+    }
+
+    public LogRunCardStatus Status
+    {
+        get => _status;
+        internal set
+        {
+            if (SetProperty(ref _status, value))
+            {
+                OnPropertyChanged(nameof(IsCompleted));
+                OnPropertyChanged(nameof(StatusText));
+            }
+        }
+    }
+
+    public bool IsCompleted => _status != LogRunCardStatus.Running;
+
+    public string StatusText => _status switch
+    {
+        LogRunCardStatus.Succeeded => "已完成",
+        LogRunCardStatus.Failed => "失败",
+        LogRunCardStatus.Stopped => "已停止",
+        _ => "运行中"
+    };
+
+    public string DurationText
+    {
+        get => _durationText;
+        internal set
+        {
+            if (SetProperty(ref _durationText, value))
+                OnPropertyChanged(nameof(HasDuration));
+        }
+    }
+
+    public bool HasDuration => !string.IsNullOrWhiteSpace(_durationText);
+
+    internal bool HasErrors { get; set; }
+
+    public ObservableCollection<LogItemViewModel> Entries { get; } = [];
+
+    public LogRunCard(string headerTitle, LogRunCardStatus status = LogRunCardStatus.Running, string durationText = "")
+    {
+        _headerTitle = headerTitle;
+        _status = status;
+        _durationText = durationText;
+    }
+}
+
 /// <summary>
 /// Tab 1 ("一键长草") three-column ViewModel.
 /// Strictly enforces UI-thread mutations, in-place option diffing (never clearing ComboBox parent during callback),
@@ -355,6 +422,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
     public ObservableCollection<NamedOption> CombatPresetChoices { get; } = [];
     public ObservableCollection<NamedOption> CombatScriptChoices { get; } = [];
     public ObservableCollection<LogItemViewModel> VisibleLogs { get; } = [];
+    public ObservableCollection<LogRunCard> LogCards { get; } = [];
+    public bool HasLogs => VisibleLogs.Count > 0;
     public IReadOnlyList<InterfaceTaskConfig> TaskTemplates => _interfaceDoc.Tasks;
     private List<string> _presetFileNames = [];
     private string _selectedCombatPresetFile = "";
@@ -1564,6 +1633,228 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         var removed = VisibleLogs[0];
         UnregisterVisiblePreview(removed.PreviewId, removed);
         VisibleLogs.RemoveAt(0);
+        RemoveItemFromOldestCard(removed);
+        if (VisibleLogs.Count == 0)
+            OnPropertyChanged(nameof(HasLogs));
+    }
+
+    private void RemoveItemFromOldestCard(LogItemViewModel removed)
+    {
+        if (LogCards.Count == 0)
+            return;
+
+        if (removed.IsSectionDivider)
+        {
+            while (LogCards.Count > 1 && LogCards[0].Entries.Count == 0)
+                LogCards.RemoveAt(0);
+            if (VisibleLogs.Count == 0)
+                LogCards.Clear();
+            return;
+        }
+
+        for (int i = 0; i < LogCards.Count; i++)
+        {
+            var card = LogCards[i];
+            if (card.Entries.Count > 0 && ReferenceEquals(card.Entries[0], removed))
+            {
+                card.Entries.RemoveAt(0);
+                if (card.Entries.Count == 0 && (LogCards.Count > 1 || VisibleLogs.Count == 0))
+                    LogCards.RemoveAt(i);
+                return;
+            }
+            if (card.Entries.Remove(removed))
+            {
+                if (card.Entries.Count == 0 && (LogCards.Count > 1 || VisibleLogs.Count == 0))
+                    LogCards.RemoveAt(i);
+                return;
+            }
+        }
+    }
+
+    private static bool IsTaskStartRecord(StoredLogRecord record)
+        => record.IsSectionDivider ||
+           record.Message.StartsWith("开始任务：", StringComparison.Ordinal);
+
+    private static string ExtractTaskCardTitle(string message)
+    {
+        var trimmed = (message ?? "").Trim();
+        const string prefix = "开始任务：";
+        if (trimmed.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var title = trimmed[prefix.Length..].Trim();
+            if (!string.IsNullOrEmpty(title))
+                return title;
+        }
+        return string.IsNullOrEmpty(trimmed) ? "任务日志" : trimmed;
+    }
+
+    private static bool TryGetTaskTerminalStatus(StoredLogRecord record, out LogRunCardStatus status)
+    {
+        var msg = record.Message ?? "";
+        if (msg.StartsWith("完成任务：", StringComparison.Ordinal))
+        {
+            status = LogRunCardStatus.Succeeded;
+            return true;
+        }
+        if (msg.StartsWith("任务失败：", StringComparison.Ordinal))
+        {
+            status = LogRunCardStatus.Failed;
+            return true;
+        }
+        if (msg.StartsWith("任务已停止：", StringComparison.Ordinal))
+        {
+            status = LogRunCardStatus.Stopped;
+            return true;
+        }
+        status = LogRunCardStatus.Running;
+        return false;
+    }
+
+    private static bool TryGetRunSummaryStatus(StoredLogRecord record, out LogRunCardStatus status)
+    {
+        var msg = (record.Message ?? "").Trim();
+        if (msg == "全部任务执行完成。")
+        {
+            status = LogRunCardStatus.Succeeded;
+            return true;
+        }
+        if (msg == "部分任务执行失败。")
+        {
+            status = LogRunCardStatus.Failed;
+            return true;
+        }
+        if (msg is "任务已由用户手动停止。" or "任务已停止。")
+        {
+            status = LogRunCardStatus.Stopped;
+            return true;
+        }
+        status = LogRunCardStatus.Running;
+        return false;
+    }
+
+    private static bool IsPreflightOrFatalTerminalRecord(StoredLogRecord record)
+    {
+        if (record.Level != LogLevel.Error && record.Level != LogLevel.Warning)
+            return false;
+        var msg = record.Message ?? "";
+        return msg.StartsWith("未勾选任何任务", StringComparison.Ordinal) ||
+               msg.Contains("参数校验失败：", StringComparison.Ordinal) ||
+               msg.StartsWith("已勾选任务的模板均缺失", StringComparison.Ordinal) ||
+               msg.StartsWith("未找到可执行的任务", StringComparison.Ordinal) ||
+               msg.StartsWith("未找到可用的 ADB", StringComparison.Ordinal) ||
+               msg.StartsWith("interface.json 未定义", StringComparison.Ordinal) ||
+               msg.StartsWith("缺少资源目录：", StringComparison.Ordinal) ||
+               msg.StartsWith("MaaResource 加载失败", StringComparison.Ordinal) ||
+               msg.StartsWith("未找到 Python 运行时", StringComparison.Ordinal) ||
+               msg.StartsWith("Python Agent 握手超时", StringComparison.Ordinal) ||
+               msg.StartsWith("设备连接失败：", StringComparison.Ordinal) ||
+               msg.StartsWith("执行异常：", StringComparison.Ordinal);
+    }
+
+    private static bool IsPreambleMessage(string msg)
+        => msg.StartsWith("加载资源包：", StringComparison.Ordinal) ||
+           msg.StartsWith("启动 Python Agent", StringComparison.Ordinal) ||
+           msg.StartsWith("Python Agent 已连接", StringComparison.Ordinal) ||
+           msg.StartsWith("连接 ADB：", StringComparison.Ordinal) ||
+           msg.StartsWith("连接设备：", StringComparison.Ordinal) ||
+           msg.StartsWith("设备已连接：", StringComparison.Ordinal) ||
+           msg.StartsWith("启用雷电", StringComparison.Ordinal) ||
+           msg.StartsWith("启用 MuMu", StringComparison.Ordinal) ||
+           msg.StartsWith("已开启雷电", StringComparison.Ordinal) ||
+           msg.StartsWith("已开启 MuMu", StringComparison.Ordinal) ||
+           msg.StartsWith("首次连接失败", StringComparison.Ordinal) ||
+           msg.StartsWith("ADB 连接失败", StringComparison.Ordinal) ||
+           msg.StartsWith("等待模拟器启动", StringComparison.Ordinal) ||
+           msg.StartsWith("执行开始前脚本：", StringComparison.Ordinal);
+
+    private static string InferFallbackCardTitle(StoredLogRecord record)
+    {
+        if (IsPreambleMessage(record.Message ?? ""))
+            return "运行准备";
+        return record.Source switch
+        {
+            "Update" => "更新通知",
+            "Schedule" => "定时任务",
+            "Config" => "配置状态",
+            "Integrity" => "完整性检查",
+            _ => "运行日志"
+        };
+    }
+
+    private bool CanCompactWithLastVisible(StoredLogRecord record)
+    {
+        if (!CompactLogs || record.IsSectionDivider || VisibleLogs.Count == 0)
+            return false;
+        if (LogCards.Count > 0 && LogCards[^1].IsCompleted)
+            return false;
+        var last = VisibleLogs[^1];
+        return !last.IsSectionDivider &&
+               last.Level == record.Level &&
+               string.Equals(last.Message, record.Message, StringComparison.Ordinal);
+    }
+
+    private void AppendItemToLogCards(StoredLogRecord record, LogItemViewModel item)
+    {
+        if (IsTaskStartRecord(record))
+        {
+            if (LogCards.Count > 0)
+            {
+                var prev = LogCards[^1];
+                if (!prev.IsCompleted)
+                    prev.Status = prev.HasErrors ? LogRunCardStatus.Failed : LogRunCardStatus.Succeeded;
+            }
+
+            var newCard = new LogRunCard(ExtractTaskCardTitle(record.Message), LogRunCardStatus.Running);
+            if (!record.IsSectionDivider)
+                newCard.Entries.Add(item);
+            LogCards.Add(newCard);
+            return;
+        }
+
+        if (TryGetRunSummaryStatus(record, out var summaryStatus))
+        {
+            LogRunCard card;
+            if (LogCards.Count > 0)
+            {
+                card = LogCards[^1];
+            }
+            else
+            {
+                card = new LogRunCard(InferFallbackCardTitle(record), summaryStatus);
+                LogCards.Add(card);
+            }
+
+            card.Entries.Add(item);
+            if (!card.IsCompleted)
+                card.Status = summaryStatus;
+            return;
+        }
+
+        LogRunCard target;
+        if (LogCards.Count == 0 || LogCards[^1].IsCompleted)
+        {
+            target = new LogRunCard(InferFallbackCardTitle(record), LogRunCardStatus.Running);
+            LogCards.Add(target);
+        }
+        else
+        {
+            target = LogCards[^1];
+        }
+
+        target.Entries.Add(item);
+        if (record.Level == LogLevel.Error)
+            target.HasErrors = true;
+
+        if (TryGetTaskTerminalStatus(record, out var taskTermStatus))
+        {
+            if (!string.IsNullOrWhiteSpace(record.DurationText))
+                target.DurationText = record.DurationText;
+            target.Status = taskTermStatus;
+        }
+        else if (IsPreflightOrFatalTerminalRecord(record))
+        {
+            target.Status = LogRunCardStatus.Failed;
+        }
     }
 
     private void RemoveCachedPreview(long previewId)
@@ -1658,27 +1949,28 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         }
 
         var fmt = _configStore.Current.Ui.LogDateFormat;
-        if (CompactLogs && !record.IsSectionDivider && VisibleLogs.Count > 0)
+        if (CanCompactWithLastVisible(record))
         {
             var last = VisibleLogs[^1];
-            if (!last.IsSectionDivider && last.Level == record.Level && string.Equals(last.Message, record.Message, StringComparison.Ordinal))
+            var prevPreviewId = last.PreviewId;
+            last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail, hadNewerThumbnail: record.PreviewId.HasValue);
+            if (last.PreviewId != prevPreviewId)
             {
-                var prevPreviewId = last.PreviewId;
-                last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail, hadNewerThumbnail: record.PreviewId.HasValue);
-                if (last.PreviewId != prevPreviewId)
-                {
-                    UnregisterVisiblePreview(prevPreviewId, last);
-                    RegisterVisiblePreview(last);
-                }
-                if (_isLogViewPinnedToBottom)
-                    TrimOldThumbnails();
-                return;
+                UnregisterVisiblePreview(prevPreviewId, last);
+                RegisterVisiblePreview(last);
             }
+            if (_isLogViewPinnedToBottom)
+                TrimOldThumbnails();
+            return;
         }
 
+        var wasEmpty = VisibleLogs.Count == 0;
         var item = CreateLogItemViewModel(record, cachedPreview, fmt);
         VisibleLogs.Add(item);
+        AppendItemToLogCards(record, item);
         RegisterVisiblePreview(item);
+        if (wasEmpty)
+            OnPropertyChanged(nameof(HasLogs));
         var activeCap = _isLogViewPinnedToBottom ? DefaultVisibleLogCap : UnpinnedVisibleLogCeiling;
         while (VisibleLogs.Count > activeCap)
             RemoveOldestVisibleLog();
@@ -1693,6 +1985,7 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
 
         _visibleLogByPreviewId.Clear();
         VisibleLogs.Clear();
+        LogCards.Clear();
         var fmt = _configStore.Current.Ui.LogDateFormat;
         foreach (var record in _rawLogs)
         {
@@ -1703,25 +1996,24 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
             if (record.PreviewId is long pid)
                 TryGetCachedPreview(pid, out cachedPreview, touchLru: false);
 
-            if (CompactLogs && !record.IsSectionDivider && VisibleLogs.Count > 0)
+            if (CanCompactWithLastVisible(record))
             {
                 var last = VisibleLogs[^1];
-                if (!last.IsSectionDivider && last.Level == record.Level && string.Equals(last.Message, record.Message, StringComparison.Ordinal))
+                var prevPreviewId = last.PreviewId;
+                last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail, hadNewerThumbnail: record.PreviewId.HasValue);
+                if (last.PreviewId != prevPreviewId)
                 {
-                    var prevPreviewId = last.PreviewId;
-                    last.IncrementRepeat(cachedPreview?.PreviewId, cachedPreview?.Thumbnail, hadNewerThumbnail: record.PreviewId.HasValue);
-                    if (last.PreviewId != prevPreviewId)
-                    {
-                        UnregisterVisiblePreview(prevPreviewId, last);
-                        RegisterVisiblePreview(last);
-                    }
-                    continue;
+                    UnregisterVisiblePreview(prevPreviewId, last);
+                    RegisterVisiblePreview(last);
                 }
+                continue;
             }
             var item = CreateLogItemViewModel(record, cachedPreview, fmt);
             VisibleLogs.Add(item);
+            AppendItemToLogCards(record, item);
             RegisterVisiblePreview(item);
         }
+        OnPropertyChanged(nameof(HasLogs));
         TrimOldThumbnails();
     }
 
@@ -1791,6 +2083,8 @@ public sealed class TaskQueueViewModel : ObservableObject, IDropTarget
         _rawLogs.Clear();
         TrimPreviewCacheToCap(0);
         VisibleLogs.Clear();
+        LogCards.Clear();
+        OnPropertyChanged(nameof(HasLogs));
         _dialogs.ShowToast("HAA", "已清空运行日志", systemNotify: false);
     }
 

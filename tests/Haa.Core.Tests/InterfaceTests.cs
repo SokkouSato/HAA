@@ -19,7 +19,7 @@ public static class InterfaceTests
             Assert.Equal("HAA", zh.Name);
             Assert.Equal(5, zh.Tasks.Count);
             Assert.Equal(4, zh.Resources.Count);
-            Assert.Equal(42, zh.Options.Count);
+            Assert.Equal(24, zh.Options.Count);
             Assert.NotNull(zh.Agent);
             Assert.Equal("HAA", zh.Agent!.Identifier);
             // $start_game must expand via interface_zh.json
@@ -34,7 +34,9 @@ public static class InterfaceTests
             {
                 var locDoc = loader.Load(assetsDir, lang);
                 Assert.False(locDoc.Tasks[0].Label.StartsWith('$'), $"Unexpanded task label in {lang}");
-                Assert.False(locDoc.Options["special_daily_experience_select_support"].Label.StartsWith('$'), $"Unexpanded special_daily label in {lang}");
+                Assert.False(locDoc.Options["use_AP_potion"].Label.StartsWith('$'), $"Unexpanded use_AP_potion label in {lang}");
+                Assert.False(locDoc.Options["claim_event_missions"].Label.StartsWith('$'), $"Unexpanded claim_event_missions label in {lang}");
+                Assert.False(locDoc.Options.ContainsKey("check_special_daily"), $"Obsolete check_special_daily option must be removed in {lang}");
             }
 
             var en = loader.Load(assetsDir, "en_us");
@@ -61,7 +63,7 @@ public static class InterfaceTests
                 },
                 ["use_AP_potion"] = new OptionValue
                 {
-                    Inputs = new Dictionary<string, string> { ["全体力"] = "1", ["半体力"] = "2", ["小体力"] = "3" }
+                    Inputs = new Dictionary<string, string> { ["目标补充体力"] = "120" }
                 },
                 ["select_team"] = new OptionValue
                 {
@@ -139,6 +141,29 @@ public static class InterfaceTests
             var countParam = result.PipelineOverride["Global.AutoCombat.Count"]?["action"]?["param"]?["custom_action_param"];
             Assert.NotNull(countParam);
             Assert.Equal(12, countParam!.GetValue<int>());
+
+            // Check target_ap int override from use_AP_potion
+            var preDrinkTargetAp = result.PipelineOverride["Global.AutoCombat.PreDrink"]?["action"]?["param"]?["custom_action_param"]?["target_ap"];
+            var drink1TargetAp = result.PipelineOverride["Global.AutoCombat.Drink1"]?["action"]?["param"]?["custom_action_param"]?["target_ap"];
+            Assert.NotNull(preDrinkTargetAp);
+            Assert.NotNull(drink1TargetAp);
+            Assert.Equal(120, preDrinkTargetAp!.GetValue<int>());
+            Assert.Equal(120, drink1TargetAp!.GetValue<int>());
+
+            // Legacy saved AP potion keys (全体力/半体力/小体力) must safely fall back to target_ap=0 without errors
+            var legacySaved = new Dictionary<string, OptionValue>(StringComparer.Ordinal)
+            {
+                ["choose_stage_AP"] = new OptionValue { Value = "金币n3" },
+                ["use_AP_potion"] = new OptionValue
+                {
+                    Inputs = new Dictionary<string, string> { ["全体力"] = "1", ["半体力"] = "2", ["小体力"] = "3" }
+                },
+            };
+            var legacyRes = OptionCompiler.CompileTaskOverride(doc, "体力作战", legacySaved);
+            Assert.Equal(0, legacyRes.ValidationErrors.Count, string.Join("; ", legacyRes.ValidationErrors));
+            var legacyTargetAp = legacyRes.PipelineOverride["Global.AutoCombat.Drink1"]?["action"]?["param"]?["custom_action_param"]?["target_ap"];
+            Assert.NotNull(legacyTargetAp);
+            Assert.Equal(0, legacyTargetAp!.GetValue<int>());
 
             // Check bool override from select_support_fast = No
             var fastParam = result.PipelineOverride["Global.AutoCombat.SelectSupportInfo"]?["action"]?["param"]?["custom_action_param"]?["select_support_fast"];

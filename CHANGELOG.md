@@ -6,6 +6,37 @@
 
 <!-- 合并变更时在此补充用户可感知的变化。发版时保留“未发布”模块并更新文末链接。 -->
 
+## [2.2.0-canary.6] - 2026-12-22
+
+资源 `v1.0.10` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.6) - [完整包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.6/HAA-2.2.0-canary.6-win-x64.zip) - [资源包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.6/HAA-resource-v1.0.10.zip)
+
+### 变更
+
+- 体力药设置改为直接输入「目标补充体力」，自动按小体力、半体力、全体力顺序使用，并在日志中播报剩余体力库存（资源版本相应递增至 `v1.0.10`）。
+- 运行日志改为按每次完整任务独立分卡展示，并优化体力作战自定义刷取与多输入框布局体验。
+- 统一实时监测与调试清理等小工具详情页风格，清理多余小字说明并统一移除 `·` 符号。
+
+### 移除
+
+- 移除已结束的十周年每日奖励检查选项及相关流程。
+
+> **提示**　建议先备份 `config` 和 `data`，解压到新目录试用。
+
+## [2.2.0-canary.5] - 2026-12-21
+
+资源 `v1.0.9` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.5) - [完整包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.5/HAA-2.2.0-canary.5-win-x64.zip) - [资源包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.5/HAA-resource-v1.0.9.zip)
+
+### 新增
+
+- 小工具支持按设备、维护和角色分类筛选与搜索，心动角色榜单改为独立窗口打开。
+- 心动角色榜单支持直接导出 PNG 图片。
+
+### 移除
+
+- 移除心动角色榜单旧版存档导入和导出。
+
+> **提示**　建议先备份 `config` 和 `data`，解压到新目录试用。
+
 ## [2.2.0-canary.4] - 2026-12-21
 
 资源 `v1.0.9` - [发布说明](https://github.com/SokkouSato/HAA/releases/tag/v2.2.0-canary.4) - [完整包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.4/HAA-2.2.0-canary.4-win-x64.zip) - [资源包](https://github.com/SokkouSato/HAA/releases/download/v2.2.0-canary.4/HAA-resource-v1.0.9.zip)
@@ -176,7 +207,9 @@
 
 - 现在战斗前体力补给失败时会返回主页。
 
-[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.4...main
+[未发布]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.6...main
+[2.2.0-canary.6]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.5...v2.2.0-canary.6
+[2.2.0-canary.5]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.4...v2.2.0-canary.5
 [2.2.0-canary.4]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.3...v2.2.0-canary.4
 [2.2.0-canary.3]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.2...v2.2.0-canary.3
 [2.2.0-canary.2]: https://github.com/SokkouSato/HAA/compare/v2.2.0-canary.1...v2.2.0-canary.2

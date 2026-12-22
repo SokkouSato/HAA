@@ -63,7 +63,18 @@ public sealed class LiveMonitorToolViewModel : ObservableObject, IToolboxTool
     public AsyncRelayCommand CaptureScreenshotCommand { get; }
     public RelayCommand SaveScreenshotCommand { get; }
 
-    public string CurrentTargetSummary => _connection.DisplaySummary;
+    public string CurrentTargetSummary
+    {
+        get
+        {
+            var addr = (_connection.Address ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(addr))
+                return "未配置设备";
+
+            var preset = (_connection.PresetName ?? "").Trim();
+            return string.IsNullOrWhiteSpace(preset) ? addr : $"{preset} - {addr}";
+        }
+    }
 
     public string LockedTargetSummary
     {

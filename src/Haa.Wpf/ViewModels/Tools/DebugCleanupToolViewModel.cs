@@ -23,7 +23,7 @@ public sealed class DebugCleanupToolViewModel : ObservableObject, IToolboxTool
     private int _overrideMaxImages;
     private bool _isCleaning;
     private string _cleanupStatus = "";
-    private string _directoryStatsSummary = "点击刷新查看 debug / logs 目录占用。";
+    private string _directoryStatsSummary = "点击刷新查看目录占用";
     private CancellationTokenSource? _statsCts;
     private int _disposed;
 

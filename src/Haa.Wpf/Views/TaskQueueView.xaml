@@ -1,6 +1,7 @@
 <UserControl x:Class="Haa.Wpf.Views.TaskQueueView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:hc="https://handyorg.github.io/handycontrol"
              xmlns:dd="urn:gong-wpf-dragdrop"
              xmlns:runner="clr-namespace:Haa.Core.Runner;assembly=Haa.Core"
              xmlns:vm="clr-namespace:Haa.Wpf.ViewModels"
@@ -537,196 +538,246 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- 2B: Select Team (Top) -> Combat Preset Picker -> Auto Combat -> Schema Options -->
+                        <!-- 2B: Schema Options (Stage / Custom Material / Potions) -> Team & Combat Section -->
                         <StackPanel Visibility="{Binding IsTaskOptionsPanelVisible, Converter={StaticResource BoolToVis}}">
-                            <Border Visibility="{Binding IsCombatTaskSelected, Converter={StaticResource BoolToVis}}"
-                                    Background="Transparent"
-                                    BorderThickness="0"
-                                    Padding="0,0,0,10">
-                                <StackPanel>
-                                    <!-- Top Priority: Select Team before Combat Preset -->
-                                    <StackPanel DataContext="{Binding CombatTeamField}"
-                                                Visibility="{Binding DataContext.CombatTeamField, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource NullToVis}}"
-                                                Margin="0,0,0,10">
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                            <TextBlock Text="{Binding Label}"
-                                                       FontSize="{StaticResource HaaFontBody}"
-                                                       FontWeight="Medium"
-                                                       Foreground="{DynamicResource HaaTextPrimaryBrush}"
-                                                       VerticalAlignment="Center" />
-                                            <controls:HelpBadge HelpText="实机顺序：借助战 → 切换至此处指定的队伍（留空则沿用当前队伍）→ 再按下方「战斗配队方案」重编队伍。" />
-                                        </StackPanel>
-                                        <ItemsControl ItemsSource="{Binding InputItems}">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate DataType="{x:Type vm:OptionInputItemViewModel}">
-                                                    <StackPanel Margin="0,0,0,2">
-                                                        <StackPanel Orientation="Horizontal"
-                                                                    Margin="0,0,0,3"
-                                                                    Visibility="{Binding ShowLabel, Converter={StaticResource BoolToVis}}">
-                                                            <TextBlock Text="{Binding Label}"
-                                                                       FontSize="{StaticResource HaaFontBody}"
-                                                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                                                       VerticalAlignment="Center" />
-                                                            <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
-                                                        </StackPanel>
-                                                        <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
-                                                                 Padding="6,4" />
-                                                        <TextBlock Text="{Binding ValidationError}"
-                                                                   Visibility="{Binding HasValidationError, Converter={StaticResource BoolToVis}}"
-                                                                   FontSize="{StaticResource HaaFontCaption}"
-                                                                   Foreground="{DynamicResource HaaLogErrorBrush}"
-                                                                   Margin="0,2,0,0" />
-                                                    </StackPanel>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                    </StackPanel>
-
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                        <TextBlock Text="战斗配队方案"
-                                                   FontSize="{StaticResource HaaFontBody}"
-                                                   FontWeight="Medium"
-                                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
-                                                   VerticalAlignment="Center" />
-                                        <controls:HelpBadge HelpText="选用在顶部「战斗配队」页面保存的方案（会在选择队伍后重编角色、助战与 AR）；选择「不使用」则直接沿用上方所选队伍。" />
-                                    </StackPanel>
-                                    <ComboBox ItemsSource="{Binding CombatPresetChoices}"
-                                              SelectedValue="{Binding SelectedCombatPresetFile, Mode=TwoWay}"
-                                              SelectedValuePath="Key"
-                                              DisplayMemberPath="Label"
-                                              Margin="0,0,0,10" />
-
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                        <TextBlock Text="自动战斗"
-                                                   FontSize="{StaticResource HaaFontBody}"
-                                                   FontWeight="Medium"
-                                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
-                                                   VerticalAlignment="Center" />
-                                        <controls:HelpBadge HelpText="已支持 Python Agent 自动战斗。默认跟随配队方案：若方案在「战斗配队 / 高级」中配置了战斗动作脚本则由 Python Agent 执行，否则开启游戏官方自动作战；也可强制官方自动或单独指定脚本。" />
-                                    </StackPanel>
-                                    <ComboBox ItemsSource="{Binding CombatScriptChoices}"
-                                              SelectedValue="{Binding SelectedCombatScript, Mode=TwoWay}"
-                                              SelectedValuePath="Key"
-                                              DisplayMemberPath="Label" />
-                                </StackPanel>
-                            </Border>
-
                             <ItemsControl ItemsSource="{Binding ActiveOptionFields}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate DataType="{x:Type vm:OptionFieldViewModel}">
-                                    <Border Margin="{Binding IndentMargin}">
-                                        <Border.Style>
-                                            <Style TargetType="Border">
-                                                <Setter Property="Background" Value="Transparent" />
-                                                <Setter Property="BorderBrush" Value="Transparent" />
-                                                <Setter Property="BorderThickness" Value="0" />
-                                                <Setter Property="Padding" Value="0,2,0,4" />
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsNested}" Value="True">
-                                                        <Setter Property="BorderBrush" Value="{DynamicResource HaaBorderBrush}" />
-                                                        <Setter Property="BorderThickness" Value="2,0,0,0" />
-                                                        <Setter Property="Padding" Value="10,4,0,4" />
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding IsShow}" Value="True">
-                                                        <Setter Property="Padding" Value="0,4" />
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Border.Style>
-                                        <StackPanel>
-                                            <!-- Select Option -->
-                                            <StackPanel Visibility="{Binding IsSelect, Converter={StaticResource BoolToVis}}">
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                                    <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:OptionFieldViewModel}">
+                                        <Border Margin="{Binding IndentMargin}">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent" />
+                                                    <Setter Property="BorderBrush" Value="Transparent" />
+                                                    <Setter Property="BorderThickness" Value="0" />
+                                                    <Setter Property="CornerRadius" Value="0" />
+                                                    <Setter Property="Padding" Value="0,1,0,2" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsNested}" Value="True">
+                                                            <Setter Property="Background" Value="{DynamicResource HaaSubtleSurfaceBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource HaaBorderBrush}" />
+                                                            <Setter Property="BorderThickness" Value="1" />
+                                                            <Setter Property="CornerRadius" Value="6" />
+                                                            <Setter Property="Padding" Value="10,8" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsShow}" Value="True">
+                                                            <Setter Property="Padding" Value="0,4" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <StackPanel>
+                                                <!-- Select Option -->
+                                                <StackPanel Visibility="{Binding IsSelect, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                        <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                        <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                    </StackPanel>
+                                                    <ComboBox ItemsSource="{Binding DisplayCases}"
+                                                              SelectedValue="{Binding SelectedCase, Mode=TwoWay}"
+                                                              SelectedValuePath="Key"
+                                                              DisplayMemberPath="Label" />
+                                                </StackPanel>
+
+                                                <!-- Switch Option -->
+                                                <StackPanel Orientation="Horizontal" Visibility="{Binding IsSwitch, Converter={StaticResource BoolToVis}}">
+                                                    <CheckBox IsChecked="{Binding SwitchChecked, Mode=TwoWay}"
+                                                              Content="{Binding Label}"
+                                                              FontSize="{StaticResource HaaFontBody}"
+                                                              Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                                              VerticalAlignment="Center" />
                                                     <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
                                                 </StackPanel>
-                                                <ComboBox ItemsSource="{Binding Cases}"
-                                                          SelectedValue="{Binding SelectedCase, Mode=TwoWay}"
-                                                          SelectedValuePath="Name"
-                                                          DisplayMemberPath="Label" />
-                                            </StackPanel>
 
-                                            <!-- Switch Option -->
-                                            <StackPanel Orientation="Horizontal" Visibility="{Binding IsSwitch, Converter={StaticResource BoolToVis}}">
-                                                <CheckBox IsChecked="{Binding SwitchChecked, Mode=TwoWay}"
-                                                          Content="{Binding Label}"
-                                                          FontSize="{StaticResource HaaFontBody}"
-                                                          Foreground="{DynamicResource HaaTextPrimaryBrush}"
-                                                          VerticalAlignment="Center" />
-                                                <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
-                                            </StackPanel>
-
-                                            <!-- Checkbox Option -->
-                                            <StackPanel Visibility="{Binding IsCheckbox, Converter={StaticResource BoolToVis}}">
-                                                <StackPanel Orientation="Horizontal"
-                                                            Margin="0,0,0,4"
-                                                            Visibility="{Binding ShowCheckboxHeader, Converter={StaticResource BoolToVis}}">
-                                                    <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
-                                                    <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
-                                                </StackPanel>
-                                                <ItemsControl ItemsSource="{Binding CheckboxItems}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <StackPanel Orientation="Horizontal" Margin="0,2">
-                                                                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}"
-                                                                          Content="{Binding Label}"
-                                                                          Foreground="{DynamicResource HaaTextPrimaryBrush}" />
-                                                                <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
-                                                            </StackPanel>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </StackPanel>
-
-                                            <!-- Input Option -->
-                                            <StackPanel Visibility="{Binding IsInput, Converter={StaticResource BoolToVis}}">
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                                    <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
-                                                    <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
-                                                </StackPanel>
-                                                <ItemsControl ItemsSource="{Binding InputItems}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate>
-                                                            <StackPanel Margin="0,3">
-                                                                <StackPanel Orientation="Horizontal"
-                                                                            Margin="0,0,0,2"
-                                                                            Visibility="{Binding ShowLabel, Converter={StaticResource BoolToVis}}">
-                                                                    <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontCaption}" Foreground="{DynamicResource HaaTextSecondaryBrush}" VerticalAlignment="Center" />
+                                                <!-- Checkbox Option -->
+                                                <StackPanel Visibility="{Binding IsCheckbox, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel Orientation="Horizontal"
+                                                                Margin="0,0,0,4"
+                                                                Visibility="{Binding ShowCheckboxHeader, Converter={StaticResource BoolToVis}}">
+                                                        <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                        <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                    </StackPanel>
+                                                    <ItemsControl ItemsSource="{Binding CheckboxItems}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <StackPanel Orientation="Horizontal" Margin="0,2">
+                                                                    <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                                                              Content="{Binding Label}"
+                                                                              Foreground="{DynamicResource HaaTextPrimaryBrush}" />
                                                                     <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
                                                                 </StackPanel>
-                                                                <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
-                                                                         Visibility="{Binding IsPresetFileInput, Converter={StaticResource InvBoolToVis}}"
-                                                                         Padding="6,4" />
-                                                                <ComboBox ItemsSource="{Binding PresetChoices}"
-                                                                          Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                                          IsEditable="True"
-                                                                          Visibility="{Binding IsPresetFileInput, Converter={StaticResource BoolToVis}}" />
-                                                                <TextBlock Text="{Binding ValidationError}"
-                                                                           Visibility="{Binding HasValidationError, Converter={StaticResource BoolToVis}}"
-                                                                           Foreground="{DynamicResource HaaDangerBrush}"
-                                                                           FontSize="{StaticResource HaaFontCaption}" Margin="0,2,0,0" />
-                                                            </StackPanel>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </StackPanel>
-
-                                            <!-- Show Option -->
-                                            <StackPanel Visibility="{Binding IsShow, Converter={StaticResource BoolToVis}}">
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                                    <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
-                                                    <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
                                                 </StackPanel>
-                                                <TextBlock Text="{Binding ShowDisplayText}"
-                                                           FontSize="{StaticResource HaaFontBody}"
-                                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                                           TextWrapping="Wrap" />
+
+                                                <!-- Input Option -->
+                                                <StackPanel Visibility="{Binding IsInput, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                        <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                        <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                    </StackPanel>
+
+                                                    <!-- Compact Multi-Column Numeric Grid (e.g. AP Potions: 全体力 / 半体力 / 微体力) -->
+                                                    <ItemsControl ItemsSource="{Binding InputItems}"
+                                                                  Margin="0,0,-6,0"
+                                                                  Visibility="{Binding IsCompactNumericGrid, Converter={StaticResource BoolToVis}}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <UniformGrid Columns="{Binding CompactGridColumns}" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate DataType="{x:Type vm:OptionInputItemViewModel}">
+                                                                <StackPanel Margin="0,2,6,2">
+                                                                    <StackPanel Orientation="Horizontal"
+                                                                                Margin="0,0,0,3"
+                                                                                Visibility="{Binding ShowLabel, Converter={StaticResource BoolToVis}}">
+                                                                        <TextBlock Text="{Binding DisplayLabel}"
+                                                                                   FontSize="{StaticResource HaaFontCaption}"
+                                                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                                   TextTrimming="CharacterEllipsis"
+                                                                                   VerticalAlignment="Center" />
+                                                                        <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                                    </StackPanel>
+                                                                    <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
+                                                                             hc:InfoElement.Placeholder="{Binding Placeholder}"
+                                                                             HorizontalContentAlignment="Center"
+                                                                             Padding="6,4" />
+                                                                    <TextBlock Text="{Binding ValidationError}"
+                                                                               Visibility="{Binding HasValidationError, Converter={StaticResource BoolToVis}}"
+                                                                               Foreground="{DynamicResource HaaDangerBrush}"
+                                                                               FontSize="{StaticResource HaaFontCaption}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,2,0,0" />
+                                                                </StackPanel>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+
+                                                    <!-- Standard Stacked Inputs (e.g. Custom Stage / Material Keywords / Play Times) -->
+                                                    <ItemsControl ItemsSource="{Binding InputItems}"
+                                                                  Visibility="{Binding IsCompactNumericGrid, Converter={StaticResource InvBoolToVis}}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate DataType="{x:Type vm:OptionInputItemViewModel}">
+                                                                <StackPanel Margin="0,3">
+                                                                    <StackPanel Orientation="Horizontal"
+                                                                                Margin="0,0,0,3"
+                                                                                Visibility="{Binding ShowLabel, Converter={StaticResource BoolToVis}}">
+                                                                        <TextBlock Text="{Binding DisplayLabel}"
+                                                                                   FontSize="{StaticResource HaaFontBody}"
+                                                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                                   VerticalAlignment="Center" />
+                                                                        <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                                    </StackPanel>
+                                                                    <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
+                                                                             hc:InfoElement.Placeholder="{Binding Placeholder}"
+                                                                             Visibility="{Binding IsPresetFileInput, Converter={StaticResource InvBoolToVis}}"
+                                                                             Padding="6,4" />
+                                                                    <ComboBox ItemsSource="{Binding PresetChoices}"
+                                                                              Text="{Binding Text, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                              IsEditable="True"
+                                                                              Visibility="{Binding IsPresetFileInput, Converter={StaticResource BoolToVis}}" />
+                                                                    <TextBlock Text="{Binding ValidationError}"
+                                                                               Visibility="{Binding HasValidationError, Converter={StaticResource BoolToVis}}"
+                                                                               Foreground="{DynamicResource HaaDangerBrush}"
+                                                                               FontSize="{StaticResource HaaFontCaption}"
+                                                                               TextWrapping="Wrap"
+                                                                               Margin="0,2,0,0" />
+                                                                </StackPanel>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+
+                                                <!-- Show Option -->
+                                                <StackPanel Visibility="{Binding IsShow, Converter={StaticResource BoolToVis}}">
+                                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                        <TextBlock Text="{Binding Label}" FontSize="{StaticResource HaaFontBody}" FontWeight="Medium" Foreground="{DynamicResource HaaTextPrimaryBrush}" VerticalAlignment="Center" />
+                                                        <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding ShowDisplayText}"
+                                                               FontSize="{StaticResource HaaFontBody}"
+                                                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                               TextWrapping="Wrap" />
+                                                </StackPanel>
                                             </StackPanel>
-                                        </StackPanel>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <!-- Combat Team / Preset / Auto-Combat Group -->
+                            <StackPanel Visibility="{Binding IsCombatTaskSelected, Converter={StaticResource BoolToVis}}"
+                                        Margin="0,2,0,8">
+                                <ContentControl Style="{StaticResource HaaLabeledDividerStyle}"
+                                                Content="配队与战斗"
+                                                Margin="0,4,0,10" />
+
+                                <StackPanel DataContext="{Binding CombatTeamField}"
+                                            Visibility="{Binding DataContext.CombatTeamField, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource NullToVis}}"
+                                            Margin="0,0,0,10">
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                        <TextBlock Text="{Binding Label}"
+                                                   FontSize="{StaticResource HaaFontBody}"
+                                                   FontWeight="Medium"
+                                                   Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <controls:HelpBadge HelpText="实机顺序：借助战 → 切换至此处指定的队伍（留空则沿用当前队伍）→ 再按下方「战斗配队方案」重编队伍。" />
+                                    </StackPanel>
+                                    <ItemsControl ItemsSource="{Binding InputItems}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:OptionInputItemViewModel}">
+                                                <StackPanel Margin="0,0,0,2">
+                                                    <StackPanel Orientation="Horizontal"
+                                                                Margin="0,0,0,3"
+                                                                Visibility="{Binding ShowLabel, Converter={StaticResource BoolToVis}}">
+                                                        <TextBlock Text="{Binding DisplayLabel}"
+                                                                   FontSize="{StaticResource HaaFontBody}"
+                                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                   VerticalAlignment="Center" />
+                                                        <controls:HelpBadge HelpText="{Binding HelpBadgeText}" />
+                                                    </StackPanel>
+                                                    <TextBox Text="{Binding Text, UpdateSourceTrigger=PropertyChanged}"
+                                                             hc:InfoElement.Placeholder="{Binding Placeholder}"
+                                                             Padding="6,4" />
+                                                    <TextBlock Text="{Binding ValidationError}"
+                                                               Visibility="{Binding HasValidationError, Converter={StaticResource BoolToVis}}"
+                                                               FontSize="{StaticResource HaaFontCaption}"
+                                                               Foreground="{DynamicResource HaaLogErrorBrush}"
+                                                               Margin="0,2,0,0" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <TextBlock Text="战斗配队方案"
+                                               FontSize="{StaticResource HaaFontBody}"
+                                               FontWeight="Medium"
+                                               Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                               VerticalAlignment="Center" />
+                                    <controls:HelpBadge HelpText="选用在顶部「战斗配队」页面保存的方案（会在选择队伍后重编角色、助战与 AR）；选择「不使用」则直接沿用上方所选队伍。" />
+                                </StackPanel>
+                                <ComboBox ItemsSource="{Binding CombatPresetChoices}"
+                                          SelectedValue="{Binding SelectedCombatPresetFile, Mode=TwoWay}"
+                                          SelectedValuePath="Key"
+                                          DisplayMemberPath="Label"
+                                          Margin="0,0,0,10" />
+
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <TextBlock Text="自动战斗"
+                                               FontSize="{StaticResource HaaFontBody}"
+                                               FontWeight="Medium"
+                                               Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                               VerticalAlignment="Center" />
+                                    <controls:HelpBadge HelpText="已支持 Python Agent 自动战斗。默认跟随配队方案：若方案在「战斗配队 / 高级」中配置了战斗动作脚本则由 Python Agent 执行，否则开启游戏官方自动作战；也可强制官方自动或单独指定脚本。" />
+                                </StackPanel>
+                                <ComboBox ItemsSource="{Binding CombatScriptChoices}"
+                                          SelectedValue="{Binding SelectedCombatScript, Mode=TwoWay}"
+                                          SelectedValuePath="Key"
+                                          DisplayMemberPath="Label" />
+                            </StackPanel>
                         </StackPanel>
 
                         <!-- 2C: Post-Action Combination Panel -->
@@ -786,13 +837,11 @@
             </Grid>
         </Border>
 
-        <!-- ==================== COLUMN 3: CARD LOG + STEP THUMBNAILS ==================== -->
+        <!-- ==================== COLUMN 3: PER-TASK RUN LOG CARDS ==================== -->
         <Border Grid.Column="4"
-                Background="{DynamicResource HaaSurfaceBrush}"
-                BorderBrush="{DynamicResource HaaBorderBrush}"
-                BorderThickness="1"
-                CornerRadius="8"
-                Padding="10">
+                Background="Transparent"
+                BorderThickness="0"
+                Padding="4,10,2,0">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -800,7 +849,7 @@
                 </Grid.RowDefinitions>
 
                 <!-- Log Toolbar -->
-                <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                <DockPanel Grid.Row="0" Margin="2,0,2,10">
                     <TextBlock DockPanel.Dock="Left"
                                Text="运行日志"
                                FontSize="{StaticResource HaaFontTitle}"
@@ -814,152 +863,197 @@
                     </StackPanel>
                 </DockPanel>
 
-                <!-- Virtualized Card / Compact Log ListBox -->
-                <ListBox Grid.Row="1"
-                         x:Name="LogListBox"
-                         Style="{StaticResource HaaWellListBoxStyle}"
-                         ItemsSource="{Binding VisibleLogs}"
-                         PreviewMouseWheel="OnLogPreviewMouseWheel"
-                         VirtualizingStackPanel.IsVirtualizing="True"
-                         VirtualizingPanel.ScrollUnit="Pixel"
-                         VirtualizingStackPanel.VirtualizationMode="Standard">
-                    <ListBox.ItemContainerStyle>
-                        <Style TargetType="ListBoxItem">
-                            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="0,1" />
-                            <Setter Property="Background" Value="Transparent" />
-                            <Setter Property="BorderThickness" Value="0" />
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="ListBoxItem">
-                                        <ContentPresenter />
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Style>
-                    </ListBox.ItemContainerStyle>
-                    <ListBox.ItemTemplate>
-                        <DataTemplate DataType="{x:Type vm:LogItemViewModel}">
-                            <Grid>
-                                <!-- Task Section Divider: ─── 开始任务：启动游戏 ─── -->
-                                <Grid Visibility="{Binding IsSectionDivider, Converter={StaticResource BoolToVis}}"
-                                      Margin="4,6,4,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Rectangle Grid.Column="0" Height="1" Fill="{DynamicResource HaaBorderBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1" Text="{Binding Message}" FontSize="{StaticResource HaaFontCaption}"
-                                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                               Margin="8,0" VerticalAlignment="Center" />
-                                    <Rectangle Grid.Column="2" Height="1" Fill="{DynamicResource HaaBorderBrush}" VerticalAlignment="Center" />
-                                </Grid>
+                <!-- Scrollable Log Cards / Plain Log Area -->
+                <ScrollViewer Grid.Row="1"
+                              x:Name="LogScrollViewer"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              PreviewMouseWheel="OnLogPreviewMouseWheel"
+                              ScrollChanged="OnLogScrollChanged">
+                    <Grid Margin="0,0,6,0">
+                        <!-- Empty Placeholder -->
+                        <Border Visibility="{Binding HasLogs, Converter={StaticResource InvBoolToVis}}"
+                                CornerRadius="8"
+                                BorderThickness="1"
+                                BorderBrush="{DynamicResource HaaBorderBrush}"
+                                Background="{DynamicResource HaaSurfaceBrush}"
+                                Padding="12,18"
+                                VerticalAlignment="Top">
+                            <TextBlock Text="暂无运行日志"
+                                       FontSize="{StaticResource HaaFontBody}"
+                                       Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                       HorizontalAlignment="Center" />
+                        </Border>
 
-                                <!-- Standard / Card Log Entry -->
-                                <Grid Visibility="{Binding IsSectionDivider, Converter={StaticResource InvBoolToVis}}">
-                                    <!-- Plain Mode -->
-                                    <TextBlock Visibility="{Binding DataContext.UseCardLogStyle, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource InvBoolToVis}}"
-                                               Text="{Binding FormattedLine}"
-                                               Foreground="{Binding Level, Converter={StaticResource LogLevelToBrush}}"
-                                               FontFamily="Consolas, Microsoft YaHei UI"
-                                               FontSize="{StaticResource HaaFontBody}"
-                                               Padding="4,2"
-                                               TextWrapping="Wrap" />
-
-                                    <!-- MAA Card Mode with Left Time + Clickable Step Screenshot Thumbnail (clean spacing, no per-row divider) -->
-                                    <Border Visibility="{Binding DataContext.UseCardLogStyle, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolToVis}}"
-                                            Background="Transparent"
-                                            BorderThickness="0"
-                                            Padding="6,5"
-                                            Margin="0,0,0,4">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="84" />
-                                                <ColumnDefinition Width="8" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-
-                                            <!-- Left Time & Step Thumbnail -->
-                                            <StackPanel Grid.Column="0" VerticalAlignment="Top">
-                                                <TextBlock Text="{Binding TimeText}"
-                                                           FontSize="{StaticResource HaaFontCaption}"
-                                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                                           HorizontalAlignment="Center" />
-                                                <Grid Visibility="{Binding HadThumbnail, Converter={StaticResource BoolToVis}}"
-                                                      Width="70"
-                                                      Height="40"
-                                                      HorizontalAlignment="Center"
-                                                      Margin="0,4,0,2">
-                                                    <Button Visibility="{Binding HasThumbnail, Converter={StaticResource BoolToVis}}"
-                                                            Command="{Binding DataContext.PreviewLogScreenshotCommand, RelativeSource={RelativeSource AncestorType=ListBox}}"
-                                                            CommandParameter="{Binding}"
-                                                            Background="Transparent"
-                                                            BorderThickness="0"
-                                                            Padding="0"
-                                                            HorizontalAlignment="Stretch"
-                                                            VerticalAlignment="Stretch"
-                                                            Cursor="Hand"
-                                                            ToolTipService.InitialShowDelay="180">
-                                                        <Button.ToolTip>
-                                                            <ToolTip Padding="6">
-                                                                <Image Source="{Binding Thumbnail}" MaxWidth="320" MaxHeight="180" Stretch="Uniform"
-                                                                       RenderOptions.BitmapScalingMode="HighQuality" />
-                                                            </ToolTip>
-                                                        </Button.ToolTip>
-                                                        <Border CornerRadius="3"
-                                                                ClipToBounds="True"
-                                                                BorderBrush="{DynamicResource HaaBorderBrush}"
-                                                                BorderThickness="1">
-                                                            <Image Source="{Binding Thumbnail}"
-                                                                   Width="68"
-                                                                   Height="38"
-                                                                   Stretch="UniformToFill"
-                                                                   RenderOptions.BitmapScalingMode="HighQuality" />
-                                                        </Border>
-                                                    </Button>
-                                                    <Border Visibility="{Binding HasEvictedThumbnail, Converter={StaticResource BoolToVis}}"
-                                                            CornerRadius="3"
-                                                            Background="{DynamicResource HaaSubtleSurfaceBrush}"
-                                                            BorderBrush="{DynamicResource HaaBorderBrush}"
-                                                            BorderThickness="1"
-                                                            ToolTip="历史缩略图已释放以节省内存">
-                                                        <TextBlock Text="已释放"
+                        <!-- Card Mode: One Standalone Rounded Wireframe Card per Complete Task Execution -->
+                        <ItemsControl x:Name="LogCardsControl"
+                                      ItemsSource="{Binding LogCards}"
+                                      Visibility="{Binding UseCardLogStyle, Converter={StaticResource BoolToVis}}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type vm:LogRunCard}">
+                                    <Border CornerRadius="8"
+                                            BorderThickness="1"
+                                            BorderBrush="{DynamicResource HaaBorderBrush}"
+                                            Background="{DynamicResource HaaSurfaceBrush}"
+                                            Margin="0,0,0,10"
+                                            Padding="10,8">
+                                        <StackPanel>
+                                            <!-- Card Header: Task Title + Duration + Status Badge -->
+                                            <DockPanel Margin="0,0,0,6">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DurationText}"
+                                                               Visibility="{Binding HasDuration, Converter={StaticResource BoolToVis}}"
+                                                               FontSize="{StaticResource HaaFontCaption}"
+                                                               Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                               VerticalAlignment="Center"
+                                                               Margin="0,0,6,0" />
+                                                    <Border x:Name="CardStatusBadge"
+                                                            CornerRadius="4"
+                                                            Padding="6,1"
+                                                            VerticalAlignment="Center"
+                                                            Background="{DynamicResource HaaAccentSoftBrush}">
+                                                        <TextBlock x:Name="CardStatusText"
+                                                                   Text="{Binding StatusText}"
                                                                    FontSize="{StaticResource HaaFontCaption}"
-                                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                                                   HorizontalAlignment="Center"
-                                                                   VerticalAlignment="Center"
-                                                                   Opacity="0.72" />
+                                                                   FontWeight="Medium"
+                                                                   Foreground="{DynamicResource HaaAccentBrush}" />
                                                     </Border>
-                                                </Grid>
-                                                <TextBlock Text="{Binding DurationText}"
-                                                           Visibility="{Binding HasDuration, Converter={StaticResource BoolToVis}}"
-                                                           FontSize="{StaticResource HaaFontCaption}"
-                                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                                           HorizontalAlignment="Center"
-                                                           TextWrapping="Wrap" />
-                                            </StackPanel>
-
-                                            <!-- Right Message Body -->
-                                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding Message}"
-                                                           Foreground="{Binding Level, Converter={StaticResource LogLevelToBrush}}"
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding HeaderTitle}"
                                                            FontSize="{StaticResource HaaFontBody}"
-                                                           TextWrapping="Wrap" />
-                                                <TextBlock Text="{Binding RepeatText}"
-                                                           Visibility="{Binding HasRepeat, Converter={StaticResource BoolToVis}}"
-                                                           FontSize="{StaticResource HaaFontCaption}"
-                                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
-                                                           Margin="0,2,0,0" />
-                                            </StackPanel>
-                                        </Grid>
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource HaaTextPrimaryBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center"
+                                                           Margin="0,0,8,0" />
+                                            </DockPanel>
+
+                                            <!-- Task Entries (clean spacing, zero per-row divider lines) -->
+                                            <ItemsControl ItemsSource="{Binding Entries}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:LogItemViewModel}">
+                                                        <Grid Margin="0,4,0,2">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="76" />
+                                                                <ColumnDefinition Width="8" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+
+                                                            <!-- Left Time & Clickable Step Thumbnail -->
+                                                            <StackPanel Grid.Column="0" VerticalAlignment="Top">
+                                                                <TextBlock Text="{Binding TimeText}"
+                                                                           FontSize="{StaticResource HaaFontCaption}"
+                                                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                           HorizontalAlignment="Center" />
+                                                                <Grid Visibility="{Binding HadThumbnail, Converter={StaticResource BoolToVis}}"
+                                                                      Width="70"
+                                                                      Height="40"
+                                                                      HorizontalAlignment="Center"
+                                                                      Margin="0,4,0,2">
+                                                                    <Button Visibility="{Binding HasThumbnail, Converter={StaticResource BoolToVis}}"
+                                                                            Command="{Binding DataContext.PreviewLogScreenshotCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                            CommandParameter="{Binding}"
+                                                                            Background="Transparent"
+                                                                            BorderThickness="0"
+                                                                            Padding="0"
+                                                                            HorizontalAlignment="Stretch"
+                                                                            VerticalAlignment="Stretch"
+                                                                            Cursor="Hand"
+                                                                            ToolTipService.InitialShowDelay="180">
+                                                                        <Button.ToolTip>
+                                                                            <ToolTip Padding="6">
+                                                                                <Image Source="{Binding Thumbnail}" MaxWidth="320" MaxHeight="180" Stretch="Uniform"
+                                                                                       RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                            </ToolTip>
+                                                                        </Button.ToolTip>
+                                                                        <Border CornerRadius="3"
+                                                                                ClipToBounds="True"
+                                                                                BorderBrush="{DynamicResource HaaBorderBrush}"
+                                                                                BorderThickness="1">
+                                                                            <Image Source="{Binding Thumbnail}"
+                                                                                   Width="68"
+                                                                                   Height="38"
+                                                                                   Stretch="UniformToFill"
+                                                                                   RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                        </Border>
+                                                                    </Button>
+                                                                    <Border Visibility="{Binding HasEvictedThumbnail, Converter={StaticResource BoolToVis}}"
+                                                                            CornerRadius="3"
+                                                                            Background="{DynamicResource HaaSubtleSurfaceBrush}"
+                                                                            BorderBrush="{DynamicResource HaaBorderBrush}"
+                                                                            BorderThickness="1"
+                                                                            ToolTip="历史缩略图已释放以节省内存">
+                                                                        <TextBlock Text="已释放"
+                                                                                   FontSize="{StaticResource HaaFontCaption}"
+                                                                                   Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                                   HorizontalAlignment="Center"
+                                                                                   VerticalAlignment="Center"
+                                                                                   Opacity="0.72" />
+                                                                    </Border>
+                                                                </Grid>
+                                                            </StackPanel>
+
+                                                            <!-- Right Message Body -->
+                                                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding Message}"
+                                                                           Foreground="{Binding Level, Converter={StaticResource LogLevelToBrush}}"
+                                                                           FontSize="{StaticResource HaaFontBody}"
+                                                                           TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding RepeatText}"
+                                                                           Visibility="{Binding HasRepeat, Converter={StaticResource BoolToVis}}"
+                                                                           FontSize="{StaticResource HaaFontCaption}"
+                                                                           Foreground="{DynamicResource HaaTextSecondaryBrush}"
+                                                                           Margin="0,2,0,0" />
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
                                     </Border>
-                                </Grid>
-                            </Grid>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                                    <DataTemplate.Triggers>
+                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static vm:LogRunCardStatus.Succeeded}">
+                                            <Setter TargetName="CardStatusBadge" Property="Background" Value="{DynamicResource HaaBannerSuccessBgBrush}" />
+                                            <Setter TargetName="CardStatusText" Property="Foreground" Value="{DynamicResource HaaLogSuccessBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static vm:LogRunCardStatus.Failed}">
+                                            <Setter TargetName="CardStatusBadge" Property="Background" Value="{DynamicResource HaaBannerErrorBgBrush}" />
+                                            <Setter TargetName="CardStatusText" Property="Foreground" Value="{DynamicResource HaaLogErrorBrush}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding Status}" Value="{x:Static vm:LogRunCardStatus.Stopped}">
+                                            <Setter TargetName="CardStatusBadge" Property="Background" Value="{DynamicResource HaaWarningBannerBgBrush}" />
+                                            <Setter TargetName="CardStatusText" Property="Foreground" Value="{DynamicResource HaaLogWarningBrush}" />
+                                        </DataTrigger>
+                                    </DataTemplate.Triggers>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- Plain Text Mode (when UseCardLogStyle is disabled in Settings) -->
+                        <Grid Visibility="{Binding UseCardLogStyle, Converter={StaticResource InvBoolToVis}}">
+                            <Border Visibility="{Binding HasLogs, Converter={StaticResource BoolToVis}}"
+                                    CornerRadius="8"
+                                    BorderThickness="1"
+                                    BorderBrush="{DynamicResource HaaBorderBrush}"
+                                    Background="{DynamicResource HaaSurfaceBrush}"
+                                    Padding="10,8"
+                                    VerticalAlignment="Top">
+                                <ItemsControl ItemsSource="{Binding VisibleLogs}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type vm:LogItemViewModel}">
+                                            <TextBlock Text="{Binding FormattedLine}"
+                                                       Foreground="{Binding Level, Converter={StaticResource LogLevelToBrush}}"
+                                                       FontFamily="Consolas, Microsoft YaHei UI"
+                                                       FontSize="{StaticResource HaaFontBody}"
+                                                       Padding="0,2"
+                                                       TextWrapping="Wrap" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
+                        </Grid>
+                    </Grid>
+                </ScrollViewer>
             </Grid>
         </Border>
     </Grid>
