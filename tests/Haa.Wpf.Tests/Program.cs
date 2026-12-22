@@ -9,6 +9,7 @@ using Haa.Core.Config;
 using Haa.Core.Emulator;
 using Haa.Core.Interface;
 using Haa.Core.Maa;
+using Haa.Core.Primitives;
 using Haa.Core.Runner;
 using Haa.Core.Update;
 using Haa.Wpf.Infrastructure;
