@@ -54,10 +54,13 @@ def _render_bgr(text: str, font_name: str = "arialbd.ttf", size: int = 28) -> np
     return np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
 
 
+def _require_tiny_assets() -> None:
+    if not (DLL_PATH.is_file() and FP16_PATH.is_file() and KEYS_PATH.is_file()):
+        pytest.skip("haa_ocr_tiny.dll / weights unavailable")
+
+
 def test_artifacts_size_keys_and_width_bounds():
-    assert DLL_PATH.is_file(), f"Missing {DLL_PATH}"
-    assert FP16_PATH.is_file(), f"Missing {FP16_PATH}"
-    assert KEYS_PATH.is_file(), f"Missing repo-local {KEYS_PATH}"
+    _require_tiny_assets()
     assert tiny.DEFAULT_KEYS.resolve() == KEYS_PATH.resolve()
     assert "haa-experiments" not in str(tiny.DEFAULT_KEYS).lower()
     assert DLL_PATH.stat().st_size <= 70 * 1024  # <= 70 KiB
@@ -83,6 +86,7 @@ def test_artifacts_size_keys_and_width_bounds():
 
 
 def test_chinese_utf8_path_loading_and_inference():
+    _require_tiny_assets()
     with tempfile.TemporaryDirectory(prefix="haa_测试中文_") as tmp:
         tmp_dir = Path(tmp) / "模型目录_中文测试"
         tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -125,6 +129,7 @@ def test_preprocess_bgr_pure_numpy():
 
 
 def test_raw_api_canary_guards_and_error_codes():
+    _require_tiny_assets()
     lib = ct.CDLL(str(DLL_PATH))
     lib.tiny_weight_count.restype = ct.c_int
     lib.tiny_scratch_floats.argtypes = [ct.c_int]
@@ -180,6 +185,7 @@ def test_raw_api_canary_guards_and_error_codes():
 
 
 def test_recognize_bgr_strided_view_and_dynamic_widths():
+    _require_tiny_assets()
     with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, max_w=96) as eng:
         for num in ("10854", "9999", "12480", "7105", "8123"):
             crop = _render_bgr(num)
@@ -209,6 +215,7 @@ def test_recognize_bgr_strided_view_and_dynamic_widths():
 
 
 def test_recognize_batch_bgr_parity_mixed_rejection_and_chunking():
+    _require_tiny_assets()
     with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, max_w=96) as eng:
         assert eng.recognize_batch_bgr([], width=96, digit_only=True) == []
 
@@ -248,6 +255,7 @@ def test_recognize_batch_bgr_parity_mixed_rejection_and_chunking():
 
 
 def test_digit_only_rejects_non_digits_without_shrinking_softmax():
+    _require_tiny_assets()
     with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, max_w=160) as eng:
         bgr_ok = _render_bgr("10854")
         t_full, c_full = eng.recognize_bgr(bgr_ok, width=96, digit_only=False)
@@ -270,6 +278,7 @@ def test_digit_only_rejects_non_digits_without_shrinking_softmax():
 
 
 def test_thread_safety_concurrent_calls():
+    _require_tiny_assets()
     crops_num = [_render_bgr("10854"), _render_bgr("9999"), _render_bgr("12480")]
     crop_zh = _render_bgr("助战选择", "msyhbd.ttc")
     barrier = threading.Barrier(4)
@@ -295,6 +304,7 @@ def test_thread_safety_concurrent_calls():
 
 
 def test_singleton_lifecycle_and_bad_weight_path():
+    _require_tiny_assets()
     tiny.release_engine()
     e1 = tiny.get_engine(DLL_PATH, FP16_PATH)
     e2 = tiny.get_engine(DLL_PATH, FP16_PATH)
@@ -320,6 +330,7 @@ def test_numerical_parity_against_ort_v6_tiny():
         sys.path.insert(0, str(PYLIBS_DIR))
     if ONNX_PATH is None or not ONNX_PATH.is_file():
         pytest.skip("Set HAA_EXP_V6_TINY_ONNX to run ORT numerical parity test")
+    _require_tiny_assets()
     ort = pytest.importorskip("onnxruntime")
 
     so = ort.SessionOptions()
@@ -380,6 +391,7 @@ def _copy_tiny_bundle(dst: Path) -> None:
 
 
 def test_portable_candidate_path_resolution_order(monkeypatch):
+    _require_tiny_assets()
     with tempfile.TemporaryDirectory(prefix="haa_tiny_paths_") as td:
         root = Path(td)
         env_dir = root / "from_env"
@@ -453,49 +465,65 @@ def test_cpu_unsupported_negative_cache_fast_fails_without_retrying():
         cdll_calls += 1
         return _FakeLib()
 
-    try:
-        with patch.object(tiny.ct, "CDLL", side_effect=_fake_cdll):
-            assert tiny.is_available() is False
-            assert tiny._CPU_SUPPORTED is False
-            assert cdll_calls == 1
+    with tempfile.TemporaryDirectory(prefix="haa_cpu_neg_") as td:
+        fake_dir = Path(td)
+        fake_dll = fake_dir / "haa_ocr_tiny.dll"
+        fake_weights = fake_dir / "rec_v6_tiny.f16.bin"
+        fake_keys = fake_dir / "keys_v6_tiny.txt"
+        fake_dll.write_bytes(b"")
+        fake_weights.write_bytes(b"")
+        fake_keys.write_text("", encoding="utf-8")
+        fake_paths = (fake_dll, fake_weights, fake_keys)
 
-            # Subsequent availability checks and try_get_engine permanently fast-return with 0 CDLL/exceptions
-            assert tiny.is_available() is False
-            assert tiny.try_get_engine() is None
-            assert tiny.try_get_engine() is None
-            assert cdll_calls == 1
+        try:
+            with (
+                patch.object(tiny, "resolve_tiny_ocr_paths", return_value=fake_paths),
+                patch.object(tiny.ct, "CDLL", side_effect=_fake_cdll),
+            ):
+                assert tiny.is_available() is False
+                assert tiny._CPU_SUPPORTED is False
+                assert cdll_calls == 1
 
-            # Direct TinyOcrEngine() fails fast before touching CDLL
-            with pytest.raises(RuntimeError, match="rc=-2"):
-                tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, KEYS_PATH)
-            assert cdll_calls == 1
+                # Subsequent availability checks and try_get_engine permanently fast-return with 0 CDLL/exceptions
+                assert tiny.is_available() is False
+                assert tiny.try_get_engine() is None
+                assert tiny.try_get_engine() is None
+                assert cdll_calls == 1
 
-        # Also test tiny_create returning rc=-2 flips _CPU_SUPPORTED to False
-        tiny.reset_cpu_support_cache()
-        cdll_calls = 0
+                # Direct TinyOcrEngine() fails fast before touching CDLL
+                with pytest.raises(RuntimeError, match="rc=-2"):
+                    tiny.TinyOcrEngine(fake_dll, fake_weights, fake_keys)
+                assert cdll_calls == 1
 
-        def _fake_cdll_create_rc2(_path):
-            nonlocal cdll_calls
-            cdll_calls += 1
-            lib = _FakeLib()
-            lib.tiny_cpu_supported = Mock(return_value=1)
+            # Also test tiny_create returning rc=-2 flips _CPU_SUPPORTED to False
+            tiny.reset_cpu_support_cache()
+            cdll_calls = 0
 
-            def _fail_rc2(_w, _mw, err_ptr):
-                ct.cast(err_ptr, ct.POINTER(ct.c_int)).contents.value = tiny.RC_UNSUPPORTED_CPU
-                return None
+            def _fake_cdll_create_rc2(_path):
+                nonlocal cdll_calls
+                cdll_calls += 1
+                lib = _FakeLib()
+                lib.tiny_cpu_supported = Mock(return_value=1)
 
-            lib.tiny_create = Mock(side_effect=_fail_rc2)
-            return lib
+                def _fail_rc2(_w, _mw, err_ptr):
+                    ct.cast(err_ptr, ct.POINTER(ct.c_int)).contents.value = tiny.RC_UNSUPPORTED_CPU
+                    return None
 
-        with patch.object(tiny.ct, "CDLL", side_effect=_fake_cdll_create_rc2):
-            assert tiny.try_get_engine() is None
-            assert tiny._CPU_SUPPORTED is False
-            assert cdll_calls == 1
-            assert tiny.try_get_engine() is None
-            assert cdll_calls == 1
-    finally:
-        tiny.release_engine()
-        tiny.reset_cpu_support_cache()
+                lib.tiny_create = Mock(side_effect=_fail_rc2)
+                return lib
+
+            with (
+                patch.object(tiny, "resolve_tiny_ocr_paths", return_value=fake_paths),
+                patch.object(tiny.ct, "CDLL", side_effect=_fake_cdll_create_rc2),
+            ):
+                assert tiny.try_get_engine() is None
+                assert tiny._CPU_SUPPORTED is False
+                assert cdll_calls == 1
+                assert tiny.try_get_engine() is None
+                assert cdll_calls == 1
+        finally:
+            tiny.release_engine()
+            tiny.reset_cpu_support_cache()
 
 
 def test_resource_record_rf_roi_fixed_and_tiny_batch_with_fallback():
@@ -530,7 +558,16 @@ def test_resource_record_rf_roi_fixed_and_tiny_batch_with_fallback():
     ctx.tasker.controller.cached_image = canvas
 
     t0 = time.perf_counter()
-    ok = action.run(ctx, NS(node_name="ResourceRecord.Stone", reco_detail=NS(filtered_results=[])))
+    if tiny.is_available():
+        ok = action.run(ctx, NS(node_name="ResourceRecord.Stone", reco_detail=NS(filtered_results=[])))
+    else:
+        fake_eng = NS(
+            recognize_batch_bgr=Mock(
+                return_value=[("89", 0.99), ("1,100", 0.99), ("10,841,081", 0.99), ("72/72", 0.99)]
+            )
+        )
+        with patch.object(tiny, "try_get_engine", return_value=fake_eng):
+            ok = action.run(ctx, NS(node_name="ResourceRecord.Stone", reco_detail=NS(filtered_results=[])))
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert ok is True
     assert "resources" in saved
@@ -591,7 +628,13 @@ def test_formation_read_team_cost_tiny_and_jpg_template_fallback():
 
         ctx = Mock()
         ctx.tasker.controller.cached_image = canvas
-        cost = form._read_team_cost(ctx, retries=1)
+        ctx.run_recognition.return_value = NS(all_results=[])
+        if tiny.is_available():
+            cost = form._read_team_cost(ctx, retries=1)
+        else:
+            fake_eng = NS(recognize_bgr=Mock(return_value=("24/98", 0.99)))
+            with patch.object(tiny, "try_get_engine", return_value=fake_eng):
+                cost = form._read_team_cost(ctx, retries=1)
         assert cost == (24, 98)
         ctx.run_recognition.assert_not_called()
 

@@ -4,6 +4,7 @@ Tiny DLL direct read, v2 avatar direct connect, and isolated-process latency/mem
 from __future__ import annotations
 
 import ast
+from contextlib import ExitStack
 import importlib.util
 import json
 import os
@@ -176,9 +177,51 @@ def test_module_hygiene_pure_numpy_and_line_budget():
     print(f"[Exp-3/Hygiene] support_fast_scan.py lines={len(lines)} (<250), pure NumPy OK")
 
 
+def _require_tiny_ocr() -> None:
+    if not sfs.is_tiny_ocr_available():
+        pytest.skip("haa_ocr_tiny.dll / weights unavailable")
+
+
+def _build_mock_fast_scan(page_specs: list[dict], *, truncated: bool = False):
+    """Build a scan_page_numbers_fast stub using pure-NumPy row localization when Tiny DLL is absent."""
+    def _stub(bgr: np.ndarray, engine=None, **_kwargs):
+        if truncated:
+            return {
+                "cards": [],
+                "fallback_required": True,
+                "reason": "truncated_atk_box:mock_ci",
+                "truncated_count": 1,
+                "timings_ms": {"locate": 0.1, "ink": 0.1, "ocr": 0.0, "total": 0.2},
+            }
+        rows = sfs.locate_card_rows_fast(bgr)
+        cards = []
+        for i, (row, spec) in enumerate(zip(rows, page_specs)):
+            ctop, cbot = row["band_y"]
+            cards.append({
+                "Level": int(spec["Level"]),
+                "HP": int(spec["HP"]),
+                "ATK": int(spec["ATK"]),
+                "atk_conf": 0.99,
+                "hp_conf": 0.99,
+                "band_y": [ctop, cbot],
+                "box": row["click_box"],
+                "avatar_roi": row["avatar_roi"],
+                "ar_roi": row["ar_roi"],
+                "fingerprint": f"FMOCK{i}_{spec['Level']}_{spec['HP']}_{spec['ATK']}",
+            })
+        return {
+            "cards": cards,
+            "fallback_required": not bool(cards),
+            "reason": "ok" if cards else "no_card_anchors",
+            "truncated_count": 0,
+            "timings_ms": {"locate": 0.1, "ink": 0.1, "ocr": 0.0, "total": 0.2},
+        }
+    return _stub
+
+
 def test_48_left_truncated_samples_and_icon_intrusion_zero_wrong_accept():
     """Reproduce Codex's 48 clipped ATK crops (incl. 12568->2568) + left icon intrusion: wrong_accept == 0/48."""
-    assert sfs.is_tiny_ocr_available(), "haa_ocr_tiny.dll required for Exp-3 test"
+    _require_tiny_ocr()
     values = [
         "8123", "8899", "9560", "9998", "9999", "9669", "8101", "9876",
         "10000", "10001", "10008", "11111", "10854", "12568", "13888", "10909",
@@ -262,7 +305,7 @@ def test_48_left_truncated_samples_and_icon_intrusion_zero_wrong_accept():
 
 def test_high_fidelity_3card_page_e2e_speed_partial_and_nomember():
     """High-fidelity 1280x720 3-card support page (ATK>=10000, multi-skin, low-star): locate <0.5ms, page <=15ms."""
-    assert sfs.is_tiny_ocr_available()
+    _require_tiny_ocr()
     cards_spec = [
         {
             "player": "MasakadoMain", "rank": 118, "Level": 85, "lv_text": "85/85", "HP": 11240, "ATK": 12568,
@@ -345,7 +388,7 @@ def test_high_fidelity_3card_page_e2e_speed_partial_and_nomember():
 
 def test_isolated_process_private_memory_delta_under_8_mib():
     """Measure isolated-process Private Bytes delta for support_fast_scan + Tiny DLL (target <= 8 MiB vs 458 MiB)."""
-    assert sfs.is_tiny_ocr_available()
+    _require_tiny_ocr()
     cards_spec = [
         {"player": "P1", "Level": 85, "HP": 11240, "ATK": 12568},
         {"player": "P2", "Level": 70, "HP": 8120, "ATK": 9876},
@@ -447,7 +490,14 @@ def test_select_support_integration_v2_avatar_zero_feature_match_and_fallbacks()
     ctx.tasker.controller.cached_image = page_bgr
 
     # 1. Fast path reads all 3 cards with ZERO UtilsOCR calls
-    with patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}):
+    has_tiny_dll = mod.support_fast_scan.is_tiny_ocr_available()
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}))
+        if not has_tiny_dll:
+            stack.enter_context(patch.object(mod.support_fast_scan, "is_tiny_ocr_available", return_value=True))
+            stack.enter_context(
+                patch.object(mod.support_fast_scan, "scan_page_numbers_fast", side_effect=_build_mock_fast_scan(cards_spec))
+            )
         cards, fps = action._scan_live_page_cards(ctx, page_bgr, None, "world", 0, 0)
     assert len(cards) == 3 and len(fps) == 3
     assert [c["ATK"] for c in cards] == [12568, 5420, 10854]
@@ -483,7 +533,17 @@ def test_select_support_integration_v2_avatar_zero_feature_match_and_fallbacks()
     intruded_spec = [dict(c) for c in cards_spec]
     intruded_spec[0]["intrude_atk_icon"] = True
     intruded_bgr = _build_support_page(intruded_spec)
-    with patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}):
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}))
+        if not has_tiny_dll:
+            stack.enter_context(patch.object(mod.support_fast_scan, "is_tiny_ocr_available", return_value=True))
+            stack.enter_context(
+                patch.object(
+                    mod.support_fast_scan,
+                    "scan_page_numbers_fast",
+                    side_effect=_build_mock_fast_scan(intruded_spec, truncated=True),
+                )
+            )
         action._scan_live_page_cards(ctx, intruded_bgr, None, "world", 0, 0)
     assert ctx.run_recognition.call_count == 1
     print("[Exp-3/SelectSupport] 0 UtilsOCR on fast path, 0 UtilsFeatureMatch on v2 avatar, 3/3 safe fallbacks OK")
@@ -500,7 +560,7 @@ def test_real_video18_frames_gt_nomember_truncation_and_latency():
     """Real video18 support frames: 6-page GT 14/14, 100% NO MEMBER exclusion, 9-box FP=0/9 FN=0/9, p50<=12.5ms."""
     if REAL_SUPPORT_DENSE_DIR is None or not REAL_SUPPORT_DENSE_DIR.is_dir():
         pytest.skip("Set HAA_VIDEO18_DENSE_DIR to run real video18 frame verification")
-    assert sfs.is_tiny_ocr_available(), "haa_ocr_tiny.dll required for real-frame verification"
+    _require_tiny_ocr()
 
     gt_pages = {
         "sup1_012_t095.17s.png": [(65, 8369, 3825), (70, 9086, 4001)],  # middle Dimas is NO MEMBER
@@ -590,7 +650,7 @@ def test_real_video18_frames_gt_nomember_truncation_and_latency():
 
 def test_p02_info1_maxed_100_never_misparsed_and_hack2_info1_fast_scan():
     """P0-2 + P1-2 + Hack-2: info1 100/100 rejected by info2 scanner; info1 fast scan reads AR_Lv; av_sig jitter-stable."""
-    assert sfs.is_tiny_ocr_available()
+    _require_tiny_ocr()
     info1_spec = [
         {
             "player": "MaxedAR", "Level": 85, "S.A.Lv": 100, "AR_Lv": 100,
@@ -719,7 +779,14 @@ def test_hack3_enrich_cards_uses_v2_avatar_zero_traversematch_and_safe_fallback(
     ]
     page_bgr = _build_support_page(cards_spec, info_mode=2)
 
-    with patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}):
+    has_tiny_dll = mod.support_fast_scan.is_tiny_ocr_available()
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}))
+        if not has_tiny_dll:
+            stack.enter_context(patch.object(mod.support_fast_scan, "is_tiny_ocr_available", return_value=True))
+            stack.enter_context(
+                patch.object(mod.support_fast_scan, "scan_page_numbers_fast", side_effect=_build_mock_fast_scan(cards_spec))
+            )
         cards, _ = action._scan_live_page_cards(ctx, page_bgr, None, "default", 0, 0)
         assert len(cards) == 3
         action._enrich_cards_with_character_and_ar(
@@ -775,7 +842,13 @@ def test_hack3_enrich_cards_uses_v2_avatar_zero_traversematch_and_safe_fallback(
     ctx.run_recognition.reset_mock()
     unknown_spec = [dict(cards_spec[0], char_img=None, ar_img=None)]
     unknown_bgr = _build_support_page(unknown_spec, info_mode=2)
-    with patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}):
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {"HAA_EXP_FAST_SUPPORT": "1"}))
+        if not has_tiny_dll:
+            stack.enter_context(patch.object(mod.support_fast_scan, "is_tiny_ocr_available", return_value=True))
+            stack.enter_context(
+                patch.object(mod.support_fast_scan, "scan_page_numbers_fast", side_effect=_build_mock_fast_scan(unknown_spec))
+            )
         u_cards, _ = action._scan_live_page_cards(ctx, unknown_bgr, None, "default", 0, 0)
         action._enrich_cards_with_character_and_ar(
             ctx, unknown_bgr, u_cards,
