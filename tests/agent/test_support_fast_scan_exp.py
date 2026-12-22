@@ -41,6 +41,34 @@ sfs = _load_mod("haa_exp3_support_fast_scan", FAST_SCAN_PATH)
 tiny = _load_mod("haa_exp3_tiny_ocr_ctypes", TINY_OCR_PATH)
 
 
+_LATIN_FONT_FALLBACKS = (
+    "arialbd.ttf",
+    "segoeuib.ttf",
+    "tahomabd.ttf",
+    "verdanab.ttf",
+    "arial.ttf",
+    "segoeui.ttf",
+)
+
+
+def _load_font(font_name: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    fonts_dir = Path("C:/Windows/Fonts")
+    candidates = [font_name, *_LATIN_FONT_FALLBACKS]
+    seen: set[str] = set()
+    for name in candidates:
+        low = name.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        path = fonts_dir / name
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
 def _paste_portrait(canvas: Image.Image, rel_path: str, x: int, y: int, size: int = 104) -> bool:
     p = IMAGE_DIR / rel_path
     if not p.is_file():
@@ -64,10 +92,10 @@ def _build_support_page(
     draw.rectangle([0, 0, 1280, 162], fill=(28, 39, 58))
     draw.rectangle([0, 162, 1280, 165], fill=(70, 95, 130))
 
-    f_lbl = ImageFont.truetype(f"C:/Windows/Fonts/{font_name}", 20)
-    f_val = ImageFont.truetype(f"C:/Windows/Fonts/{font_name}", 23)
-    f_small = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 18)
-    f_rank = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 28)
+    f_lbl = _load_font(font_name, 20)
+    f_val = _load_font(font_name, 23)
+    f_small = _load_font("arialbd.ttf", 18)
+    f_rank = _load_font("arialbd.ttf", 28)
 
     for i, spec in enumerate(cards_spec):
         ctop = 176 + i * 166 + y_offset
@@ -108,7 +136,7 @@ def _build_support_page(
         else:
             draw.rectangle([611, ctop + 21, 715, ctop + 125], fill=(26, 37, 52), outline=(60, 78, 102))
             draw.text((646, ctop + 48), "NO", font=f_small, fill=(155, 172, 194))
-            draw.text((618, ctop + 72), "EQUIPMENT", font=ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 14), fill=(155, 172, 194))
+            draw.text((618, ctop + 72), "EQUIPMENT", font=_load_font("arialbd.ttf", 14), fill=(155, 172, 194))
 
         # Dark stat panel [731..888] + 4 stat rows (Info-1: Level/Skill Lv/S.A. Lv/AR Lv; Info-2: Level/Skill/S.A.Lv/HP/ATK)
         draw.rectangle([731, max(165, ctop + 8), 888, min(714, ctop + 136)], fill=(20, 26, 36))
@@ -238,7 +266,7 @@ def test_48_left_truncated_samples_and_icon_intrusion_zero_wrong_accept():
             for ix, num in enumerate(values):
                 total += 1
                 size = 19 + ix % 6
-                font = ImageFont.truetype(f"C:/Windows/Fonts/{fontname}", size)
+                font = _load_font(fontname, size)
                 img = Image.new("RGB", (106, 41), (43, 71, 101))
                 ImageDraw.Draw(img).text((8, 21), num, font=font, anchor="lm", fill="#fffcec")
 
@@ -266,7 +294,7 @@ def test_48_left_truncated_samples_and_icon_intrusion_zero_wrong_accept():
 
         # Test auto-expand left 16px recovery on full canvas (12568 cut to 2568 -> expands -> reads 12568!)
         canvas = Image.new("RGB", (1280, 720), (38, 55, 78))
-        font = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 23)
+        font = _load_font("arialbd.ttf", 23)
         ImageDraw.Draw(canvas).text((820, 290), "12568", font=font, anchor="lm", fill=(249, 250, 252))
         full_bgr = np.ascontiguousarray(np.asarray(canvas)[:, :, ::-1])
         cut_x = 820 + round(font.getlength("1"))  # cuts off leading '1'

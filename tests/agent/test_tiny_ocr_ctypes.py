@@ -42,8 +42,66 @@ _PYLIBS_ENV = os.environ.get("HAA_EXP_PYLIBS_DIR", "").strip()
 PYLIBS_DIR = Path(_PYLIBS_ENV) if _PYLIBS_ENV else None
 
 
+_LATIN_FONT_FALLBACKS = (
+    "arialbd.ttf",
+    "segoeuib.ttf",
+    "tahomabd.ttf",
+    "verdanab.ttf",
+    "arial.ttf",
+    "segoeui.ttf",
+)
+_CJK_FONT_FALLBACKS = (
+    "msyhbd.ttc",
+    "msyh.ttc",
+    "simhei.ttf",
+    "simsun.ttc",
+    "meiryob.ttc",
+    "meiryo.ttc",
+    "msgothic.ttc",
+    "yugothr.ttc",
+    "msjh.ttc",
+    "mingliu.ttc",
+)
+
+
+def _find_cjk_font(preferred: str) -> str | None:
+    fonts_dir = Path("C:/Windows/Fonts")
+    seen: set[str] = set()
+    for name in (preferred, *_CJK_FONT_FALLBACKS):
+        low = name.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        if (fonts_dir / name).is_file():
+            return str(fonts_dir / name)
+    return None
+
+
+def _load_font(font_name: str, size: int, *, require_cjk: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    fonts_dir = Path("C:/Windows/Fonts")
+    if require_cjk:
+        cjk_path = _find_cjk_font(font_name)
+        if cjk_path is not None:
+            return ImageFont.truetype(cjk_path, size)
+        raise FileNotFoundError(f"No CJK font available for {font_name}")
+    seen: set[str] = set()
+    for name in (font_name, *_LATIN_FONT_FALLBACKS):
+        low = name.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        path = fonts_dir / name
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
 def _render_bgr(text: str, font_name: str = "arialbd.ttf", size: int = 28) -> np.ndarray:
-    font = ImageFont.truetype(f"C:/Windows/Fonts/{font_name}", size)
+    needs_cjk = any(ord(ch) > 127 for ch in text)
+    font = _load_font(font_name, size, require_cjk=needs_cjk)
     if text:
         a, b, c_, d = font.getbbox(text)
         w, h = max(16, c_ - a + 12), max(24, d - b + 12)
@@ -205,9 +263,14 @@ def test_recognize_bgr_strided_view_and_dynamic_widths():
             assert abs(c_bgr - c_ten) < 1e-4
 
         # Auto-grow scratch when width > initial max_w (96 -> 256)
-        text_zh, conf_zh = eng.recognize_bgr(_render_bgr("助战选择", "msyhbd.ttc"), width=256)
-        assert text_zh == "助战选择"
-        assert conf_zh > 0.90
+        if _find_cjk_font("msyhbd.ttc") is not None:
+            text_zh, conf_zh = eng.recognize_bgr(_render_bgr("助战选择", "msyhbd.ttc"), width=256)
+            assert text_zh == "助战选择"
+            assert conf_zh > 0.90
+        else:
+            text_wide, conf_wide = eng.recognize_bgr(_render_bgr("NO MEMBER", "arialbd.ttf"), width=256)
+            assert text_wide == "NO MEMBER"
+            assert conf_wide > 0.90
 
         text_en, conf_en = eng.recognize_bgr(_render_bgr("NO MEMBER", "arialbd.ttf"), width=160)
         assert text_en == "NO MEMBER"
@@ -230,11 +293,12 @@ def test_recognize_batch_bgr_parity_mixed_rejection_and_chunking():
             assert abs(cs - cb) < 1e-6
 
         # Mixed valid digits + non-digits with digit_only=True (per-box rejection, no contamination)
+        non_digit_cjk = ("确定", "msyhbd.ttc", "") if _find_cjk_font("msyhbd.ttc") is not None else ("RANK", "arialbd.ttf", "")
         mixed_specs = [
             ("10854", "arialbd.ttf", "10854"),
             ("ATK", "arialbd.ttf", ""),
             ("9999", "arialbd.ttf", "9999"),
-            ("确定", "msyhbd.ttc", ""),
+            non_digit_cjk,
             ("12480", "arialbd.ttf", "12480"),
             ("Lv.80", "arialbd.ttf", ""),
         ]
@@ -263,14 +327,16 @@ def test_digit_only_rejects_non_digits_without_shrinking_softmax():
         assert t_full == t_dig == "10854"
         assert abs(c_full - c_dig) < 1e-6
 
-        for bad, font in [
+        bad_cases = [
             ("ATK", "arialbd.ttf"),
             ("RANK", "arialbd.ttf"),
             ("Lv.80", "arialbd.ttf"),
             ("+35", "arialbd.ttf"),
             ("8,750", "arialbd.ttf"),
-            ("确定", "msyhbd.ttc"),
-        ]:
+        ]
+        if _find_cjk_font("msyhbd.ttc") is not None:
+            bad_cases.append(("确定", "msyhbd.ttc"))
+        for bad, font in bad_cases:
             t_rej, c_rej = eng.recognize_bgr(_render_bgr(bad, font), width=160, digit_only=True)
             assert (t_rej, c_rej) == ("", 0.0), f"Expected rejection for {bad!r}, got {(t_rej, c_rej)}"
 
@@ -280,7 +346,10 @@ def test_digit_only_rejects_non_digits_without_shrinking_softmax():
 def test_thread_safety_concurrent_calls():
     _require_tiny_assets()
     crops_num = [_render_bgr("10854"), _render_bgr("9999"), _render_bgr("12480")]
-    crop_zh = _render_bgr("助战选择", "msyhbd.ttc")
+    has_cjk = _find_cjk_font("msyhbd.ttc") is not None
+    wide_label = "助战选择" if has_cjk else "NO MEMBER"
+    wide_font = "msyhbd.ttc" if has_cjk else "arialbd.ttf"
+    crop_wide = _render_bgr(wide_label, wide_font)
     barrier = threading.Barrier(4)
 
     with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, max_w=96) as eng:
@@ -291,8 +360,8 @@ def test_thread_safety_concurrent_calls():
                     res = eng.recognize_batch_bgr(crops_num, width=96, digit_only=True)
                     assert [t for t, _ in res] == ["10854", "9999", "12480"]
                 elif (tid + step) % 3 == 1:
-                    t, c = eng.recognize_bgr(crop_zh, width=256, digit_only=False)
-                    assert t == "助战选择" and c > 0.90
+                    t, c = eng.recognize_bgr(crop_wide, width=256, digit_only=False)
+                    assert t == wide_label and c > 0.90
                 else:
                     t, c = eng.recognize_bgr(crops_num[step % 3], width=96, digit_only=True)
                     assert t == ["10854", "9999", "12480"][step % 3] and c > 0.90
@@ -345,9 +414,12 @@ def test_numerical_parity_against_ort_v6_tiny():
         ("12001", "meiryob.ttc", 96),
         ("ATK", "arialbd.ttf", 96),
         ("NO MEMBER", "arialbd.ttf", 160),
-        ("助战选择", "msyhbd.ttc", 256),
-        ("领取奖励", "msyhbd.ttc", 256),
     ]
+    if _find_cjk_font("msyhbd.ttc") is not None:
+        cases.extend([
+            ("助战选择", "msyhbd.ttc", 256),
+            ("领取奖励", "msyhbd.ttc", 256),
+        ])
 
     with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, max_w=256) as eng_f16:
         eng_f32 = tiny.TinyOcrEngine(DLL_PATH, FP32_PATH, max_w=256) if FP32_PATH.is_file() else None

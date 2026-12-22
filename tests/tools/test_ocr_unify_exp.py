@@ -179,11 +179,19 @@ class OcrUnifyExpTests(unittest.TestCase):
 
             start_app = stop_app = swipe = click = touch_down = touch_move = touch_up = click_key = input_text = key_down = key_up = _deny
 
+        def _resolve_font(candidates: tuple[str, ...]) -> str | None:
+            fonts_dir = Path("C:/Windows/Fonts")
+            for name in candidates:
+                cand = fonts_dir / name
+                if cand.is_file():
+                    return str(cand)
+            return None
+
         samples = {
-            "zh_cn": ("Official_CN", "体力不足", "C:/Windows/Fonts/msyh.ttc", "体力"),
-            "en_us": ("Official_EN", "SKIP ALL", "C:/Windows/Fonts/arialbd.ttf", "SKIP"),
-            "ja_jp": ("Official_JP", "クエスト", "C:/Windows/Fonts/meiryo.ttc", "クエスト"),
-            "zh_tw": ("Official_TW", "體力不足", "C:/Windows/Fonts/msjh.ttc", "體力"),
+            "zh_cn": ("Official_CN", "体力不足", ("msyh.ttc", "msyhbd.ttc", "simhei.ttf", "simsun.ttc"), "体力"),
+            "en_us": ("Official_EN", "SKIP ALL", ("arialbd.ttf", "segoeuib.ttf", "tahomabd.ttf", "arial.ttf"), "SKIP"),
+            "ja_jp": ("Official_JP", "クエスト", ("meiryo.ttc", "meiryob.ttc", "msgothic.ttc", "yugothr.ttc"), "クエスト"),
+            "zh_tw": ("Official_TW", "體力不足", ("msjh.ttc", "msjhbd.ttc", "mingliu.ttc"), "體力"),
         }
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -208,7 +216,7 @@ class OcrUnifyExpTests(unittest.TestCase):
             self.assertTrue(ctrl.post_connection().wait().succeeded)
 
             print("\n=== MaaFw 4-server layered load + OCR (shared base v6-small) ===")
-            for locale, (server_name, text, font_path, expected_substr) in samples.items():
+            for locale, (server_name, text, font_candidates, expected_substr) in samples.items():
                 paths = res_by_name[server_name]
                 for p in paths:
                     if p != "resource/base":
@@ -220,6 +228,11 @@ class OcrUnifyExpTests(unittest.TestCase):
                     bundle_dir = v6_assets / rel_layer
                     job = res.post_bundle(bundle_dir).wait()
                     self.assertTrue(job.succeeded, f"{locale} ({server_name}) failed loading {rel_layer}")
+
+                font_path = _resolve_font(font_candidates)
+                if font_path is None:
+                    print(f"  {locale} ({server_name}) layers={paths} -> bundle load OK (synthetic OCR skipped: missing font)")
+                    continue
 
                 tasker = Tasker()
                 self.assertTrue(tasker.bind(res, ctrl))
