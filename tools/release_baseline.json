@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "software_version": "2.2.0-canary.5",
-  "resource_version": "v1.0.9",
-  "assets_content_hash": "d09da7022d2fe6030c3bebf4fe06e368e67fb4aef7b792f1f41ba9a2165aa15b",
-  "file_count": 4557,
-  "git_commit": "14e4b8a2c0a7963c4baafa6a63aeae11060bc767"
+  "software_version": "2.2.0-canary.6",
+  "resource_version": "v1.0.10",
+  "assets_content_hash": "b7cfd53cc4294b6664901e0b9636bb6c7036453d8ddd6afed221e6791b506ed9",
+  "file_count": 4556,
+  "git_commit": "e9e8dcc0a6d7c13cec4929ca95d6c2981f2e3a79"
 }
