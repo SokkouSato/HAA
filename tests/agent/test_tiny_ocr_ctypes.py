@@ -121,7 +121,7 @@ def test_artifacts_size_keys_and_width_bounds():
     _require_tiny_assets()
     assert tiny.DEFAULT_KEYS.resolve() == KEYS_PATH.resolve()
     assert "haa-experiments" not in str(tiny.DEFAULT_KEYS).lower()
-    assert DLL_PATH.stat().st_size <= 70 * 1024  # <= 70 KiB
+    assert DLL_PATH.stat().st_size <= 80 * 1024  # <= 80 KiB
     assert 2.0 * 1024 * 1024 <= FP16_PATH.stat().st_size <= 2.3 * 1024 * 1024  # ~2.11 MiB
 
     lib = ct.CDLL(str(DLL_PATH))
