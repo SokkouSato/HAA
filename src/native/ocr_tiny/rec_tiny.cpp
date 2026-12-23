@@ -3,8 +3,9 @@
 // - Raw NCHW float32 [1, 3, 48, W] input (tiny_recognize_raw / tiny_run)
 // - Built-in C++ BGR uint8 bilinear resize + [-1, 1] normalization (tiny_run_bgr)
 // - Batched BGR inference (B <= 16): per-crop widths + uint32_t digit_mask (tiny_run_batch_bgr_ex),
-//   parallel Win32 backbone workers (zero external deps), fused GELU GEMM, and single-pass
-//   linear1 (1.07 MiB streamed ONCE across CHUNK=128) with spill-free Flash-Softmax.
+//   parallel Win32 backbone workers (zero external deps), pre-unpacked FP32 backbone weights,
+//   fused GELU GEMM, and 3-way class-sharded parallel single-pass linear1 (1.07 MiB FP16 streamed
+//   ONCE across CHUNK=128) with spill-free Flash-Softmax & exact log-sum-exp merge.
 // - Windows UTF-8 path loading via MultiByteToWideChar + _wfopen
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -81,6 +82,8 @@ constexpr int OFF_neck_pw1d = 505292;
 constexpr int OFF_linear0 = 531052;
 constexpr int OFF_linear1 = 543932;
 constexpr int WEIGHT_COUNT = 1103804;
+constexpr int LINEAR1_COUNT = WEIGHT_COUNT - OFF_linear1;  // 559872 (80 * 6912 + 6912)
+constexpr int CLASSIFY_CHUNK = 128;
 
 enum class GemmMode { PLAIN, ADD, HSWISH, GELU };
 
@@ -141,13 +144,38 @@ static inline V hswish8(V x) {
 }
 
 static inline void unpack_f16_to_f32(const uint16_t* src, float* dst, int n) {
-    for (int i = 0; i < n; i += 8) {
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
         _mm256_storeu_ps(dst + i, load8(src + i));
+    }
+    for (; i < n; ++i) {
+        dst[i] = load1(src + i);
     }
 }
 
 #define NOINLINE __attribute__((noinline, noclone))
 #define NO_AVX __attribute__((noinline, target("no-avx,no-avx2,no-fma,no-f16c")))
+
+// Unpacks n uint16_t FP16 elements stored in the second half of buf (byte offset 2*n..4*n)
+// in-place into float[n] (byte offset 0..4*n) with zero extra peak allocation.
+static NOINLINE void unpack_f16_to_f32_inplace_avx(float* buf, int n) {
+    const uint16_t* src = reinterpret_cast<const uint16_t*>(buf) + n;
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        V v = load8(src + i);
+        asm volatile("" ::: "memory");
+        _mm256_storeu_ps(buf + i, v);
+    }
+    float tail[8];
+    const int rem = n - i;
+    for (int k = 0; k < rem; ++k) {
+        tail[k] = load1(src + i + k);
+    }
+    asm volatile("" ::: "memory");
+    for (int k = 0; k < rem; ++k) {
+        buf[i + k] = tail[k];
+    }
+}
 
 // Aspect-preserving bilinear resize of uint8 HxWx3 BGR -> NCHW float32 [3, 48, width] in [-1, 1],
 // right-padded with 0.0f. Matches Python _resize_bilinear + (x / 127.5 - 1.0) exactly.
@@ -240,7 +268,7 @@ NOINLINE int preprocess_bgr_to_nchw(
 }
 
 // Stem 0: NCHW [3, 48, W] -> NHWC [24, W/2, 24], Conv3x3 s=2 + BN + GELU.
-NOINLINE void stem0_f32(const float* x, const float* pf, float* y, int width) {
+NOINLINE void stem0(const float* x, const float* pf, float* y, int width) {
     const int w1 = width / 2;
     const float* bias = pf + 3 * 3 * 3 * 24;
     const V b0 = load8(bias), b1 = load8(bias + 8), b2 = load8(bias + 16);
@@ -270,20 +298,9 @@ NOINLINE void stem0_f32(const float* x, const float* pf, float* y, int width) {
     }
 }
 
-template <typename W>
-static inline void stem0(const float* x, const W* p, float* y, int width) {
-    if constexpr (std::is_same_v<W, uint16_t>) {
-        float wbuf[3 * 3 * 3 * 24 + 24];
-        unpack_f16_to_f32(p, wbuf, 3 * 3 * 3 * 24 + 24);
-        stem0_f32(x, wbuf, y, width);
-    } else {
-        stem0_f32(x, p, y, width);
-    }
-}
-
 // Stem 1: NHWC [24, W/2, 24] -> NHWC [12, W/4, 48], Conv3x3 s=2 + BN (no activation).
 // Uses 6-pixel x 16-col outer-product panels (3 passes of oc=0,16,32; 12 YMM accumulators, L1D-hot panel).
-NOINLINE void stem1_f32(const float* x, const float* pf, float* y, int w1) {
+NOINLINE void stem1(const float* x, const float* pf, float* y, int w1) {
     const int w2 = w1 / 2;
     const float* bias = pf + 3 * 3 * 24 * 48;
     float panel[216 * 16];
@@ -361,19 +378,8 @@ NOINLINE void stem1_f32(const float* x, const float* pf, float* y, int w1) {
     }
 }
 
-template <typename W>
-static inline void stem1(const float* x, const W* p, float* y, int w1) {
-    if constexpr (std::is_same_v<W, uint16_t>) {
-        float wbuf[3 * 3 * 24 * 48 + 48];
-        unpack_f16_to_f32(p, wbuf, 3 * 3 * 24 * 48 + 48);
-        stem1_f32(x, wbuf, y, w1);
-    } else {
-        stem1_f32(x, p, y, w1);
-    }
-}
-
 // Depthwise Conv3x3 (pad=1, sw=1, sh=1 or 2), C multiple of 16 (<= 160), no activation.
-NOINLINE void depth3_f32(const float* x, const float* pf, float* y, int H, int W2, int C, int sh) {
+NOINLINE void depth3(const float* x, const float* pf, float* y, int H, int W2, int C, int sh = 1) {
     const float* bias = pf + 9 * C;
     for (int i = 0; i < H; i += sh) {
         const bool i_in = (i > 0 && i < H - 1);
@@ -419,20 +425,8 @@ NOINLINE void depth3_f32(const float* x, const float* pf, float* y, int H, int W
     }
 }
 
-template <typename W>
-static inline void depth3(const float* x, const W* p, float* y, int H, int W2, int C, int sh = 1) {
-    if constexpr (std::is_same_v<W, uint16_t>) {
-        float wbuf[10 * 160];
-        unpack_f16_to_f32(p, wbuf, 10 * C);
-        depth3_f32(x, wbuf, y, H, W2, C, sh);
-    } else {
-        depth3_f32(x, p, y, H, W2, C, sh);
-    }
-}
-
 // Squeeze-and-Excitation gate in-place on NHWC [N_pix, C], hidden = C / 4.
-template <typename W>
-NOINLINE void se_gate(float* x, const W* p, int n_pix, int C) {
+NOINLINE void se_gate(float* x, const float* p, int n_pix, int C) {
     const int H = C / 4;
     float avg[160] = {};
     float mid[40];
@@ -445,27 +439,27 @@ NOINLINE void se_gate(float* x, const W* p, int n_pix, int C) {
     const float inv_n = 1.0f / static_cast<float>(n_pix);
     for (int c = 0; c < C; ++c) avg[c] *= inv_n;
 
-    const W* w1 = p;
-    const W* b1 = w1 + H * C;
-    const W* w2 = b1 + H;
-    const W* b2 = w2 + C * H;
+    const float* w1 = p;
+    const float* b1 = w1 + H * C;
+    const float* w2 = b1 + H;
+    const float* b2 = w2 + C * H;
 
     for (int h = 0; h < H; ++h) {
         V acc = splat(0.0f);
-        const W* row = w1 + h * C;
+        const float* row = w1 + h * C;
         for (int c = 0; c < C; c += 8) {
             acc = _mm256_fmadd_ps(load8(avg + c), load8(row + c), acc);
         }
         float lanes[8];
         _mm256_storeu_ps(lanes, acc);
-        float s = load1(b1 + h);
+        float s = b1[h];
         for (float v : lanes) s += v;
         mid[h] = s > 0.0f ? s : 0.0f;
     }
     for (int c = 0; c < C; ++c) {
-        float s = load1(b2 + c);
-        const W* row = w2 + c * H;
-        for (int h = 0; h < H; ++h) s += mid[h] * load1(row + h);
+        float s = b2[c];
+        const float* row = w2 + c * H;
+        for (int h = 0; h < H; ++h) s += mid[h] * row[h];
         float g = 0.5f + s * 0.16666670143604279f;
         avg[c] = g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
     }
@@ -580,31 +574,22 @@ NOINLINE void gemm_panel_f32(
     }
 }
 
-template <GemmMode Mode, typename W>
-NOINLINE void gemm(const float* x, const W* p, float* y, int m, int k, int n) {
-    const W* bias = p + k * n;
+template <GemmMode Mode>
+NOINLINE void gemm(const float* x, const float* p, float* y, int m, int k, int n) {
+    const float* bias = p + k * n;
     constexpr int TILE_M = 288;
 
     for (int tile = 0; tile < m; tile += TILE_M) {
         const int m_end = std::min(tile + TILE_M, m);
         for (int j = 0; j < n; j += 16) {
-            const W* panel_raw = p + j * k;
-            if constexpr (std::is_same_v<W, uint16_t>) {
-                float wbuf[320 * 16];
-                float bbuf[16];
-                unpack_f16_to_f32(panel_raw, wbuf, k * 16);
-                unpack_f16_to_f32(bias + j, bbuf, 16);
-                gemm_panel_f32<Mode>(x, wbuf, bbuf, y, tile, m_end, k, n, j);
-            } else {
-                gemm_panel_f32<Mode>(x, panel_raw, bias + j, y, tile, m_end, k, n, j);
-            }
+            gemm_panel_f32<Mode>(x, p + j * k, bias + j, y, tile, m_end, k, n, j);
         }
     }
 }
 
 // Residual block: A -> DW3x3 -> B -> [optional SE(B)] -> PW1+GELU -> A -> PW2+Add(B) -> B.
-template <bool HasSE, typename W>
-void res_block(float* a, float* b, const W* p,
+template <bool HasSE>
+void res_block(float* a, float* b, const float* p,
                int off_dw, int off_se, int off_pw1, int off_pw2,
                int H, int W2, int C) {
     (void)off_se;
@@ -618,8 +603,7 @@ void res_block(float* a, float* b, const W* p,
 }
 
 // Downsample block: A -> DW3x3(s=2,1) -> B -> PW1+GELU -> A -> PW2 -> B.
-template <typename W>
-void down_block(float* a, float* b, const W* p,
+void down_block(float* a, float* b, const float* p,
                 int off_dw, int off_pw1, int off_pw2,
                 int H, int W2, int C_in, int C_mid, int C_out) {
     const int n_pix = (H / 2) * W2;
@@ -650,7 +634,7 @@ void pool_3x2(const float* x, float* y, int W2) {
 }
 
 // 1D Depthwise Conv k=5, pad=2, C=160 + folded BN + HardSwish.
-NOINLINE void neck_dw1d_f32(const float* x, const float* pf, float* y, int T) {
+NOINLINE void neck_dw1d(const float* x, const float* pf, float* y, int T) {
     const float* bias = pf + 5 * 160;
     for (int t = 0; t < T; ++t) {
         for (int c = 0; c < 160; c += 16) {
@@ -669,28 +653,18 @@ NOINLINE void neck_dw1d_f32(const float* x, const float* pf, float* y, int T) {
     }
 }
 
-template <typename W>
-static inline void neck_dw1d(const float* x, const W* p, float* y, int T) {
-    if constexpr (std::is_same_v<W, uint16_t>) {
-        float wbuf[6 * 160];
-        unpack_f16_to_f32(p, wbuf, 6 * 160);
-        neck_dw1d_f32(x, wbuf, y, T);
-    } else {
-        neck_dw1d_f32(x, p, y, T);
-    }
-}
-
-// Slow path for online softmax update when any lane exceeds thresh = need_conf ? mx - 22 : mx.
+// Slow path for online softmax update when any lane exceeds thresh = max(init_th, need_conf ? mx - 22 : mx).
 NOINLINE static void update_online_softmax_slow(
-    const float* row16, int j, bool need_conf, float& mx, float& th, int& arg, float& sum) {
+    const float* row16, int j, bool need_conf, float& mx, float& th, int& arg, double& sum) {
     if (j + 16 <= NUM_CLASSES) {
         V lo = _mm256_loadu_ps(row16);
         V hi = _mm256_loadu_ps(row16 + 8);
         float pmx = hmax8(_mm256_max_ps(lo, hi));
         if (pmx > mx) {
-            if (need_conf) sum *= std::exp(mx - pmx);
+            if (need_conf && sum > 0.0) sum *= std::exp(static_cast<double>(mx - pmx));
             mx = pmx;
-            th = need_conf ? (mx - 22.0f) : mx;
+            float new_th = need_conf ? (mx - 22.0f) : mx;
+            if (new_th > th) th = new_th;
             for (int k = 0; k < 16; ++k) {
                 if (row16[k] == pmx) {
                     arg = j + k;
@@ -701,7 +675,7 @@ NOINLINE static void update_online_softmax_slow(
         if (need_conf && pmx > mx - 22.0f) {
             V vmx = splat(mx);
             V e = _mm256_add_ps(exp8(_mm256_sub_ps(lo, vmx)), exp8(_mm256_sub_ps(hi, vmx)));
-            sum += hsum8(e);
+            sum += static_cast<double>(hsum8(e));
         }
     } else {
         const int rem = NUM_CLASSES - j;
@@ -714,13 +688,14 @@ NOINLINE static void update_online_softmax_slow(
             }
         }
         if (pmx > mx) {
-            if (need_conf) sum *= std::exp(mx - pmx);
+            if (need_conf && sum > 0.0) sum *= std::exp(static_cast<double>(mx - pmx));
             mx = pmx;
-            th = need_conf ? (mx - 22.0f) : mx;
+            float new_th = need_conf ? (mx - 22.0f) : mx;
+            if (new_th > th) th = new_th;
             arg = j + pidx;
         }
         if (need_conf && pmx > mx - 22.0f) {
-            for (int k = 0; k < rem; ++k) sum += std::exp(row16[k] - mx);
+            for (int k = 0; k < rem; ++k) sum += std::exp(static_cast<double>(row16[k] - mx));
         }
     }
 }
@@ -730,7 +705,7 @@ NOINLINE static void update_online_softmax_slow(
 // - Uses 6-row combined SIMD threshold mask (1 movemask + 1 branch for all 96 logits!)
 NOINLINE void classify_panel_f32(
     const float* x_chunk, const float* w_panel, const float* bias16, int tc, int j,
-    bool need_conf, float* mx, float* th, int* arg, float* sum) {
+    bool need_conf, float* mx, float* th, int* arg, double* sum) {
     const bool full_panel = (j + 16 <= NUM_CLASSES);
     int t = 0;
     for (; t + 6 <= tc; t += 6) {
@@ -824,46 +799,32 @@ NOINLINE void classify_panel_f32(
     }
 }
 
-// Single-pass Flash-Softmax classification head on h80 [total_T, 80] -> (ids, conf).
-// Streams linear1 (1.07 MiB FP16) ONCE across up to CHUNK=128 timesteps (covers 10-box Info-2 in 1 pass!).
+// Runs online Flash-Softmax over class range [j_start, j_end) for one chunk [tc, 80].
 template <typename W>
-NOINLINE void classify_h80(const float* h80, const W* p,
-                           int total_T, int* ids, float* conf) {
-    const W* p1 = p + OFF_linear1;
+NOINLINE void classify_chunk_range(
+    const float* x_chunk, const W* p1, int tc,
+    int j_start, int j_end, bool need_conf,
+    bool reset_state, const float* init_th,
+    float* mx, float* th, int* arg, double* sum) {
     const W* bias1 = p1 + 80 * NUM_CLASSES_PAD;
-    const bool need_conf = (conf != nullptr);
-
-    constexpr int CHUNK = 128;
-    for (int t0 = 0; t0 < total_T; t0 += CHUNK) {
-        const int tc = std::min(CHUNK, total_T - t0);
-        float mx[CHUNK];
-        float th[CHUNK];
-        float sum[CHUNK];
-        int arg[CHUNK];
+    if (reset_state) {
         for (int t = 0; t < tc; ++t) {
             mx[t] = -1e30f;
-            th[t] = -1e30f;
-            sum[t] = 0.0f;
-            arg[t] = 0;
+            th[t] = init_th ? init_th[t] : -1e30f;
+            sum[t] = 0.0;
+            arg[t] = j_start;
         }
-
-        const float* x_chunk = h80 + t0 * 80;
-        for (int j = 0; j < NUM_CLASSES_PAD; j += 16) {
-            const W* wp_base = p1 + j * 80;
-            if constexpr (std::is_same_v<W, uint16_t>) {
-                float wbuf[80 * 16];
-                float bbuf[16];
-                unpack_f16_to_f32(wp_base, wbuf, 80 * 16);
-                unpack_f16_to_f32(bias1 + j, bbuf, 16);
-                classify_panel_f32(x_chunk, wbuf, bbuf, tc, j, need_conf, mx, th, arg, sum);
-            } else {
-                classify_panel_f32(x_chunk, wp_base, bias1 + j, tc, j, need_conf, mx, th, arg, sum);
-            }
-        }
-
-        for (int t = 0; t < tc; ++t) {
-            ids[t0 + t] = arg[t];
-            if (need_conf) conf[t0 + t] = 1.0f / sum[t];
+    }
+    for (int j = j_start; j < j_end; j += 16) {
+        const W* wp_base = p1 + j * 80;
+        if constexpr (std::is_same_v<W, uint16_t>) {
+            float wbuf[80 * 16];
+            float bbuf[16];
+            unpack_f16_to_f32(wp_base, wbuf, 80 * 16);
+            unpack_f16_to_f32(bias1 + j, bbuf, 16);
+            classify_panel_f32(x_chunk, wbuf, bbuf, tc, j, need_conf, mx, th, arg, sum);
+        } else {
+            classify_panel_f32(x_chunk, wp_base, bias1 + j, tc, j, need_conf, mx, th, arg, sum);
         }
     }
 }
@@ -879,9 +840,8 @@ static inline int check_digit_only(const int* ids, int T) {
 }
 
 // Runs L2-resident Stem + Stages 1-3 + Pool + Neck DW1D for one box, writing [T, 160] to neck_dw_out.
-template <typename W>
 NOINLINE void run_backbone_neck_dw(
-    const float* x, int width, const W* p, float* work, int half_len, float* neck_dw_out) {
+    const float* x, int width, const float* p, float* work, int half_len, float* neck_dw_out) {
     float* a = work;
     float* b = work + half_len;
     const int w1 = width / 2;
@@ -911,35 +871,23 @@ NOINLINE void run_backbone_neck_dw(
     neck_dw1d(b, p + OFF_neck_dw1d, neck_dw_out, T);
 }
 
-template <typename W>
-NOINLINE int run_forward(const float* x, int width, const W* p, float* work, int half_len,
-                         int digit_only, int* ids, float* conf) {
-    float* a = work;
-    float* b = work + half_len;
-    const int T = width / 8;
-
-    run_backbone_neck_dw(x, width, p, work, half_len, a);
-    gemm<GemmMode::HSWISH>(a, p + OFF_neck_pw1d, b, T, 160, 160);
-    gemm<GemmMode::PLAIN>(b, p + OFF_linear0, a, T, 160, 80);
-    classify_h80(a, p, T, ids, conf);
-    return digit_only ? check_digit_only(ids, T) : 0;
-}
-
-template <typename W>
-NOINLINE int run_forward_bgr(
-    const uint8_t* bgr, int src_h, int src_w, int stride, int width,
-    const W* p, float* work, int half_len,
-    int digit_only, int* ids, float* conf) {
-    float* x_buf = work + half_len;  // 144*width <= 288*width, unused during stem0!
-    int rc = preprocess_bgr_to_nchw(bgr, src_h, src_w, stride, x_buf, width);
-    if (rc != 0) return rc;
-    return run_forward(x_buf, width, p, work, half_len, digit_only, ids, conf);
-}
-
 struct TinyHandle;
 
+struct alignas(64) ClassifyShard {
+    double sum[CLASSIFY_CHUNK];
+    float mx[CLASSIFY_CHUNK];
+    float th[CLASSIFY_CHUNK];
+    int arg[CLASSIFY_CHUNK];
+};
+
 #ifdef _WIN32
+constexpr int TASK_BACKBONE = 1;
+constexpr int TASK_CLASSIFY = 2;
+
 struct BatchJob {
+    int task_type;
+    int stop;
+    // Backbone task fields
     int batch_size;
     const uint8_t* const* bgr_ptrs;
     const int* src_hs;
@@ -947,12 +895,19 @@ struct BatchJob {
     const int* src_strides;
     const int* widths;
     const int* t_offsets;
-    const void* weights;
-    int is_fp16;
+    const float* backbone_f32;
     float* batch_neck;
     int next_idx;
     int err;
-    int stop;
+    // Classify task fields
+    const float* cls_h80;
+    const void* cls_linear1;
+    int cls_is_fp16;
+    int cls_tc;
+    int cls_need_conf;
+    int cls_n_shards;
+    const float* cls_init_th;
+    ClassifyShard* cls_shards;
 };
 
 struct WorkerSlot {
@@ -962,12 +917,15 @@ struct WorkerSlot {
     float* work;
     int work_len;
     BatchJob* job;
+    int worker_idx;
 };
 #endif
 
 struct TinyHandle {
-    void* weights;
+    float* backbone_f32;
+    void* linear1;
     int is_fp16;
+    int owns_linear1;
     float* work;
     int work_len;
     int max_w;
@@ -981,7 +939,161 @@ struct TinyHandle {
 #endif
 };
 
-template <typename W>
+// Single-pass Flash-Softmax classification head on h80 [total_T, 80] -> (ids, conf).
+// Supports 1-way (single-thread) and 2/3-way class-sharded parallel execution reusing existing Win32 workers.
+NOINLINE void classify_h80_dispatch(
+    TinyHandle* h, int cls_workers,
+    const float* h80, const void* linear1, int is_fp16,
+    int total_T, int* ids, float* conf) {
+    const bool need_conf = (conf != nullptr);
+
+    auto run_range = [&](const float* x_chunk, int tc, int j_start, int j_end,
+                         bool reset_state, const float* init_th,
+                         float* mx, float* th, int* arg, double* sum) {
+        if (is_fp16) {
+            classify_chunk_range<uint16_t>(
+                x_chunk, static_cast<const uint16_t*>(linear1), tc,
+                j_start, j_end, need_conf, reset_state, init_th, mx, th, arg, sum);
+        } else {
+            classify_chunk_range<float>(
+                x_chunk, static_cast<const float*>(linear1), tc,
+                j_start, j_end, need_conf, reset_state, init_th, mx, th, arg, sum);
+        }
+    };
+
+#ifdef _WIN32
+    if (h && cls_workers > 0) {
+        const int n_shards = cls_workers + 1;  // 2 or 3; divides NUM_CLASSES_PAD=6912 evenly by 16
+        const int shard_stride = NUM_CLASSES_PAD / n_shards;
+        ClassifyShard shards[MAX_WORKERS + 1];
+        float init_th[CLASSIFY_CHUNK];
+
+        for (int t0 = 0; t0 < total_T; t0 += CLASSIFY_CHUNK) {
+            const int tc = std::min(CLASSIFY_CHUNK, total_T - t0);
+            const float* x_chunk = h80 + t0 * 80;
+
+            // Seed tight lower-bound threshold from first 3 panels (classes 0..47: blank + digits + ASCII)
+            // into a read-only snapshot init_th so worker shards skip >99% of low-logit panels race-free.
+            run_range(x_chunk, tc, 0, 48, true, nullptr,
+                      shards[0].mx, shards[0].th, shards[0].arg, shards[0].sum);
+            std::memcpy(init_th, shards[0].th, static_cast<size_t>(tc) * sizeof(float));
+
+            BatchJob& job = h->job;
+            job.task_type = TASK_CLASSIFY;
+            job.stop = 0;
+            job.cls_h80 = x_chunk;
+            job.cls_linear1 = linear1;
+            job.cls_is_fp16 = is_fp16;
+            job.cls_tc = tc;
+            job.cls_need_conf = need_conf ? 1 : 0;
+            job.cls_n_shards = n_shards;
+            job.cls_init_th = init_th;
+            job.cls_shards = shards;
+
+            for (int wi = 0; wi < cls_workers; ++wi) {
+                SetEvent(h->workers[wi].start_evt);
+            }
+
+            // Main thread finishes shard 0 [48, shard_stride)
+            run_range(x_chunk, tc, 48, shard_stride, false, nullptr,
+                      shards[0].mx, shards[0].th, shards[0].arg, shards[0].sum);
+
+            for (int wi = 0; wi < cls_workers; ++wi) {
+                WaitForSingleObject(h->workers[wi].done_evt, INFINITE);
+            }
+
+            // Exact log-sum-exp merge across shards in ascending class order
+            for (int t = 0; t < tc; ++t) {
+                float g_mx = shards[0].mx[t];
+                int g_arg = shards[0].arg[t];
+                for (int s = 1; s < n_shards; ++s) {
+                    if (shards[s].mx[t] > g_mx) {
+                        g_mx = shards[s].mx[t];
+                        g_arg = shards[s].arg[t];
+                    }
+                }
+                ids[t0 + t] = g_arg;
+                if (need_conf) {
+                    double g_sum = 0.0;
+                    for (int s = 0; s < n_shards; ++s) {
+                        if (shards[s].mx[t] == g_mx) {
+                            g_sum += shards[s].sum[t];
+                        } else {
+                            double diff = static_cast<double>(shards[s].mx[t]) - static_cast<double>(g_mx);
+                            if (diff > -30.0) {
+                                g_sum += shards[s].sum[t] * std::exp(diff);
+                            }
+                        }
+                    }
+                    conf[t0 + t] = static_cast<float>(1.0 / g_sum);
+                }
+            }
+        }
+        return;
+    }
+#else
+    (void)h;
+    (void)cls_workers;
+#endif
+
+    for (int t0 = 0; t0 < total_T; t0 += CLASSIFY_CHUNK) {
+        const int tc = std::min(CLASSIFY_CHUNK, total_T - t0);
+        double sum[CLASSIFY_CHUNK];
+        float mx[CLASSIFY_CHUNK];
+        float th[CLASSIFY_CHUNK];
+        int arg[CLASSIFY_CHUNK];
+        run_range(h80 + t0 * 80, tc, 0, NUM_CLASSES_PAD, true, nullptr, mx, th, arg, sum);
+        for (int t = 0; t < tc; ++t) {
+            ids[t0 + t] = arg[t];
+            if (need_conf) conf[t0 + t] = static_cast<float>(1.0 / sum[t]);
+        }
+    }
+}
+
+NOINLINE int run_forward(
+    const float* x, int width, const float* backbone_f32, const void* linear1, int is_fp16,
+    TinyHandle* h, int cls_workers, float* work, int half_len,
+    int digit_only, int* ids, float* conf) {
+    float* a = work;
+    float* b = work + half_len;
+    const int T = width / 8;
+
+    run_backbone_neck_dw(x, width, backbone_f32, work, half_len, a);
+    gemm<GemmMode::HSWISH>(a, backbone_f32 + OFF_neck_pw1d, b, T, 160, 160);
+    gemm<GemmMode::PLAIN>(b, backbone_f32 + OFF_linear0, a, T, 160, 80);
+    classify_h80_dispatch(h, cls_workers, a, linear1, is_fp16, T, ids, conf);
+    return digit_only ? check_digit_only(ids, T) : 0;
+}
+
+NOINLINE int run_forward_bgr(
+    const uint8_t* bgr, int src_h, int src_w, int stride, int width,
+    TinyHandle* h, int cls_workers, float* work, int half_len,
+    int digit_only, int* ids, float* conf) {
+    float* x_buf = work + half_len;  // 144*width <= 288*width, unused during stem0!
+    int rc = preprocess_bgr_to_nchw(bgr, src_h, src_w, stride, x_buf, width);
+    if (rc != 0) return rc;
+    return run_forward(x_buf, width, h->backbone_f32, h->linear1, h->is_fp16,
+                       h, cls_workers, work, half_len, digit_only, ids, conf);
+}
+
+NOINLINE int run_forward_raw(
+    const float* x, int width, const void* weights, int is_fp16,
+    float* work, int half_len, int digit_only, int* ids, float* conf) {
+    if (!is_fp16) {
+        const float* pf = static_cast<const float*>(weights);
+        return run_forward(x, width, pf, pf + OFF_linear1, 0,
+                           nullptr, 0, work, half_len, digit_only, ids, conf);
+    }
+    float* bb_f32 = static_cast<float*>(std::malloc(static_cast<size_t>(OFF_linear1) * sizeof(float)));
+    if (!bb_f32) return -4;
+    const uint16_t* p16 = static_cast<const uint16_t*>(weights);
+    unpack_f16_to_f32(p16, bb_f32, OFF_linear1);
+    int rc = run_forward(x, width, bb_f32, p16 + OFF_linear1, 1,
+                         nullptr, 0, work, half_len, digit_only, ids, conf);
+    std::free(bb_f32);
+    return rc;
+}
+
 NOINLINE void run_one_batch_crop(
     int bi,
     const uint8_t* const* bgr_ptrs,
@@ -990,7 +1102,7 @@ NOINLINE void run_one_batch_crop(
     const int* src_strides,
     const int* widths,
     const int* t_offsets,
-    const W* p,
+    const float* backbone_f32,
     float* work,
     float* batch_neck,
     int* err_out) {
@@ -1004,7 +1116,7 @@ NOINLINE void run_one_batch_crop(
         __atomic_compare_exchange_n(err_out, &expected, rc, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
         return;
     }
-    run_backbone_neck_dw(x_buf, w, p, work, crop_half, batch_neck + t_offsets[bi] * 160);
+    run_backbone_neck_dw(x_buf, w, backbone_f32, work, crop_half, batch_neck + t_offsets[bi] * 160);
 }
 
 #ifdef _WIN32
@@ -1014,19 +1126,31 @@ static NOINLINE DWORD WINAPI batch_worker_proc(LPVOID arg) {
     for (;;) {
         if (WaitForSingleObject(slot->start_evt, INFINITE) != WAIT_OBJECT_0) break;
         if (job->stop) break;
-        for (;;) {
-            int bi = __atomic_fetch_add(&job->next_idx, 1, __ATOMIC_RELAXED);
-            if (bi >= job->batch_size) break;
-            if (job->is_fp16) {
-                run_one_batch_crop<uint16_t>(
+        if (job->task_type == TASK_BACKBONE) {
+            for (;;) {
+                int bi = __atomic_fetch_add(&job->next_idx, 1, __ATOMIC_RELAXED);
+                if (bi >= job->batch_size) break;
+                run_one_batch_crop(
                     bi, job->bgr_ptrs, job->src_hs, job->src_ws, job->src_strides,
-                    job->widths, job->t_offsets, static_cast<const uint16_t*>(job->weights),
+                    job->widths, job->t_offsets, job->backbone_f32,
                     slot->work, job->batch_neck, &job->err);
+            }
+        } else if (job->task_type == TASK_CLASSIFY) {
+            const int shard_id = slot->worker_idx + 1;
+            const int shard_stride = NUM_CLASSES_PAD / job->cls_n_shards;
+            const int j_start = shard_id * shard_stride;
+            const int j_end = j_start + shard_stride;
+            ClassifyShard& out = job->cls_shards[shard_id];
+            if (job->cls_is_fp16) {
+                classify_chunk_range<uint16_t>(
+                    job->cls_h80, static_cast<const uint16_t*>(job->cls_linear1),
+                    job->cls_tc, j_start, j_end, job->cls_need_conf != 0,
+                    true, job->cls_init_th, out.mx, out.th, out.arg, out.sum);
             } else {
-                run_one_batch_crop<float>(
-                    bi, job->bgr_ptrs, job->src_hs, job->src_ws, job->src_strides,
-                    job->widths, job->t_offsets, static_cast<const float*>(job->weights),
-                    slot->work, job->batch_neck, &job->err);
+                classify_chunk_range<float>(
+                    job->cls_h80, static_cast<const float*>(job->cls_linear1),
+                    job->cls_tc, j_start, j_end, job->cls_need_conf != 0,
+                    true, job->cls_init_th, out.mx, out.th, out.arg, out.sum);
             }
         }
         SetEvent(slot->done_evt);
@@ -1035,7 +1159,6 @@ static NOINLINE DWORD WINAPI batch_worker_proc(LPVOID arg) {
 }
 #endif
 
-template <typename W>
 NOINLINE int run_batch_bgr_ex(
     TinyHandle* h,
     int batch_size,
@@ -1047,19 +1170,22 @@ NOINLINE int run_batch_bgr_ex(
     const int* t_offsets,
     int total_T,
     int half_len,
-    int active_workers,
+    int bb_workers,
+    int cls_workers,
     uint32_t digit_mask,
     int* ids,
     float* conf,
     int* box_rc) {
-    const W* p = static_cast<const W*>(h->weights);
+    const float* p = h->backbone_f32;
     float* work = h->work;
     float* batch_neck = h->batch_buf;
     int err = 0;
 
 #ifdef _WIN32
-    if (active_workers > 0) {
+    if (bb_workers > 0) {
         BatchJob& job = h->job;
+        job.task_type = TASK_BACKBONE;
+        job.stop = 0;
         job.batch_size = batch_size;
         job.bgr_ptrs = bgr_ptrs;
         job.src_hs = src_hs;
@@ -1067,34 +1193,32 @@ NOINLINE int run_batch_bgr_ex(
         job.src_strides = src_strides;
         job.widths = widths;
         job.t_offsets = t_offsets;
-        job.weights = h->weights;
-        job.is_fp16 = h->is_fp16;
+        job.backbone_f32 = p;
         job.batch_neck = batch_neck;
         job.next_idx = 0;
         job.err = 0;
-        job.stop = 0;
 
-        for (int wi = 0; wi < active_workers; ++wi) {
+        for (int wi = 0; wi < bb_workers; ++wi) {
             SetEvent(h->workers[wi].start_evt);
         }
         for (;;) {
             int bi = __atomic_fetch_add(&job.next_idx, 1, __ATOMIC_RELAXED);
             if (bi >= batch_size) break;
-            run_one_batch_crop<W>(
+            run_one_batch_crop(
                 bi, bgr_ptrs, src_hs, src_ws, src_strides, widths, t_offsets,
                 p, work, batch_neck, &job.err);
         }
-        for (int wi = 0; wi < active_workers; ++wi) {
+        for (int wi = 0; wi < bb_workers; ++wi) {
             WaitForSingleObject(h->workers[wi].done_evt, INFINITE);
         }
         err = job.err;
     } else
 #else
-    (void)active_workers;
+    (void)bb_workers;
 #endif
     {
         for (int bi = 0; bi < batch_size; ++bi) {
-            run_one_batch_crop<W>(
+            run_one_batch_crop(
                 bi, bgr_ptrs, src_hs, src_ws, src_strides, widths, t_offsets,
                 p, work, batch_neck, &err);
             if (err != 0) return err;
@@ -1102,12 +1226,12 @@ NOINLINE int run_batch_bgr_ex(
     }
     if (err != 0) return err;
 
-    // Batched pointwise neck + linear0 + single-pass linear1 across all sum(T_i) timesteps.
+    // Batched pointwise neck + linear0 + 3-way class-sharded parallel linear1 across all sum(T_i) timesteps.
     float* neck_pw = work;
     float* h80 = work + half_len;
     gemm<GemmMode::HSWISH>(batch_neck, p + OFF_neck_pw1d, neck_pw, total_T, 160, 160);
     gemm<GemmMode::PLAIN>(neck_pw, p + OFF_linear0, h80, total_T, 160, 80);
-    classify_h80(h80, p, total_T, ids, conf);
+    classify_h80_dispatch(h, cls_workers, h80, h->linear1, h->is_fp16, total_T, ids, conf);
 
     if (box_rc) {
         for (int bi = 0; bi < batch_size; ++bi) {
@@ -1179,25 +1303,21 @@ static NO_AVX int detect_max_workers() {
     return (w > MAX_WORKERS) ? MAX_WORKERS : w;
 }
 
-static NO_AVX int ensure_workers(TinyHandle* h, int wanted, int max_crop_w) {
+static NO_AVX int ensure_workers(TinyHandle* h, int wanted) {
     if (wanted > h->max_workers) wanted = h->max_workers;
     if (wanted <= 0) return 0;
-    const int need_floats = 2 * calc_half_floats_safe(max_crop_w);
     while (h->num_workers < wanted) {
         int idx = h->num_workers;
         WorkerSlot& slot = h->workers[idx];
-        slot.work = static_cast<float*>(std::malloc(static_cast<size_t>(need_floats) * sizeof(float)));
-        if (!slot.work) break;
-        slot.work_len = need_floats;
+        slot.work = nullptr;
+        slot.work_len = 0;
         slot.job = &h->job;
+        slot.worker_idx = idx;
         slot.start_evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         slot.done_evt = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!slot.start_evt || !slot.done_evt) {
             if (slot.start_evt) CloseHandle(slot.start_evt);
             if (slot.done_evt) CloseHandle(slot.done_evt);
-            std::free(slot.work);
-            slot.work = nullptr;
-            slot.work_len = 0;
             slot.start_evt = nullptr;
             slot.done_evt = nullptr;
             break;
@@ -1206,17 +1326,20 @@ static NO_AVX int ensure_workers(TinyHandle* h, int wanted, int max_crop_w) {
         if (!slot.thread) {
             CloseHandle(slot.start_evt);
             CloseHandle(slot.done_evt);
-            std::free(slot.work);
-            slot.work = nullptr;
-            slot.work_len = 0;
             slot.start_evt = nullptr;
             slot.done_evt = nullptr;
             break;
         }
         h->num_workers++;
     }
-    int ready = (h->num_workers < wanted) ? h->num_workers : wanted;
-    for (int wi = 0; wi < ready; ++wi) {
+    return (h->num_workers < wanted) ? h->num_workers : wanted;
+}
+
+static NO_AVX int ensure_worker_work(TinyHandle* h, int count, int max_crop_w) {
+    if (count <= 0) return 0;
+    if (count > h->num_workers) count = h->num_workers;
+    const int need_floats = 2 * calc_half_floats_safe(max_crop_w);
+    for (int wi = 0; wi < count; ++wi) {
         WorkerSlot& slot = h->workers[wi];
         if (need_floats > slot.work_len) {
             float* grown = static_cast<float*>(std::realloc(slot.work, static_cast<size_t>(need_floats) * sizeof(float)));
@@ -1225,7 +1348,7 @@ static NO_AVX int ensure_workers(TinyHandle* h, int wanted, int max_crop_w) {
             slot.work_len = need_floats;
         }
     }
-    return ready;
+    return count;
 }
 
 static NO_AVX void destroy_workers(TinyHandle* h) {
@@ -1329,12 +1452,7 @@ __declspec(dllexport) NO_AVX int tiny_recognize_raw(
     const int half_len = calc_half_floats_safe(width);
     if (work_len < 2 * half_len) return -1;
 
-    if (is_fp16) {
-        return run_forward<uint16_t>(
-            x, width, static_cast<const uint16_t*>(weights), work, half_len, digit_only, ids, conf);
-    }
-    return run_forward<float>(
-        x, width, static_cast<const float*>(weights), work, half_len, digit_only, ids, conf);
+    return run_forward_raw(x, width, weights, is_fp16, work, half_len, digit_only, ids, conf);
 }
 
 __declspec(dllexport) NO_AVX void* tiny_create(const char* weight_path, int max_w, int* out_err) {
@@ -1358,35 +1476,70 @@ __declspec(dllexport) NO_AVX void* tiny_create(const char* weight_path, int max_
     }
 
     const int is_fp16 = (hdr[2] == DTYPE_FP16) ? 1 : 0;
-    const size_t elem_size = is_fp16 ? sizeof(uint16_t) : sizeof(float);
-    const size_t payload_bytes = static_cast<size_t>(WEIGHT_COUNT) * elem_size;
-    void* weights = std::malloc(payload_bytes);
-    if (!weights) {
+    float* backbone_f32 = nullptr;
+    void* linear1 = nullptr;
+    int owns_linear1 = 0;
+
+    if (is_fp16) {
+        // Pre-unpack stem0..linear0 (543,932 elems, ~2.08 MiB FP32; +1.04 MiB net vs FP16) in-place,
+        // keeping linear1 (559,872 elems, 1.07 MiB) as FP16 to preserve L3 bandwidth.
+        backbone_f32 = static_cast<float*>(std::malloc(static_cast<size_t>(OFF_linear1) * sizeof(float)));
+        linear1 = std::malloc(static_cast<size_t>(LINEAR1_COUNT) * sizeof(uint16_t));
+        if (!backbone_f32 || !linear1) {
+            std::free(linear1);
+            std::free(backbone_f32);
+            std::fclose(fp);
+            return set_err(-4);
+        }
+        uint16_t* bb_f16_tail = reinterpret_cast<uint16_t*>(backbone_f32) + OFF_linear1;
+        const size_t bb_bytes = static_cast<size_t>(OFF_linear1) * sizeof(uint16_t);
+        const size_t lin1_bytes = static_cast<size_t>(LINEAR1_COUNT) * sizeof(uint16_t);
+        if (std::fread(bb_f16_tail, 1, bb_bytes, fp) != bb_bytes ||
+            std::fread(linear1, 1, lin1_bytes, fp) != lin1_bytes) {
+            std::free(linear1);
+            std::free(backbone_f32);
+            std::fclose(fp);
+            return set_err(-3);
+        }
         std::fclose(fp);
-        return set_err(-4);
-    }
-    if (std::fread(weights, 1, payload_bytes, fp) != payload_bytes) {
-        std::free(weights);
+        unpack_f16_to_f32_inplace_avx(backbone_f32, OFF_linear1);
+        owns_linear1 = 1;
+    } else {
+        const size_t payload_bytes = static_cast<size_t>(WEIGHT_COUNT) * sizeof(float);
+        backbone_f32 = static_cast<float*>(std::malloc(payload_bytes));
+        if (!backbone_f32) {
+            std::fclose(fp);
+            return set_err(-4);
+        }
+        if (std::fread(backbone_f32, 1, payload_bytes, fp) != payload_bytes) {
+            std::free(backbone_f32);
+            std::fclose(fp);
+            return set_err(-3);
+        }
         std::fclose(fp);
-        return set_err(-3);
+        linear1 = backbone_f32 + OFF_linear1;
+        owns_linear1 = 0;
     }
-    std::fclose(fp);
 
     const int work_len = 2 * calc_half_floats_safe(max_w);
     float* work = static_cast<float*>(std::malloc(static_cast<size_t>(work_len) * sizeof(float)));
     if (!work) {
-        std::free(weights);
+        if (owns_linear1) std::free(linear1);
+        std::free(backbone_f32);
         return set_err(-4);
     }
 
     TinyHandle* h = static_cast<TinyHandle*>(std::calloc(1, sizeof(TinyHandle)));
     if (!h) {
         std::free(work);
-        std::free(weights);
+        if (owns_linear1) std::free(linear1);
+        std::free(backbone_f32);
         return set_err(-4);
     }
-    h->weights = weights;
+    h->backbone_f32 = backbone_f32;
+    h->linear1 = linear1;
     h->is_fp16 = is_fp16;
+    h->owns_linear1 = owns_linear1;
     h->work = work;
     h->work_len = work_len;
     h->max_w = max_w;
@@ -1407,13 +1560,14 @@ __declspec(dllexport) NO_AVX int tiny_run(
     const int rc_mem = ensure_work(h, width);
     if (rc_mem != 0) return rc_mem;
     const int half_len = calc_half_floats_safe(width);
-
-    if (h->is_fp16) {
-        return run_forward<uint16_t>(
-            x, width, static_cast<const uint16_t*>(h->weights), h->work, half_len, digit_only, ids, conf);
+    int cls_workers = 0;
+#ifdef _WIN32
+    if (h->max_workers > 0) {
+        cls_workers = ensure_workers(h, h->max_workers);
     }
-    return run_forward<float>(
-        x, width, static_cast<const float*>(h->weights), h->work, half_len, digit_only, ids, conf);
+#endif
+    return run_forward(x, width, h->backbone_f32, h->linear1, h->is_fp16,
+                       h, cls_workers, h->work, half_len, digit_only, ids, conf);
 }
 
 __declspec(dllexport) NO_AVX int tiny_run_bgr(
@@ -1431,15 +1585,14 @@ __declspec(dllexport) NO_AVX int tiny_run_bgr(
     const int rc_mem = ensure_work(h, width);
     if (rc_mem != 0) return rc_mem;
     const int half_len = calc_half_floats_safe(width);
-
-    if (h->is_fp16) {
-        return run_forward_bgr<uint16_t>(
-            bgr, src_h, src_w, stride, width,
-            static_cast<const uint16_t*>(h->weights), h->work, half_len, digit_only, ids, conf);
+    int cls_workers = 0;
+#ifdef _WIN32
+    if (h->max_workers > 0) {
+        cls_workers = ensure_workers(h, h->max_workers);
     }
-    return run_forward_bgr<float>(
-        bgr, src_h, src_w, stride, width,
-        static_cast<const float*>(h->weights), h->work, half_len, digit_only, ids, conf);
+#endif
+    return run_forward_bgr(bgr, src_h, src_w, stride, width,
+                           h, cls_workers, h->work, half_len, digit_only, ids, conf);
 }
 
 __declspec(dllexport) NO_AVX int tiny_run_batch_bgr_ex(
@@ -1482,23 +1635,22 @@ __declspec(dllexport) NO_AVX int tiny_run_batch_bgr_ex(
     const int rc_batch = ensure_batch_buf(h, neck_floats);
     if (rc_batch != 0) return rc_batch;
 
-    int active_workers = 0;
+    int cls_workers = 0;
+    int bb_workers = 0;
 #ifdef _WIN32
-    if (batch_size >= 2 && h->max_workers > 0) {
-        int wanted = batch_size - 1;
-        if (wanted > h->max_workers) wanted = h->max_workers;
-        active_workers = ensure_workers(h, wanted, max_crop_w);
+    if (h->max_workers > 0) {
+        cls_workers = ensure_workers(h, h->max_workers);
+        if (batch_size >= 2 && cls_workers > 0) {
+            int wanted_bb = batch_size - 1;
+            if (wanted_bb > cls_workers) wanted_bb = cls_workers;
+            bb_workers = ensure_worker_work(h, wanted_bb, max_crop_w);
+        }
     }
 #endif
 
-    if (h->is_fp16) {
-        return run_batch_bgr_ex<uint16_t>(
-            h, batch_size, bgr_ptrs, src_hs, src_ws, src_strides, widths, t_offsets,
-            total_T, half_len, active_workers, digit_mask, ids, conf, box_rc);
-    }
-    return run_batch_bgr_ex<float>(
+    return run_batch_bgr_ex(
         h, batch_size, bgr_ptrs, src_hs, src_ws, src_strides, widths, t_offsets,
-        total_T, half_len, active_workers, digit_mask, ids, conf, box_rc);
+        total_T, half_len, bb_workers, cls_workers, digit_mask, ids, conf, box_rc);
 }
 
 __declspec(dllexport) NO_AVX int tiny_run_batch_bgr(
@@ -1534,7 +1686,8 @@ __declspec(dllexport) NO_AVX void tiny_destroy(void* handle) {
 #endif
     std::free(h->batch_buf);
     std::free(h->work);
-    std::free(h->weights);
+    if (h->owns_linear1) std::free(h->linear1);
+    std::free(h->backbone_f32);
     std::free(h);
 }
 

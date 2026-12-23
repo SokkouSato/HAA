@@ -12,6 +12,7 @@
 - 新增或变更架构门禁、静态检查脚本或发布基线校验逻辑
 - 新增或调整 `tools/haa_build.py` 构建/打包开关或环境变量
 - 新增或变更核心测试集、隔离测试策略或验收步骤
+- 新增或变更性能遥测门禁、回归阈值或关键快扫链路
 
 ## 必检文件
 
@@ -19,6 +20,12 @@
 2. `.github/workflows/release.yml`
 3. `.github/workflows/exp-release.yml`
 4. `tools/check_workflow_coverage.py`
+
+## 性能遥测门禁
+
+- `.github/workflows/exp-release.yml` 在单元测试完成后执行 `Run Agent-Friendly perf telemetry gate`：在已就绪的 `haa_ocr_tiny.dll` 与 `rec_v6_tiny.f16.bin` 环境下，通过 `select_support` / `support_fast_scan` 对合成 3 卡助战页连续扫描 10 次并写入 `HAA_PERF_TRACE`（`.tools/perf_trace.jsonl`）。
+- 随后调用 `tools/perf_diagnose.py .tools/perf_trace.jsonl --max-p50-ms 35 --max-fallback-rate 0.0` 校验推理解析延迟（P50 不超过 35 ms）与零回退（`fallback_rate == 0.0`），将 JSON 诊断摘要追加至 `GITHUB_STEP_SUMMARY` 并清理临时 trace 文件。
+- `tools/check_workflow_coverage.py` 中的 `perf_diagnose_gate` 校验项确保 `exp-release.yml` 始终包含 `perf_diagnose.py` 与 `HAA_PERF_TRACE`。
 
 ## 执行步骤
 

@@ -223,6 +223,113 @@ jobs:
       - name: Run Core, WPF, Updater, Agent and tools tests
         run: '& .venv\Scripts\python.exe -u tools/haa_build.py test-all'
 
+      - name: Run Agent-Friendly perf telemetry gate
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path .tools -Force | Out-Null
+          $tracePath = '.tools/perf_trace.jsonl'
+          Remove-Item -LiteralPath $tracePath -ErrorAction SilentlyContinue
+          $env:HAA_PERF_TRACE = $tracePath
+          $probe = @'
+          import importlib.util, os, sys
+          from pathlib import Path
+          from types import ModuleType, SimpleNamespace
+          import numpy as np
+          from PIL import Image, ImageDraw, ImageFont
+
+          agent_dir = Path.cwd() / "src" / "agent"
+
+          def load_mod(name, path):
+              spec = importlib.util.spec_from_file_location(name, path)
+              mod = importlib.util.module_from_spec(spec)
+              sys.modules[name] = mod
+              spec.loader.exec_module(mod)
+              return mod
+
+          pt = load_mod("utils.perf_telemetry", agent_dir / "utils" / "perf_telemetry.py")
+          load_mod("utils.tiny_ocr_ctypes", agent_dir / "utils" / "tiny_ocr_ctypes.py")
+          sfs = load_mod("utils.support_fast_scan", agent_dir / "utils" / "support_fast_scan.py")
+          if not sfs.is_tiny_ocr_available():
+              raise SystemExit("Tiny OCR DLL/weights unavailable for perf telemetry gate")
+
+          noop_log = SimpleNamespace(
+              debug=lambda *a, **k: None, info=lambda *a, **k: None,
+              warning=lambda *a, **k: None, error=lambda *a, **k: None,
+          )
+          sys.modules["utils"] = SimpleNamespace(
+              logger=noop_log, timeout_mgr=SimpleNamespace(check_timeout=lambda *a: False),
+              match_mgr=SimpleNamespace(), act_mgr=SimpleNamespace(),
+              data_io=SimpleNamespace(read_data=lambda *a, **k: {}),
+              proj_path=SimpleNamespace(AUTO_COMBAT_DIR="unused", UI_FILE="unused", CHAR_FILE="unused"),
+              info_share=SimpleNamespace(current_lang=""),
+              perf_telemetry=pt, support_fast_scan=sfs,
+          )
+          agent_srv = ModuleType("maa.agent.agent_server")
+          agent_srv.AgentServer = SimpleNamespace(
+              custom_action=lambda _n: (lambda c: c),
+              custom_recognition=lambda _n: (lambda c: c),
+          )
+          sys.modules["maa.agent.agent_server"] = agent_srv
+          sel_mod = load_mod("probe_select_support", agent_dir / "custom" / "action" / "select_support.py")
+
+          fonts_dir = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+          def pick_font(size):
+              for name in ("arialbd.ttf", "segoeuib.ttf", "tahomabd.ttf", "arial.ttf"):
+                  fp = fonts_dir / name
+                  if fp.is_file():
+                      return ImageFont.truetype(str(fp), size)
+              return ImageFont.load_default(size=size)
+
+          img = Image.new("RGB", (1280, 720), (19, 27, 40))
+          draw = ImageDraw.Draw(img)
+          f_lbl, f_val = pick_font(20), pick_font(23)
+          specs = [(85, 11240, 12568), (70, 8120, 9876), (80, 12136, 10854)]
+          for i, (lv, hp, atk) in enumerate(specs):
+              ctop = 176 + i * 166
+              draw.rectangle([32, ctop, 1246, ctop + 146], fill=(38, 55, 78))
+              draw.rectangle([731, ctop + 8, 888, ctop + 136], fill=(20, 26, 36))
+              for dy, lbl, val in ((12, "Level", f"{lv}/{lv}"), (42, "Skill/S.A.Lv", "100/1"), (72, "HP", str(hp)), (102, "ATK", str(atk))):
+                  ly = ctop + dy
+                  draw.text((736, ly), lbl, font=f_lbl, fill=(186, 212, 240))
+                  draw.text((883, ly), val, font=f_val, anchor="ra", fill=(249, 250, 252))
+                  if dy < 102:
+                      draw.rectangle([731, ly + 25, 888, ly + 28], fill=(120, 128, 138))
+          page_bgr = np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+
+          action = sel_mod.SelectSupport()
+          ctx = SimpleNamespace(run_recognition=lambda *a, **k: SimpleNamespace(all_results=[]))
+          for _ in range(10):
+              cards, _ = action._scan_live_page_cards(ctx, page_bgr, None, None, 0, 0)
+              if [(c["Level"], c["HP"], c["ATK"]) for c in cards] != specs:
+                  raise SystemExit(f"Unexpected probe scan output: {cards}")
+          '@
+          try {
+            $probe | & .venv\Scripts\python.exe -X utf8 -
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $prevPref = $PSNativeCommandUseErrorActionPreference
+            $PSNativeCommandUseErrorActionPreference = $false
+            $diagJson = (& .venv\Scripts\python.exe -X utf8 tools/perf_diagnose.py .tools/perf_trace.jsonl --max-p50-ms 35 --max-fallback-rate 0.0) -join "`n"
+            $diagRc = $LASTEXITCODE
+            $PSNativeCommandUseErrorActionPreference = $prevPref
+            Write-Host $diagJson
+            if ($env:GITHUB_STEP_SUMMARY) {
+              @(
+                '### Agent-Friendly Perf Telemetry Gate'
+                ''
+                '```json'
+                $diagJson
+                '```'
+              ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            }
+            if ($diagRc -ne 0) {
+              throw "perf_diagnose.py gate failed with exit code $diagRc"
+            }
+          } finally {
+            Remove-Item Env:\HAA_PERF_TRACE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $tracePath -ErrorAction SilentlyContinue
+          }
+
       - name: Build experimental release from clean checkout
         env:
           VERSION: ${{ steps.meta.outputs.version }}

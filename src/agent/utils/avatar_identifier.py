@@ -14,12 +14,16 @@ Legacy Fallback (when v2 index unavailable):
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
 import io
 import json
+import mmap
+import os
 from pathlib import Path
 import re
+import struct
 from typing import Any
 import zipfile
 import zlib
@@ -367,46 +371,126 @@ class _DictStrView(Sequence[str]):
             yield v[i]
 
 
-def _load_npz_zero_copy(path: Path) -> dict[str, np.ndarray]:
-    """Load an .npz archive with direct zlib(-15) + zero-copy np.frombuffer views (allow_pickle=False)."""
+def _parse_npy_from_buffer(buf: bytes | memoryview, path_name: str, entry_name: str) -> np.ndarray:
+    """Zero-copy parse of a standard NPY v1/v2/v3 buffer (allow_pickle=False)."""
+    if len(buf) >= 10 and bytes(buf[:6]) == b"\x93NUMPY":
+        major = buf[6]
+        minor = buf[7]
+        if (major, minor) == (1, 0):
+            hlen = int.from_bytes(buf[8:10], "little")
+            hdr_start = 10
+            enc = "latin1"
+        elif (major, minor) in ((2, 0), (3, 0)):
+            hlen = int.from_bytes(buf[8:12], "little")
+            hdr_start = 12
+            enc = "utf-8" if major == 3 else "latin1"
+        else:
+            hlen = -1
+            hdr_start = 0
+            enc = "latin1"
+        data_off = hdr_start + hlen
+        if hlen >= 0 and data_off <= len(buf):
+            hdr = ast.literal_eval(bytes(buf[hdr_start:data_off]).decode(enc).strip())
+            dtype = np_format.descr_to_dtype(hdr["descr"])
+            if dtype.hasobject:
+                raise ValueError(f"Object arrays are disallowed in {path_name}: {entry_name}")
+            order = "F" if hdr["fortran_order"] else "C"
+            return np.frombuffer(buf, dtype=dtype, offset=data_off).reshape(hdr["shape"], order=order)
+
+    bio = io.BytesIO(buf)
+    return np_format.read_array(bio, allow_pickle=False)
+
+
+def _load_npz_via_zipfile(path: Path) -> dict[str, np.ndarray]:
+    """Fallback .npz loader via stdlib zipfile + direct zlib(-15) for Zip64/exotic archives."""
     arrays: dict[str, np.ndarray] = {}
     with path.open("rb") as fp:
         with zipfile.ZipFile(fp, "r") as zf:
-            infos = zf.infolist()
-            fallback_zf: zipfile.ZipFile | None = None
-            for info in infos:
+            for info in zf.infolist():
                 name = info.filename
                 if not name.endswith(".npy"):
                     continue
-                if info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                    fp.seek(info.header_offset + 26)
-                    lens = fp.read(4)
-                    fn_len = int.from_bytes(lens[:2], "little")
-                    ex_len = int.from_bytes(lens[2:4], "little")
-                    fp.seek(info.header_offset + 30 + fn_len + ex_len)
-                    comp = fp.read(info.compress_size)
-                    raw = comp if info.compress_type == zipfile.ZIP_STORED else zlib.decompress(comp, -15)
-                else:
-                    if fallback_zf is None:
-                        fallback_zf = zf
-                    raw = fallback_zf.read(name)
+                raw = zf.read(name)
+                arrays[name[:-4]] = _parse_npy_from_buffer(raw, path.name, name)
+    return arrays
 
-                bio = io.BytesIO(raw)
-                ver = np_format.read_magic(bio)
-                if ver == (1, 0):
-                    shape, fortran_order, dtype = np_format.read_array_header_1_0(bio)
-                elif ver in ((2, 0), (3, 0)):
-                    shape, fortran_order, dtype = np_format.read_array_header_2_0(bio)
-                else:
-                    bio.seek(0)
-                    arrays[name[:-4]] = np_format.read_array(bio, allow_pickle=False)
-                    continue
-                if dtype.hasobject:
-                    raise ValueError(f"Object arrays are disallowed in {path.name}: {name}")
-                arr = np.frombuffer(raw, dtype=dtype, offset=bio.tell()).reshape(
-                    shape, order="F" if fortran_order else "C"
-                )
-                arrays[name[:-4]] = arr
+
+def _load_npz_zero_copy(path: Path) -> dict[str, np.ndarray]:
+    """Load an .npz archive with mmap zero-copy for ZIP_STORED and zlib(-15) for ZIP_DEFLATED."""
+    with path.open("rb") as fp:
+        file_size = os.fstat(fp.fileno()).st_size
+        if file_size == 0:
+            return {}
+        mm = mmap.mmap(fp.fileno(), 0, access=mmap.ACCESS_READ)
+
+    used_mmap = False
+    fallback_zipfile = False
+    arrays: dict[str, np.ndarray] = {}
+    buf: bytes | memoryview | None = None
+    mv: memoryview | None = memoryview(mm)
+    try:
+        eocd = mm.rfind(b"PK\x05\x06", max(0, file_size - 65557))
+        if eocd < 0 or eocd + 22 > file_size:
+            raise ValueError("Missing ZIP EOCD")
+        cd_count, _cd_size, cd_offset = struct.unpack_from("<HII", mv, eocd + 10)
+        if cd_count == 0xFFFF or cd_offset == 0xFFFFFFFF or cd_offset >= file_size:
+            raise ValueError("Zip64 or invalid central directory")
+
+        pos = cd_offset
+        for _ in range(cd_count):
+            if pos + 46 > file_size or bytes(mv[pos : pos + 4]) != b"PK\x01\x02":
+                raise ValueError("Invalid ZIP central directory header")
+            flags, comp_method = struct.unpack_from("<HH", mv, pos + 8)
+            comp_size, uncomp_size, fn_len, ex_len, cm_len = struct.unpack_from("<IIHHH", mv, pos + 20)
+            lfh_off = struct.unpack_from("<I", mv, pos + 42)[0]
+            name = bytes(mv[pos + 46 : pos + 46 + fn_len]).decode("utf-8")
+            pos += 46 + fn_len + ex_len + cm_len
+            if not name.endswith(".npy"):
+                continue
+            if (
+                (flags & 0x01)
+                or comp_method not in (0, 8)
+                or comp_size == 0xFFFFFFFF
+                or uncomp_size == 0xFFFFFFFF
+                or lfh_off == 0xFFFFFFFF
+                or lfh_off + 30 > file_size
+                or bytes(mv[lfh_off : lfh_off + 4]) != b"PK\x03\x04"
+            ):
+                raise ValueError("Unsupported ZIP entry; using zipfile fallback")
+            l_fn_len, l_ex_len = struct.unpack_from("<HH", mv, lfh_off + 26)
+            data_start = lfh_off + 30 + l_fn_len + l_ex_len
+            data_end = data_start + comp_size
+            if data_end > file_size:
+                raise ValueError("Truncated ZIP entry")
+
+            if comp_method == 0:
+                buf = mv[data_start:data_end]
+                used_mmap = True
+            else:
+                buf = zlib.decompress(mv[data_start:data_end], -15)
+
+            arrays[name[:-4]] = _parse_npy_from_buffer(buf, path.name, name)
+            buf = None
+    except ValueError:
+        arrays.clear()
+        used_mmap = False
+        fallback_zipfile = True
+    except BaseException:
+        arrays.clear()
+        used_mmap = False
+        raise
+    finally:
+        if isinstance(buf, memoryview):
+            buf.release()
+        buf = None
+        if mv is not None:
+            mv.release()
+            mv = None
+        if not used_mmap and not mm.closed:
+            mm.close()
+
+    if fallback_zipfile:
+        return _load_npz_via_zipfile(path)
     return arrays
 
 

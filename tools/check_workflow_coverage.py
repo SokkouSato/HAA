@@ -64,6 +64,12 @@ EXP_REQUIRED_CHECKS = (
         target="exp-release.yml",
         tokens=("haa_build.py test-all", "verify_portable.py"),
     ),
+    CheckItem(
+        id="perf_diagnose_gate",
+        description="HAA_PERF_TRACE offline probe and perf_diagnose.py latency/fallback gate",
+        target="exp-release.yml",
+        tokens=("perf_diagnose.py", "HAA_PERF_TRACE"),
+    ),
 )
 
 CI_REQUIRED_CHECKS = (

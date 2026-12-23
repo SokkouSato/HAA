@@ -10,14 +10,11 @@ from __future__ import annotations
 import argparse
 import collections
 from functools import lru_cache
-import io
 import json
 from pathlib import Path, PurePosixPath
 import time
-import zipfile
 
 import numpy as np
-from numpy.lib import format as np_format
 from PIL import Image
 
 
@@ -130,16 +127,6 @@ def _to_ascii_bytes_array(strings: list[str]) -> np.ndarray:
     encoded = [s.encode("utf-8") for s in strings]
     max_len = max(1, max(len(b) for b in encoded))
     return np.asarray(encoded, dtype=f"S{max_len}")
-
-
-def _savez_selective(path: Path, arrays: dict[str, np.ndarray], *, deflate_keys: set[str]) -> None:
-    """Write a standard .npz archive compressing only high-ratio arrays to cut cold load time by ~40%."""
-    with zipfile.ZipFile(path, "w") as zf:
-        for key, arr in arrays.items():
-            buf = io.BytesIO()
-            np_format.write_array(buf, np.asanyarray(arr), allow_pickle=False)
-            comp = zipfile.ZIP_DEFLATED if key in deflate_keys else zipfile.ZIP_STORED
-            zf.writestr(f"{key}.npy", buf.getvalue(), compress_type=comp)
 
 
 def _dict_encode_strings(strings: list[str], *, allow_u8: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -709,11 +696,9 @@ def build_index_v2(
         "ar_keys": _to_ascii_bytes_array(ar_keys),
         "ar_templates": _to_ascii_bytes_array(ar_templates),
     }
-    _savez_selective(
-        target_path,
-        payload,
-        deflate_keys={"char_y24", "char_c8", "char_templates"},
-    )
+    # Store uncompressed (ZIP_STORED) for zero-decompression mmap cold loading;
+    # outer release archives (HAA-resource.zip / HAA-win-x64.zip) apply DEFLATE-9.
+    np.savez(target_path, **payload)
 
     elapsed = time.monotonic() - t0
     size_kb = target_path.stat().st_size / 1024.0

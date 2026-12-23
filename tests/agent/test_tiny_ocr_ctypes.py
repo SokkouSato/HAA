@@ -774,3 +774,160 @@ def test_formation_read_team_cost_tiny_and_jpg_template_fallback():
         ctx_fb.run_recognition.return_value = NS(all_results=[NS(text="18/98")])
         assert form._read_team_cost(ctx_fb, retries=1) == (18, 98)
         assert ctx_fb.run_recognition.call_count == 1
+
+
+def _current_process_handle_and_thread_counts() -> tuple[int, int]:
+    """Return (handle_count, thread_count) for the current Windows process."""
+    kernel32 = ct.windll.kernel32
+    kernel32.GetCurrentProcess.restype = ct.c_void_p
+    h_proc = ct.c_void_p(kernel32.GetCurrentProcess())
+
+    handle_count = ct.c_ulong(0)
+    assert kernel32.GetProcessHandleCount(h_proc, ct.byref(handle_count)) != 0
+
+    class THREADENTRY32(ct.Structure):
+        _fields_ = [
+            ("dwSize", ct.c_ulong),
+            ("cntUsage", ct.c_ulong),
+            ("th32ThreadID", ct.c_ulong),
+            ("th32OwnerProcessID", ct.c_ulong),
+            ("tpBasePri", ct.c_long),
+            ("tpDeltaPri", ct.c_long),
+            ("dwFlags", ct.c_ulong),
+        ]
+
+    TH32CS_SNAPTHREAD = 0x00000004
+    INVALID_HANDLE_VALUE = ct.c_void_p(-1).value
+    kernel32.CreateToolhelp32Snapshot.argtypes = [ct.c_ulong, ct.c_ulong]
+    kernel32.CreateToolhelp32Snapshot.restype = ct.c_void_p
+    kernel32.Thread32First.argtypes = [ct.c_void_p, ct.POINTER(THREADENTRY32)]
+    kernel32.Thread32First.restype = ct.c_int
+    kernel32.Thread32Next.argtypes = [ct.c_void_p, ct.POINTER(THREADENTRY32)]
+    kernel32.Thread32Next.restype = ct.c_int
+    kernel32.CloseHandle.argtypes = [ct.c_void_p]
+    kernel32.CloseHandle.restype = ct.c_int
+
+    pid = os.getpid()
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+    assert snap and snap != INVALID_HANDLE_VALUE
+    threads = 0
+    try:
+        entry = THREADENTRY32()
+        entry.dwSize = ct.sizeof(THREADENTRY32)
+        if kernel32.Thread32First(snap, ct.byref(entry)):
+            while True:
+                if entry.th32OwnerProcessID == pid:
+                    threads += 1
+                if not kernel32.Thread32Next(snap, ct.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+    return int(handle_count.value), threads
+
+
+def test_single_thread_vs_multithread_numerical_parity(monkeypatch):
+    """Verify 1T (HAA_TINY_THREADS=1) vs 2T/3T sharded classify_h80 parity (<1e-6 conf, bit-exact argmax)."""
+    _require_tiny_assets()
+    cases = [
+        ("10854", "arialbd.ttf", 80, True),
+        ("9999", "arialbd.ttf", 96, True),
+        ("12480", "arialbd.ttf", 80, True),
+        ("85/85", "arialbd.ttf", 80, False),
+        ("ATK", "arialbd.ttf", 64, False),
+        ("NO MEMBER", "arialbd.ttf", 160, False),
+        ("Lv.80", "arialbd.ttf", 96, True),
+    ]
+    if _find_cjk_font("msyhbd.ttc") is not None:
+        cases.extend([
+            ("助战选择", "msyhbd.ttc", 256, False),
+            ("确定", "msyhbd.ttc", 96, False),
+        ])
+
+    crops = [_render_bgr(txt, fnt) for txt, fnt, _, _ in cases]
+    widths = [w for _, _, w, _ in cases]
+    dflags = [d for _, _, _, d in cases]
+    tensor0 = tiny.preprocess_bgr(crops[0], width=96)
+    # Multi-chunk batch crossing CLASSIFY_CHUNK=128 boundary (6 * 32 = 192 timesteps)
+    chunk_crops = [crops[-1]] * 6
+    chunk_widths = [256] * 6
+
+    def _run_mode(n_threads: int):
+        monkeypatch.setenv("HAA_TINY_THREADS", str(n_threads))
+        with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, KEYS_PATH, max_w=256) as eng:
+            tensor_res = eng.recognize_tensor(tensor0, digit_only=True)
+            singles = [eng.recognize_bgr(c, width=w, digit_only=d) for c, w, d in zip(crops, widths, dflags)]
+            batched = eng.recognize_batch_bgr(crops, width=widths, digit_only=dflags)
+            multichunk = eng.recognize_batch_bgr(chunk_crops, width=chunk_widths, digit_only=False)
+            raw_steps = []
+            for c, w in zip(crops, widths):
+                arr, h, ww, st = tiny._prepare_bgr_view(c)
+                t = w // 8
+                ids = np.zeros(t, dtype=np.int32)
+                conf = np.zeros(t, dtype=np.float32)
+                rc = eng._lib.tiny_run_bgr(
+                    eng._handle, arr.ctypes.data, h, ww, st, w, 0, ids.ctypes.data, conf.ctypes.data
+                )
+                assert rc == tiny.RC_OK
+                raw_steps.append((ids, conf))
+        return tensor_res, singles, batched, multichunk, raw_steps
+
+    ref_tensor, ref_singles, ref_batched, ref_chunk, ref_steps = _run_mode(1)
+    for n_threads in (2, 3):
+        t_res, s_res, b_res, c_res, step_res = _run_mode(n_threads)
+        assert t_res[0] == ref_tensor[0]
+        assert abs(t_res[1] - ref_tensor[1]) < 1e-6
+
+        for (t1, c1), (tm, cm) in zip(ref_singles, s_res):
+            assert t1 == tm
+            assert abs(c1 - cm) < 1e-6
+
+        for (t1, c1), (tm, cm) in zip(ref_batched, b_res):
+            assert t1 == tm
+            assert abs(c1 - cm) < 1e-6
+
+        for (t1, c1), (tm, cm) in zip(ref_chunk, c_res):
+            assert t1 == tm
+            assert abs(c1 - cm) < 1e-6
+
+        for (i1, p1), (im, pm) in zip(ref_steps, step_res):
+            assert np.array_equal(i1, im)
+            assert float(np.max(np.abs(p1 - pm))) < 1e-6
+
+
+def test_20x_create_run_destroy_zero_thread_and_handle_leak(monkeypatch):
+    """Verify 20x create/run/destroy cycles leak 0 Win32 worker threads/handles, and 1T spawns 0 workers."""
+    _require_tiny_assets()
+    if sys.platform != "win32":
+        pytest.skip("Windows handle/thread leak audit only runs on win32")
+
+    crops3 = [_render_bgr("10854"), _render_bgr("9999"), _render_bgr("12480")]
+    crop1 = crops3[0]
+
+    # Strict 1T mode must spawn zero extra threads even while engine is active
+    monkeypatch.setenv("HAA_TINY_THREADS", "1")
+    _, threads_1t_before = _current_process_handle_and_thread_counts()
+    with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, KEYS_PATH, max_w=96) as eng1:
+        assert eng1.recognize_bgr(crop1, width=80, digit_only=True)[0] == "10854"
+        assert [t for t, _ in eng1.recognize_batch_bgr(crops3, width=80, digit_only=True)] == ["10854", "9999", "12480"]
+        _, threads_1t_during = _current_process_handle_and_thread_counts()
+    assert threads_1t_during == threads_1t_before
+
+    # Warmup 1 MT cycle so CRT/DLL one-time handles settle before baseline snapshot
+    monkeypatch.setenv("HAA_TINY_THREADS", "3")
+    with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, KEYS_PATH, max_w=96) as eng_w:
+        assert eng_w.recognize_bgr(crop1, width=80, digit_only=True)[0] == "10854"
+        assert [t for t, _ in eng_w.recognize_batch_bgr(crops3, width=80, digit_only=True)] == ["10854", "9999", "12480"]
+
+    handles_before, threads_before = _current_process_handle_and_thread_counts()
+    for _ in range(20):
+        with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, KEYS_PATH, max_w=96) as eng:
+            t1, c1 = eng.recognize_bgr(crop1, width=80, digit_only=True)
+            assert t1 == "10854" and c1 > 0.90
+            bres = eng.recognize_batch_bgr(crops3, width=[80, 80, 80], digit_only=[True, True, True])
+            assert [t for t, _ in bres] == ["10854", "9999", "12480"]
+            assert all(c > 0.90 for _, c in bres)
+    handles_after, threads_after = _current_process_handle_and_thread_counts()
+
+    # 20 cycles * 2 workers * 3 handles (thread + 2 events) = 120 handles; any leak would be >= 20
+    assert threads_after <= threads_before, f"Thread leak detected: {threads_before} -> {threads_after}"
+    assert handles_after - handles_before <= 2, f"Handle leak detected: {handles_before} -> {handles_after}"
