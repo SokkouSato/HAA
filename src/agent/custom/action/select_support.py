@@ -54,6 +54,19 @@ except (ImportError, ModuleNotFoundError):
         support_fast_scan = None
 
 try:
+    from utils import support_replay
+except (ImportError, ModuleNotFoundError):
+    import importlib.util as _ilu_srp
+    from pathlib import Path as _Path_srp
+    _srp_path = _Path_srp(__file__).resolve().parents[2] / "utils" / "support_replay.py"
+    if _srp_path.is_file():
+        _srp_spec = _ilu_srp.spec_from_file_location("haa_support_replay", _srp_path)
+        support_replay = _ilu_srp.module_from_spec(_srp_spec)
+        _srp_spec.loader.exec_module(support_replay)
+    else:
+        support_replay = None
+
+try:
     from utils.resource_repo import resource_repo
 except (ImportError, ModuleNotFoundError):
     resource_repo = None
@@ -1323,6 +1336,7 @@ class SelectSupport(CustomAction):
         )
 
         all_candidates: list[dict] = []
+        pages_scanned = 0
         active_tab = None
         scroll_depth = 0  # 游戏内切换属性页签时滚动条位置保持不变，因此跨页签追踪当前下滑深度
         referenced_fields = support_rules.extract_referenced_fields(rule)
@@ -1433,6 +1447,7 @@ class SelectSupport(CustomAction):
 
                 last_fingerprint = cur_fp
                 page_idx += 1
+                pages_scanned += 1
 
                 if page_idx < max_pages:
                     self._swipe_support_list(context, down=True)
@@ -1440,6 +1455,8 @@ class SelectSupport(CustomAction):
 
         best, reason = support_rules.select_best_by_rule(all_candidates, rule, self.AR_DATA)
         if best is None:
+            if support_replay is not None:
+                support_replay.record_support_decision(rule=rule, candidates=all_candidates, selected=None, pages_scanned=pages_scanned, backend_summary={"fast": fast_override, "tabs": tabs})
             if self._active_perf_span is not None:
                 self._active_perf_span.set(backend="v2_rule", cards_found=len(all_candidates), fallback=False)
             logger.error(f"助战选择失败: {reason}")
@@ -1505,6 +1522,8 @@ class SelectSupport(CustomAction):
         y1 = max(0, int(raw_box[1]) + random.randint(pad_y, max(pad_y, int(raw_box[3]) - pad_y)))
         logger.debug(f"点击助战卡片选中位置: ({x1}, {y1}), raw_box={raw_box}")
         self._post_click(context, x1, y1)
+        if support_replay is not None:
+            support_replay.record_support_decision(rule=rule, candidates=all_candidates, selected=best, pages_scanned=pages_scanned, backend_summary={"fast": fast_override, "tabs": tabs, "fallback": bool(is_fallback)})
         if self._active_perf_span is not None:
             self._active_perf_span.set(
                 backend="v2_rule",
