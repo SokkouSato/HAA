@@ -18,6 +18,53 @@ except (ImportError, ModuleNotFoundError):
     tiny_ocr_ctypes = None
 
 
+def _load_perf_telemetry():
+    try:
+        from utils import perf_telemetry as _pt
+        return _pt
+    except (ImportError, ModuleNotFoundError):
+        pass
+    import sys as _sys
+    for _mod_name in ("utils.perf_telemetry", "perf_telemetry"):
+        _existing = _sys.modules.get(_mod_name)
+        if _existing is not None:
+            return _existing
+    try:
+        import importlib.util as _ilu
+        from pathlib import Path as _Path
+        _pt_path = _Path(__file__).resolve().parents[2] / "utils" / "perf_telemetry.py"
+        if _pt_path.is_file():
+            _spec = _ilu.spec_from_file_location("utils.perf_telemetry", _pt_path)
+            if _spec is not None and _spec.loader is not None:
+                _mod = _ilu.module_from_spec(_spec)
+                _sys.modules["utils.perf_telemetry"] = _mod
+                _spec.loader.exec_module(_mod)
+                return _mod
+    except Exception:
+        pass
+    return None
+
+
+perf_telemetry = _load_perf_telemetry()
+
+
+class _NoopSpan:
+    def set(self, **_kwargs):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+
+def _perf_span(stage: str, *, backend: str = "", **meta):
+    if perf_telemetry is not None:
+        return perf_telemetry.span(stage, backend=backend, **meta)
+    return _NoopSpan()
+
+
 HOMEPAGE_TINY_ROIS = (
     ("Stone", (140, 592, 100, 28)),
     ("RF", (260, 594, 69, 24)),
@@ -171,64 +218,79 @@ class ResourceRecord(CustomAction):
             updated = False
             metric = self._resolve_metric(argv)
 
-            tiny_parsed: dict = {}
-            if metric in ("Stone", "RF", "AP", "Coin", "Batch", "All"):
-                cached_image = getattr(
-                    getattr(getattr(context, "tasker", None), "controller", None),
-                    "cached_image",
-                    None,
-                )
-                if cached_image is not None:
-                    tiny_parsed = read_homepage_resources_tiny(cached_image)
-                    if tiny_parsed:
-                        updated = self._apply_tiny_homepage_results(resources, tiny_parsed, now)
+            with _perf_span(
+                "resource_record",
+                backend="utils_ocr",
+                metric=metric,
+                fallback=False,
+            ) as sp:
+                tiny_parsed: dict = {}
+                tiny_attempted = False
+                if metric in ("Stone", "RF", "AP", "Coin", "Batch", "All"):
+                    cached_image = getattr(
+                        getattr(getattr(context, "tasker", None), "controller", None),
+                        "cached_image",
+                        None,
+                    )
+                    if cached_image is not None:
+                        tiny_attempted = True
+                        tiny_parsed = read_homepage_resources_tiny(cached_image)
+                        if tiny_parsed:
+                            updated = self._apply_tiny_homepage_results(resources, tiny_parsed, now)
 
-            if metric not in ("Batch", "All") and metric not in tiny_parsed:
-                results = getattr(getattr(argv, "reco_detail", None), "filtered_results", None) or []
+                used_tiny = bool(tiny_parsed) and (metric in ("Batch", "All") or metric in tiny_parsed)
+                if used_tiny:
+                    sp.set(backend="tiny_dll", fallback=False)
+                elif tiny_attempted:
+                    sp.set(backend="utils_ocr", fallback=True)
 
-                match metric:
-                    case "DP":
-                        if results:
-                            num = len(results)
-                            logger.info(f"当前 DP 数据: {num} / 3")
-                            resources["DP"]["value"] = num
-                            resources["DP"]["last_updated"] = now
-                            updated = True
-                    case "AP":
-                        if results:
-                            raw_text = results[0].text
-                            nums = re.findall(r"(\d+)", raw_text)
-                            if len(nums) >= 2:
-                                logger.info(f"当前 AP 数据: {nums[0]} / {nums[1]}")
-                                resources["AP"]["value"] = int(nums[0])
-                                resources["AP"]["upper_limit"] = int(nums[1])
-                                resources["AP"]["last_updated"] = now
-                                updated = True
-                            else:
-                                logger.warning(f"AP OCR 文本格式不完整: {raw_text!r}")
-                    case "Stone":
-                        if results:
-                            raw = results[0].text.replace(",", "").strip()
-                            nums = re.findall(r"\d+", raw)
-                            if nums:
-                                resources["Stone"] = int(nums[0])
-                                logger.info(f"当前石头: {nums[0]}")
-                                updated = True
-                            else:
-                                logger.warning(f"石头 OCR 文本非数字: {raw!r}")
-                    case "RF":
-                        if results:
-                            raw = results[0].text.replace(",", "").strip()
-                            nums = re.findall(r"\d+", raw)
-                            if nums:
-                                resources["RF"] = int(nums[0])
-                                logger.info(f"当前虹碎: {nums[0]}")
-                                updated = True
-                            else:
-                                logger.warning(f"虹碎 OCR 文本非数字: {raw!r}")
+                if metric not in ("Batch", "All") and metric not in tiny_parsed:
+                    results = getattr(getattr(argv, "reco_detail", None), "filtered_results", None) or []
 
-            if updated:
-                data_io.write_app_state("resources", resources)
+                    match metric:
+                        case "DP":
+                            if results:
+                                num = len(results)
+                                logger.info(f"当前 DP 数据: {num} / 3")
+                                resources["DP"]["value"] = num
+                                resources["DP"]["last_updated"] = now
+                                updated = True
+                        case "AP":
+                            if results:
+                                raw_text = results[0].text
+                                nums = re.findall(r"(\d+)", raw_text)
+                                if len(nums) >= 2:
+                                    logger.info(f"当前 AP 数据: {nums[0]} / {nums[1]}")
+                                    resources["AP"]["value"] = int(nums[0])
+                                    resources["AP"]["upper_limit"] = int(nums[1])
+                                    resources["AP"]["last_updated"] = now
+                                    updated = True
+                                else:
+                                    logger.warning(f"AP OCR 文本格式不完整: {raw_text!r}")
+                        case "Stone":
+                            if results:
+                                raw = results[0].text.replace(",", "").strip()
+                                nums = re.findall(r"\d+", raw)
+                                if nums:
+                                    resources["Stone"] = int(nums[0])
+                                    logger.info(f"当前石头: {nums[0]}")
+                                    updated = True
+                                else:
+                                    logger.warning(f"石头 OCR 文本非数字: {raw!r}")
+                        case "RF":
+                            if results:
+                                raw = results[0].text.replace(",", "").strip()
+                                nums = re.findall(r"\d+", raw)
+                                if nums:
+                                    resources["RF"] = int(nums[0])
+                                    logger.info(f"当前虹碎: {nums[0]}")
+                                    updated = True
+                                else:
+                                    logger.warning(f"虹碎 OCR 文本非数字: {raw!r}")
+
+                if updated:
+                    data_io.write_app_state("resources", resources)
+                sp.set(updated=updated)
 
             logger.info("资源记录流程执行完成")
             return True

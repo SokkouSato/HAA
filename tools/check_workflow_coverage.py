@@ -47,6 +47,12 @@ EXP_REQUIRED_CHECKS = (
         tokens=("--ocr-profile", "v6-small", "--include-tiny-ocr"),
     ),
     CheckItem(
+        id="lean_jpg_avatars_flag",
+        description="lean_jpg_avatars input, --lean-jpg-avatars switch, and catalog_icons.json verification",
+        target="exp-release.yml",
+        tokens=("lean_jpg_avatars", "--lean-jpg-avatars", "catalog_icons.json"),
+    ),
+    CheckItem(
         id="gates_in_exp_release",
         description="check_fr_dp_matrix.py and check_workflow_coverage.py gates",
         target="exp-release.yml",

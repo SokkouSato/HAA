@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import compileall
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+from typing import Any
 import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1025,6 +1027,121 @@ def stage_tiny_ocr(
     return copied
 
 
+LEAN_AVATAR_JPEG_QUALITY = 85
+
+
+def _convert_png_to_jpeg(src_png: Path, dst_jpg: Path, *, quality: int = LEAN_AVATAR_JPEG_QUALITY) -> tuple[int, int]:
+    """Converts a staged PNG image to RGB JPEG (compositing alpha over a dark neutral background)."""
+    from PIL import Image
+
+    before_bytes = src_png.stat().st_size
+    dst_jpg.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(src_png) as im:
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (32, 32, 32, 255))
+            rgb = Image.alpha_composite(bg, rgba).convert("RGB")
+        elif im.mode == "RGB":
+            rgb = im.copy()
+        else:
+            rgb = im.convert("RGB")
+        rgb.save(dst_jpg, format="JPEG", quality=quality, optimize=True)
+    return before_bytes, dst_jpg.stat().st_size
+
+
+def _rewrite_avatar_png_refs(obj: Any) -> tuple[Any, bool]:
+    """Recursively rewrites character/ or ar/ .png path strings to .jpg inside index JSON payloads."""
+    if isinstance(obj, dict):
+        changed = False
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            new_v, c = _rewrite_avatar_png_refs(v)
+            out[k] = new_v
+            changed = changed or c
+        return out, changed
+    if isinstance(obj, list):
+        changed = False
+        out_list: list[Any] = []
+        for item in obj:
+            new_item, c = _rewrite_avatar_png_refs(item)
+            out_list.append(new_item)
+            changed = changed or c
+        return out_list, changed
+    if isinstance(obj, str) and obj.lower().endswith(".png"):
+        norm = _normalize_rel_image_path(obj).lower()
+        if norm.startswith(("character/", "ar/")):
+            return obj[:-4] + ".jpg", True
+    return obj, False
+
+
+def convert_staged_avatars_to_jpg(
+    dist_assets: Path,
+    *,
+    quality: int = LEAN_AVATAR_JPEG_QUALITY,
+    workers: int = 8,
+) -> dict[str, int]:
+    """Converts staged character/ and ar/ PNGs to JPEG Q85 and rewrites staged avatar index JSONs.
+
+    Never mutates repo source assets; leaves UI templates and assets/icon.png as lossless PNG.
+    """
+    dist_assets = Path(dist_assets).resolve()
+    image_root = _pick_assets_image_root(dist_assets)
+    png_targets: list[Path] = []
+    for sub in ("character", "ar"):
+        sub_dir = image_root / sub
+        if sub_dir.is_dir():
+            png_targets.extend(
+                sorted(p for p in sub_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".png")
+            )
+
+    before_total = 0
+    after_total = 0
+    if png_targets:
+        from PIL import Image  # noqa: F401 - preload Pillow before spawning worker threads
+
+        def _convert_one(png_path: Path) -> tuple[int, int]:
+            jpg_path = png_path.with_suffix(".jpg")
+            before_b, after_b = _convert_png_to_jpeg(png_path, jpg_path, quality=quality)
+            png_path.unlink()
+            return before_b, after_b
+
+        if workers > 1 and len(png_targets) > 1:
+            with ThreadPoolExecutor(max_workers=min(workers, len(png_targets))) as pool:
+                for before_b, after_b in pool.map(_convert_one, png_targets):
+                    before_total += before_b
+                    after_total += after_b
+        else:
+            for png_path in png_targets:
+                before_b, after_b = _convert_one(png_path)
+                before_total += before_b
+                after_total += after_b
+
+    index_dir = dist_assets / "index"
+    rewritten_indexes = 0
+    for idx_name in ("characters.json", "characters_lowstar.json", "ar.json"):
+        idx_path = index_dir / idx_name
+        if not idx_path.is_file():
+            continue
+        parsed = json.loads(idx_path.read_text(encoding="utf-8"))
+        updated, changed = _rewrite_avatar_png_refs(parsed)
+        if changed:
+            tmp_path = idx_path.with_suffix(idx_path.suffix + ".tmp")
+            tmp_path.write_text(
+                json.dumps(updated, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            os.replace(tmp_path, idx_path)
+            rewritten_indexes += 1
+
+    return {
+        "converted_count": len(png_targets),
+        "before_bytes": before_total,
+        "after_bytes": after_total,
+        "rewritten_indexes": rewritten_indexes,
+    }
+
+
 def stage_assets(
     repo_assets: Path,
     dist_assets: Path,
@@ -1033,6 +1150,7 @@ def stage_assets(
     v6_ocr_dir: Path | None = None,
     include_tiny_ocr: bool = False,
     tiny_ocr_dir: Path | None = None,
+    lean_jpg_avatars: bool = False,
 ) -> None:
     if ocr_profile not in OCR_PROFILES:
         raise ValueError(f"Unsupported ocr_profile: {ocr_profile!r} (expected one of {OCR_PROFILES})")
@@ -1094,6 +1212,15 @@ def stage_assets(
 
     if include_tiny_ocr:
         stage_tiny_ocr(dist_assets, tiny_ocr_dir=tiny_ocr_dir, required=False)
+
+    if lean_jpg_avatars:
+        stats = convert_staged_avatars_to_jpg(dist_assets)
+        print(
+            f"[INFO] Lean JPG avatars: converted {stats['converted_count']} files "
+            f"({stats['before_bytes'] / (1024 * 1024):.2f} MiB -> "
+            f"{stats['after_bytes'] / (1024 * 1024):.2f} MiB), "
+            f"rewrote {stats['rewritten_indexes']} index file(s)"
+        )
 
     # Deterministically generate/refresh character & AR relative icon path index inside staged assets/index/
     staged_index = dist_assets / "index"
@@ -1356,6 +1483,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         v6_ocr_dir=Path(args.v6_ocr_dir) if getattr(args, "v6_ocr_dir", None) else None,
         include_tiny_ocr=bool(getattr(args, "include_tiny_ocr", False)),
         tiny_ocr_dir=Path(args.tiny_ocr_dir) if getattr(args, "tiny_ocr_dir", None) else None,
+        lean_jpg_avatars=bool(getattr(args, "lean_jpg_avatars", False)),
     )
     state_arg = getattr(args, "resource_state_file", None)
     if mode == "release":
@@ -1558,6 +1686,11 @@ def main(argv: list[str] | None = None) -> int:
         "--tiny-ocr-dir",
         default=None,
         help="Optional directory containing Tiny OCR runtime artifacts (defaults to src/native/ocr_tiny/build)",
+    )
+    p_build.add_argument(
+        "--lean-jpg-avatars",
+        action="store_true",
+        help="Experimental: convert staged character/ and ar/ PNG templates to RGB JPEG Q85 and rewrite staged indexes to .jpg",
     )
 
     p_rec = sub.add_parser(

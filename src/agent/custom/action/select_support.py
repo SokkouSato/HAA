@@ -59,6 +59,53 @@ except (ImportError, ModuleNotFoundError):
     resource_repo = None
 
 
+def _load_perf_telemetry():
+    try:
+        from utils import perf_telemetry as _pt
+        return _pt
+    except (ImportError, ModuleNotFoundError):
+        pass
+    import sys as _sys
+    for _mod_name in ("utils.perf_telemetry", "perf_telemetry"):
+        _existing = _sys.modules.get(_mod_name)
+        if _existing is not None:
+            return _existing
+    try:
+        import importlib.util as _ilu_pt
+        from pathlib import Path as _Path_pt
+        _pt_path = _Path_pt(__file__).resolve().parents[2] / "utils" / "perf_telemetry.py"
+        if _pt_path.is_file():
+            _pt_spec = _ilu_pt.spec_from_file_location("utils.perf_telemetry", _pt_path)
+            if _pt_spec is not None and _pt_spec.loader is not None:
+                _pt_mod = _ilu_pt.module_from_spec(_pt_spec)
+                _sys.modules["utils.perf_telemetry"] = _pt_mod
+                _pt_spec.loader.exec_module(_pt_mod)
+                return _pt_mod
+    except Exception:
+        pass
+    return None
+
+
+perf_telemetry = _load_perf_telemetry()
+
+
+class _NoopSpan:
+    def set(self, **_kwargs):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+
+def _perf_span(stage: str, *, backend: str = "", **meta):
+    if perf_telemetry is not None:
+        return perf_telemetry.span(stage, backend=backend, **meta)
+    return _NoopSpan()
+
+
 _METRIC_KEYS = (
     "Level", "Skill", "S.A.Lv", "ATK", "HP",
     "SLevel", "SSkill", "SATK", "SHP",
@@ -124,6 +171,7 @@ class SelectSupport(CustomAction):
         self._active_element: str | None = None
         self._preferred_element: str | None = None
         self._best_identity: dict | None = None
+        self._active_perf_span = None
 
     @staticmethod
     def _is_real_image(img) -> bool:
@@ -157,7 +205,16 @@ class SelectSupport(CustomAction):
             if timeout_mgr.check_timeout(argv.node_name):
                 self._safe_go_back_home(context)
                 return False
-            ok = self._run(context, argv)
+            with _perf_span(
+                "select_support",
+                backend="legacy",
+                cards_found=0,
+                fallback=False,
+                node=argv.node_name or "",
+            ) as sp:
+                self._active_perf_span = sp
+                ok = self._run(context, argv)
+                sp.set(ok=ok)
             if not ok:
                 self._safe_go_back_home(context)
             return ok
@@ -167,6 +224,7 @@ class SelectSupport(CustomAction):
             self._safe_go_back_home(context)
             return False
         finally:
+            self._active_perf_span = None
             # 成功、无匹配、超时和异常均结束本次计时，避免污染下一次调用。
             timeout_mgr.stop_monitoring(argv.node_name)
 
@@ -616,6 +674,13 @@ class SelectSupport(CustomAction):
             y1 = max(0, int(raw_box[1]) + random.randint(0, max(1, int(raw_box[3]))))
         logger.debug(f"点击助战卡片选中位置: ({x1}, {y1}), raw_box={raw_box}")
         context.tasker.controller.post_click(x1, y1).wait()
+        if self._active_perf_span is not None:
+            total_cards = sum(
+                len(res_dict)
+                for id_dict in self.all_res.values() if isinstance(id_dict, dict)
+                for res_dict in id_dict.values() if isinstance(res_dict, dict)
+            )
+            self._active_perf_span.set(backend="legacy", cards_found=total_cards, fallback=False)
 
         return True
 
@@ -723,206 +788,218 @@ class SelectSupport(CustomAction):
         read_level: bool = True,
     ) -> tuple[list[dict], list[str]]:
         """解析「信息1」页面：Level、Skill Lv、S.A. Lv、AR Lv 以及玩家指纹与战友状态，优先走 Tiny DLL 快扫。"""
-        if (
-            not require_ocr
-            and self._fast_support_enabled()
-            and support_fast_scan is not None
-            and hasattr(support_fast_scan, "scan_page_info1_fast")
-            and _np is not None
-            and isinstance(current_image, _np.ndarray)
-            and current_image.ndim == 3
-            and current_image.shape[:2] == (720, 1280)
-            and support_fast_scan.is_tiny_ocr_available()
-        ):
-            try:
-                fast_res = support_fast_scan.scan_page_info1_fast(current_image, read_level=read_level)
-                if not fast_res.get("fallback_required") and fast_res.get("cards"):
-                    fast_cards: list[dict] = []
-                    fast_fps: list[str] = []
-                    for i, fc in enumerate(fast_res["cards"]):
-                        ctop, cbot = fc["band_y"]
-                        fp = str(fc.get("fingerprint") or f"I1_{i}_{fc['AR_Lv']}")
-                        fast_fps.append(fp)
-                        fast_cards.append({
-                            "Level": int(fc["Level"]),
-                            "Skill": 0,
-                            "S.A.Lv": 0,
-                            "HP": 0,
-                            "ATK": 0,
-                            "AR_Lv": int(fc["AR_Lv"]),
-                            "SLevel": 0,
-                            "SSkill": 0,
-                            "SHP": 0,
-                            "SATK": 0,
-                            "AR": {"name": None, "matched": True, "matched_names": []},
-                            "character_name": "",
-                            "character_id": 0,
-                            "ar_name": "",
-                            "is_friend": False,
-                            "element": active_element or "",
-                            "box": list(fc["box"]),
-                            "_band": [int(ctop), int(cbot)],
-                            "avatar_roi": list(fc.get("avatar_roi") or [488, int(ctop), 104, int(cbot) - int(ctop)]),
-                            "ar_roi": list(fc.get("ar_roi") or [611, int(ctop), 104, int(cbot) - int(ctop)]),
-                            "pos": page_offset + i,
-                            "_identity": {
-                                "player": fp,
-                                "rank": None,
+        with _perf_span(
+            "select_support_page_scan",
+            backend="utils_ocr",
+            view="info1",
+            cards_found=0,
+            fallback=False,
+        ) as sp:
+            tiny_attempted = False
+            if (
+                not require_ocr
+                and self._fast_support_enabled()
+                and support_fast_scan is not None
+                and hasattr(support_fast_scan, "scan_page_info1_fast")
+                and _np is not None
+                and isinstance(current_image, _np.ndarray)
+                and current_image.ndim == 3
+                and current_image.shape[:2] == (720, 1280)
+                and support_fast_scan.is_tiny_ocr_available()
+            ):
+                tiny_attempted = True
+                try:
+                    fast_res = support_fast_scan.scan_page_info1_fast(current_image, read_level=read_level)
+                    if not fast_res.get("fallback_required") and fast_res.get("cards"):
+                        fast_cards: list[dict] = []
+                        fast_fps: list[str] = []
+                        for i, fc in enumerate(fast_res["cards"]):
+                            ctop, cbot = fc["band_y"]
+                            fp = str(fc.get("fingerprint") or f"I1_{i}_{fc['AR_Lv']}")
+                            fast_fps.append(fp)
+                            fast_cards.append({
                                 "Level": int(fc["Level"]),
+                                "Skill": 0,
+                                "S.A.Lv": 0,
+                                "HP": 0,
+                                "ATK": 0,
                                 "AR_Lv": int(fc["AR_Lv"]),
-                            },
-                        })
-                    logger.debug(
-                        f"助战信息1快扫命中 {len(fast_cards)} 卡 ({fast_res.get('timings_ms', {}).get('total', 0)} ms)"
-                    )
-                    return fast_cards, fast_fps
-                logger.debug(f"助战信息1快扫安全回退 UtilsOCR: {fast_res.get('reason')}")
-            except Exception as exc:
-                logger.debug(f"助战信息1快扫异常已回退 UtilsOCR: {exc}")
+                                "SLevel": 0,
+                                "SSkill": 0,
+                                "SHP": 0,
+                                "SATK": 0,
+                                "AR": {"name": None, "matched": True, "matched_names": []},
+                                "character_name": "",
+                                "character_id": 0,
+                                "ar_name": "",
+                                "is_friend": False,
+                                "element": active_element or "",
+                                "box": list(fc["box"]),
+                                "_band": [int(ctop), int(cbot)],
+                                "avatar_roi": list(fc.get("avatar_roi") or [488, int(ctop), 104, int(cbot) - int(ctop)]),
+                                "ar_roi": list(fc.get("ar_roi") or [611, int(ctop), 104, int(cbot) - int(ctop)]),
+                                "pos": page_offset + i,
+                                "_identity": {
+                                    "player": fp,
+                                    "rank": None,
+                                    "Level": int(fc["Level"]),
+                                    "AR_Lv": int(fc["AR_Lv"]),
+                                },
+                            })
+                        logger.debug(
+                            f"助战信息1快扫命中 {len(fast_cards)} 卡 ({fast_res.get('timings_ms', {}).get('total', 0)} ms)"
+                        )
+                        sp.set(backend="tiny_dll", cards_found=len(fast_cards), fallback=False)
+                        return fast_cards, fast_fps
+                    logger.debug(f"助战信息1快扫安全回退 UtilsOCR: {fast_res.get('reason')}")
+                except Exception as exc:
+                    logger.debug(f"助战信息1快扫异常已回退 UtilsOCR: {exc}")
 
-        res = context.run_recognition(
-            "UtilsOCR",
-            current_image,
-            pipeline_override={
-                "UtilsOCR": {"recognition": {"param": {"roi": [40, 165, 960, 545], "expected": r"\d+"}}}
-            },
-        )
-        all_items = (getattr(res, "all_results", None) or []) if res else []
-        if not all_items:
-            return [], []
+            sp.set(backend="utils_ocr", fallback=tiny_attempted)
+            res = context.run_recognition(
+                "UtilsOCR",
+                current_image,
+                pipeline_override={
+                    "UtilsOCR": {"recognition": {"param": {"roi": [40, 165, 960, 545], "expected": r"\d+"}}}
+                },
+            )
+            all_items = (getattr(res, "all_results", None) or []) if res else []
+            if not all_items:
+                return [], []
 
-        rank_boxes = []
-        for item in all_items:
-            box = getattr(item, "box", None)
-            txt = str(getattr(item, "text", "") or "").strip()
-            if not box or len(box) < 4:
-                continue
-            if 40 <= box[0] <= 135 and ("rank" in txt.lower() or txt.upper() == "RANK"):
-                rank_boxes.append(box)
-        rank_boxes.sort(key=lambda b: b[1])
-
-        cards: list[dict] = []
-        fingerprints: list[str] = []
-        idx = global_idx_start
-
-        for rbox in rank_boxes:
-            ry = int(rbox[1])
-            card_top = max(165, ry - 62)
-            card_bottom = min(715, ry + 72)
-            if card_bottom - card_top < 85:
-                continue
-
-            band_items = [
-                it for it in all_items
-                if getattr(it, "box", None) and len(it.box) >= 4
-                and (card_top - 4) <= (it.box[1] + it.box[3] / 2) <= (card_bottom + 4)
-            ]
-            player_name = ""
-            rank_num = None
-            has_no = False
-            has_member = False
-            is_friend = False
-            label_items = []
-            val_items = []
-
-            for it in band_items:
-                b = it.box
-                txt = str(getattr(it, "text", "") or "").strip()
-                if not txt:
+            rank_boxes = []
+            for item in all_items:
+                box = getattr(item, "box", None)
+                txt = str(getattr(item, "text", "") or "").strip()
+                if not box or len(box) < 4:
                     continue
-                low = txt.lower()
-                yc = b[1] + b[3] / 2
+                if 40 <= box[0] <= 135 and ("rank" in txt.lower() or txt.upper() == "RANK"):
+                    rank_boxes.append(box)
+            rank_boxes.sort(key=lambda b: b[1])
 
-                if any(tok in low for tok in ("战友", "戦友", "friend", "好友", "フレンド")):
-                    is_friend = True
-                if 40 <= b[0] <= 260 and b[1] < ry - 4 and not player_name:
-                    if not txt.isdigit() and low not in ("rank", "最后登录", "last login"):
-                        player_name = txt
-                elif 45 <= b[0] <= 135 and b[1] >= ry + 5 and rank_num is None and txt.isdigit():
-                    rank_num = int(txt)
+            cards: list[dict] = []
+            fingerprints: list[str] = []
+            idx = global_idx_start
 
-                if 450 <= b[0] <= 625:
-                    if "no" in low and ("member" in low or txt.upper() == "NO"):
-                        has_no = True
-                    if "member" in low:
-                        has_member = True
-
-                if 710 <= b[0] <= 820 and yc >= card_top:
-                    label_items.append(it)
-                elif 795 <= b[0] <= 940 and any(ch.isdigit() for ch in txt):
-                    val_items.append(it)
-
-            fingerprints.append(player_name or (f"R{rank_num}" if rank_num else f"Y{ry}"))
-            if has_no and has_member:
-                continue
-
-            entry = {
-                "Level": 0,
-                "Skill": 0,
-                "S.A.Lv": 0,
-                "HP": 0,
-                "ATK": 0,
-                "AR_Lv": 0,
-                "SLevel": 0,
-                "SSkill": 0,
-                "SHP": 0,
-                "SATK": 0,
-                "AR": {"name": None, "matched": True, "matched_names": []},
-                "character_name": "",
-                "character_id": 0,
-                "ar_name": "",
-                "is_friend": is_friend,
-                "element": active_element or "",
-                "box": [730, card_top + 22, 220, max(60, min(95, card_bottom - card_top - 30))],
-                "_band": [card_top, card_bottom],
-                "pos": page_offset + (idx - global_idx_start),
-                "_identity": {"player": player_name, "rank": rank_num},
-            }
-
-            recognized_any = False
-            for litem in label_items:
-                lbl = str(getattr(litem, "text", "") or "")
-                ly = litem.box[1] + litem.box[3] / 2
-                cands = [m for m in val_items if abs((m.box[1] + m.box[3] / 2) - ly) <= 16]
-                if not cands:
+            for rbox in rank_boxes:
+                ry = int(rbox[1])
+                card_top = max(165, ry - 62)
+                card_bottom = min(715, ry + 72)
+                if card_bottom - card_top < 85:
                     continue
-                cands.sort(key=lambda m: abs((m.box[1] + m.box[3] / 2) - ly))
-                mtxt = str(getattr(cands[0], "text", "") or "")
-                if self._is_stat_label(lbl, "Level"):
-                    v = self._parse_int(mtxt.split("/")[0])
-                    if v is not None:
-                        entry["Level"] = v
-                        recognized_any = True
-                elif self._is_stat_label(lbl, "SkillOnly"):
-                    v = self._parse_int(mtxt.split("/")[0])
-                    if v is not None:
-                        entry["Skill"] = v
-                        recognized_any = True
-                elif self._is_stat_label(lbl, "SAOnly"):
-                    v = self._parse_int(mtxt.split("/")[0])
-                    if v is not None:
-                        entry["S.A.Lv"] = v
-                        recognized_any = True
-                elif self._is_stat_label(lbl, "AR_Lv"):
-                    v = self._parse_int(mtxt.split("/")[0])
-                    if v is not None:
-                        entry["AR_Lv"] = v
-                        recognized_any = True
 
-            if not recognized_any and len(val_items) >= 4:
-                ordered = sorted(val_items, key=lambda m: m.box[1])
-                entry["Level"] = self._parse_int(str(ordered[0].text).split("/")[0]) or 0
-                entry["Skill"] = self._parse_int(str(ordered[1].text).split("/")[0]) or 0
-                entry["S.A.Lv"] = self._parse_int(str(ordered[2].text).split("/")[0]) or 0
-                entry["AR_Lv"] = self._parse_int(str(ordered[3].text).split("/")[0]) or 0
-                recognized_any = any(entry[k] for k in ("Level", "Skill", "S.A.Lv", "AR_Lv"))
+                band_items = [
+                    it for it in all_items
+                    if getattr(it, "box", None) and len(it.box) >= 4
+                    and (card_top - 4) <= (it.box[1] + it.box[3] / 2) <= (card_bottom + 4)
+                ]
+                player_name = ""
+                rank_num = None
+                has_no = False
+                has_member = False
+                is_friend = False
+                label_items = []
+                val_items = []
 
-            if recognized_any:
-                entry["_identity"].update({"Level": entry["Level"], "AR_Lv": entry["AR_Lv"]})
-                cards.append(entry)
-                idx += 1
+                for it in band_items:
+                    b = it.box
+                    txt = str(getattr(it, "text", "") or "").strip()
+                    if not txt:
+                        continue
+                    low = txt.lower()
+                    yc = b[1] + b[3] / 2
 
-        return cards, fingerprints
+                    if any(tok in low for tok in ("战友", "戦友", "friend", "好友", "フレンド")):
+                        is_friend = True
+                    if 40 <= b[0] <= 260 and b[1] < ry - 4 and not player_name:
+                        if not txt.isdigit() and low not in ("rank", "最后登录", "last login"):
+                            player_name = txt
+                    elif 45 <= b[0] <= 135 and b[1] >= ry + 5 and rank_num is None and txt.isdigit():
+                        rank_num = int(txt)
+
+                    if 450 <= b[0] <= 625:
+                        if "no" in low and ("member" in low or txt.upper() == "NO"):
+                            has_no = True
+                        if "member" in low:
+                            has_member = True
+
+                    if 710 <= b[0] <= 820 and yc >= card_top:
+                        label_items.append(it)
+                    elif 795 <= b[0] <= 940 and any(ch.isdigit() for ch in txt):
+                        val_items.append(it)
+
+                fingerprints.append(player_name or (f"R{rank_num}" if rank_num else f"Y{ry}"))
+                if has_no and has_member:
+                    continue
+
+                entry = {
+                    "Level": 0,
+                    "Skill": 0,
+                    "S.A.Lv": 0,
+                    "HP": 0,
+                    "ATK": 0,
+                    "AR_Lv": 0,
+                    "SLevel": 0,
+                    "SSkill": 0,
+                    "SHP": 0,
+                    "SATK": 0,
+                    "AR": {"name": None, "matched": True, "matched_names": []},
+                    "character_name": "",
+                    "character_id": 0,
+                    "ar_name": "",
+                    "is_friend": is_friend,
+                    "element": active_element or "",
+                    "box": [730, card_top + 22, 220, max(60, min(95, card_bottom - card_top - 30))],
+                    "_band": [card_top, card_bottom],
+                    "pos": page_offset + (idx - global_idx_start),
+                    "_identity": {"player": player_name, "rank": rank_num},
+                }
+
+                recognized_any = False
+                for litem in label_items:
+                    lbl = str(getattr(litem, "text", "") or "")
+                    ly = litem.box[1] + litem.box[3] / 2
+                    cands = [m for m in val_items if abs((m.box[1] + m.box[3] / 2) - ly) <= 16]
+                    if not cands:
+                        continue
+                    cands.sort(key=lambda m: abs((m.box[1] + m.box[3] / 2) - ly))
+                    mtxt = str(getattr(cands[0], "text", "") or "")
+                    if self._is_stat_label(lbl, "Level"):
+                        v = self._parse_int(mtxt.split("/")[0])
+                        if v is not None:
+                            entry["Level"] = v
+                            recognized_any = True
+                    elif self._is_stat_label(lbl, "SkillOnly"):
+                        v = self._parse_int(mtxt.split("/")[0])
+                        if v is not None:
+                            entry["Skill"] = v
+                            recognized_any = True
+                    elif self._is_stat_label(lbl, "SAOnly"):
+                        v = self._parse_int(mtxt.split("/")[0])
+                        if v is not None:
+                            entry["S.A.Lv"] = v
+                            recognized_any = True
+                    elif self._is_stat_label(lbl, "AR_Lv"):
+                        v = self._parse_int(mtxt.split("/")[0])
+                        if v is not None:
+                            entry["AR_Lv"] = v
+                            recognized_any = True
+
+                if not recognized_any and len(val_items) >= 4:
+                    ordered = sorted(val_items, key=lambda m: m.box[1])
+                    entry["Level"] = self._parse_int(str(ordered[0].text).split("/")[0]) or 0
+                    entry["Skill"] = self._parse_int(str(ordered[1].text).split("/")[0]) or 0
+                    entry["S.A.Lv"] = self._parse_int(str(ordered[2].text).split("/")[0]) or 0
+                    entry["AR_Lv"] = self._parse_int(str(ordered[3].text).split("/")[0]) or 0
+                    recognized_any = any(entry[k] for k in ("Level", "Skill", "S.A.Lv", "AR_Lv"))
+
+                if recognized_any:
+                    entry["_identity"].update({"Level": entry["Level"], "AR_Lv": entry["AR_Lv"]})
+                    cards.append(entry)
+                    idx += 1
+
+            sp.set(cards_found=len(cards))
+            return cards, fingerprints
 
     @staticmethod
     def _is_empty_ar_slot(image, band: list[int] | tuple[int, int]) -> bool:
@@ -961,176 +1038,195 @@ class SelectSupport(CustomAction):
         if not cards or (not target_chars and not target_ar_names):
             return
 
-        char_fallback_cards: list[dict] = []
-        ar_fallback_cards: list[dict] = []
+        with _perf_span(
+            "select_support_avatar_ar",
+            backend="v2_avatar",
+            cards_found=0,
+            fallback=False,
+            total_cards=len(cards),
+        ) as sp:
+            char_fallback_cards: list[dict] = []
+            ar_fallback_cards: list[dict] = []
 
-        v2_ready = (
-            self._fast_support_enabled()
-            and avatar_identifier is not None
-            and self._is_real_image(current_image)
-            and _np is not None
-            and isinstance(current_image, _np.ndarray)
-            and hasattr(avatar_identifier, "load_v2_index")
-            and avatar_identifier.load_v2_index() is not None
-        )
+            v2_ready = (
+                self._fast_support_enabled()
+                and avatar_identifier is not None
+                and self._is_real_image(current_image)
+                and _np is not None
+                and isinstance(current_image, _np.ndarray)
+                and hasattr(avatar_identifier, "load_v2_index")
+                and avatar_identifier.load_v2_index() is not None
+            )
 
-        if v2_ready:
-            for card in cards:
-                band = card.get("_band")
-                if not band or len(band) < 2:
-                    if target_chars:
-                        char_fallback_cards.append(card)
-                    if target_ar_names:
-                        ar_fallback_cards.append(card)
-                    continue
-
-                want_char = bool(target_chars) and not bool(card.get("character_name"))
-                ar_empty = bool(target_ar_names) and self._is_empty_ar_slot(current_image, band)
-                want_ar = bool(target_ar_names) and not bool(card.get("ar_name")) and not ar_empty
-                if ar_empty and target_ar_names:
-                    card["AR"] = {"name": "", "matched": False, "matched_names": []}
-
-                ident: dict = {}
-                if want_char or want_ar:
-                    elem_hint = str(card.get("tab") or card.get("element") or "").strip().lower()
-                    try:
-                        ident = avatar_identifier.identify_support_card(
-                            None,
-                            current_image,
-                            band,
-                            element_hint=elem_hint,
-                            need_character=want_char,
-                            need_ar=want_ar,
-                        ) or {}
-                    except Exception as exc:
-                        logger.debug(f"助战页 v2 头像/AR 快识异常，回退 TraverseMatch: {exc}")
-                        ident = {}
-
-                if target_chars and want_char:
-                    cname = str(ident.get("character_name") or "").strip().lower()
-                    if cname:
-                        cid = int(ident.get("character_id") or 0)
-                        card["character_name"] = cname
-                        card["character_id"] = cid
-                        celem = str(ident.get("character_element") or "").strip().lower()
-                        if celem and (not card.get("element") or card.get("element") in ("default", "god")):
-                            card["element"] = celem
-                        card.setdefault("_identity", {})["character"] = f"{cname}_{cid:02d}"
-                        if ident.get("element_unknown") and needs_element:
+            if v2_ready:
+                for card in cards:
+                    band = card.get("_band")
+                    if not band or len(band) < 2:
+                        if target_chars:
                             char_fallback_cards.append(card)
-                    else:
-                        char_fallback_cards.append(card)
-
-                if target_ar_names and want_ar:
-                    ar_key = str(ident.get("ar_name") or "").strip()
-                    if ar_key:
-                        card["ar_name"] = ar_key
-                        card["AR"] = {"name": ar_key, "matched": True, "matched_names": [ar_key]}
-                    else:
-                        ar_fallback_cards.append(card)
-        else:
-            if target_chars:
-                char_fallback_cards = list(cards)
-            if target_ar_names:
-                ar_fallback_cards = list(cards)
-
-        # 1. 目标角色回退匹配（仅当 v2 未命中或 element_unknown 且规则强依赖属性时执行 SIFT）
-        if target_chars and char_fallback_cards:
-            for tchar in target_chars:
-                cname = tchar["name"]
-                vid = int(tchar.get("variant_id") or 0)
-                if vid > 0:
-                    variant_ids = [vid]
-                else:
-                    cmap = self.CHAR_DATA.get(cname, {}) if isinstance(self.CHAR_DATA, dict) else {}
-                    variant_ids = [int(k) for k in sorted(cmap.keys()) if str(k).isdigit()] or [1]
-                for cur_vid in variant_ids:
-                    res = context.run_recognition(
-                        "TraverseMatch",
-                        current_image,
-                        pipeline_override={
-                            "TraverseMatch": {
-                                "recognition": {
-                                    "type": "Custom",
-                                    "param": {
-                                        "custom_recognition": "TraverseMatch",
-                                        "custom_recognition_param": {
-                                            "name": cname,
-                                            "id": cur_vid,
-                                            "roi": [450, 165, 165, 550],
-                                        },
-                                    },
-                                }
-                            }
-                        },
-                    )
-                    if not res or not getattr(res, "hit", False):
+                        if target_ar_names:
+                            ar_fallback_cards.append(card)
                         continue
-                    boxes: list[list[int]] = []
-                    detail = getattr(getattr(res, "best_result", None), "detail", None)
-                    if isinstance(detail, str):
+
+                    want_char = bool(target_chars) and not bool(card.get("character_name"))
+                    ar_empty = bool(target_ar_names) and self._is_empty_ar_slot(current_image, band)
+                    want_ar = bool(target_ar_names) and not bool(card.get("ar_name")) and not ar_empty
+                    if ar_empty and target_ar_names:
+                        card["AR"] = {"name": "", "matched": False, "matched_names": []}
+
+                    ident: dict = {}
+                    if want_char or want_ar:
+                        elem_hint = str(card.get("tab") or card.get("element") or "").strip().lower()
                         try:
-                            detail = json.loads(detail)
-                        except (TypeError, ValueError):
-                            detail = None
-                    if isinstance(detail, dict) and any(str(k).startswith("res_") for k in detail.keys()):
-                        for k, v in detail.items():
-                            if str(k).startswith("res_") and isinstance(v, dict) and v.get("box"):
-                                boxes.append(v["box"])
-                    elif getattr(res, "box", None):
-                        boxes.append(list(res.box))
+                            ident = avatar_identifier.identify_support_card(
+                                None,
+                                current_image,
+                                band,
+                                element_hint=elem_hint,
+                                need_character=want_char,
+                                need_ar=want_ar,
+                            ) or {}
+                        except Exception as exc:
+                            logger.debug(f"助战页 v2 头像/AR 快识异常，回退 TraverseMatch: {exc}")
+                            ident = {}
 
-                    char_elem = ""
-                    if isinstance(self.CHAR_DATA, dict):
-                        char_elem = str(
-                            (self.CHAR_DATA.get(cname, {}) or {}).get(f"{cur_vid:02d}", {}).get("element") or ""
-                        ).strip().lower()
-                    for b in boxes:
-                        cy = b[1] + b[3] / 2
-                        for card in char_fallback_cards:
-                            band = card.get("_band")
-                            if band and band[0] - 8 <= cy <= band[1] + 8:
-                                card["character_name"] = cname
-                                card["character_id"] = cur_vid
-                                if char_elem:
-                                    card["element"] = char_elem
-                                card.setdefault("_identity", {})["character"] = f"{cname}_{cur_vid:02d}"
+                    if target_chars and want_char:
+                        cname = str(ident.get("character_name") or "").strip().lower()
+                        if cname:
+                            cid = int(ident.get("character_id") or 0)
+                            card["character_name"] = cname
+                            card["character_id"] = cid
+                            celem = str(ident.get("character_element") or "").strip().lower()
+                            if celem and (not card.get("element") or card.get("element") in ("default", "god")):
+                                card["element"] = celem
+                            card.setdefault("_identity", {})["character"] = f"{cname}_{cid:02d}"
+                            if ident.get("element_unknown") and needs_element:
+                                char_fallback_cards.append(card)
+                        else:
+                            char_fallback_cards.append(card)
 
-        # 2. 目标 AR 卡回退匹配（AND 模式下仅对命中目标角色的未识别卡做 AR SIFT 校验）
-        if target_ar_names and ar_fallback_cards:
-            target_char_names = {t["name"] for t in target_chars}
-            for card in ar_fallback_cards:
-                if match_logic == "AND" and target_char_names and card.get("character_name") not in target_char_names:
-                    continue
-                band = card.get("_band")
-                if not band:
-                    continue
-                ar_roi = [595, band[0], 145, max(40, band[1] - band[0])]
-                matched_names: list[str] = []
-                for ar_name in sorted(target_ar_names):
-                    ar_res = context.run_recognition(
-                        "TraverseMatch",
-                        current_image,
-                        pipeline_override={
-                            "TraverseMatch": {
-                                "recognition": {
-                                    "type": "Custom",
-                                    "param": {
-                                        "custom_recognition": "TraverseMatch",
-                                        "custom_recognition_param": {"AR": {"name": ar_name}, "roi": ar_roi},
-                                    },
+                    if target_ar_names and want_ar:
+                        ar_key = str(ident.get("ar_name") or "").strip()
+                        if ar_key:
+                            card["ar_name"] = ar_key
+                            card["AR"] = {"name": ar_key, "matched": True, "matched_names": [ar_key]}
+                        else:
+                            ar_fallback_cards.append(card)
+            else:
+                if target_chars:
+                    char_fallback_cards = list(cards)
+                if target_ar_names:
+                    ar_fallback_cards = list(cards)
+
+            used_sift_fallback = False
+
+            # 1. 目标角色回退匹配（仅当 v2 未命中或 element_unknown 且规则强依赖属性时执行 SIFT）
+            if target_chars and char_fallback_cards:
+                used_sift_fallback = True
+                for tchar in target_chars:
+                    cname = tchar["name"]
+                    vid = int(tchar.get("variant_id") or 0)
+                    if vid > 0:
+                        variant_ids = [vid]
+                    else:
+                        cmap = self.CHAR_DATA.get(cname, {}) if isinstance(self.CHAR_DATA, dict) else {}
+                        variant_ids = [int(k) for k in sorted(cmap.keys()) if str(k).isdigit()] or [1]
+                    for cur_vid in variant_ids:
+                        res = context.run_recognition(
+                            "TraverseMatch",
+                            current_image,
+                            pipeline_override={
+                                "TraverseMatch": {
+                                    "recognition": {
+                                        "type": "Custom",
+                                        "param": {
+                                            "custom_recognition": "TraverseMatch",
+                                            "custom_recognition_param": {
+                                                "name": cname,
+                                                "id": cur_vid,
+                                                "roi": [450, 165, 165, 550],
+                                            },
+                                        },
+                                    }
                                 }
-                            }
-                        },
-                    )
-                    if ar_res and getattr(ar_res, "box", None):
-                        matched_names.append(ar_name)
-                        break  # 每张卡仅装备一张 AR，命中即可早停
-                if matched_names:
-                    card["ar_name"] = matched_names[0]
-                    card["AR"] = {"name": matched_names[0], "matched": True, "matched_names": matched_names}
-                else:
-                    card["AR"] = {"name": "", "matched": False, "matched_names": []}
+                            },
+                        )
+                        if not res or not getattr(res, "hit", False):
+                            continue
+                        boxes: list[list[int]] = []
+                        detail = getattr(getattr(res, "best_result", None), "detail", None)
+                        if isinstance(detail, str):
+                            try:
+                                detail = json.loads(detail)
+                            except (TypeError, ValueError):
+                                detail = None
+                        if isinstance(detail, dict) and any(str(k).startswith("res_") for k in detail.keys()):
+                            for k, v in detail.items():
+                                if str(k).startswith("res_") and isinstance(v, dict) and v.get("box"):
+                                    boxes.append(v["box"])
+                        elif getattr(res, "box", None):
+                            boxes.append(list(res.box))
+
+                        char_elem = ""
+                        if isinstance(self.CHAR_DATA, dict):
+                            char_elem = str(
+                                (self.CHAR_DATA.get(cname, {}) or {}).get(f"{cur_vid:02d}", {}).get("element") or ""
+                            ).strip().lower()
+                        for b in boxes:
+                            cy = b[1] + b[3] / 2
+                            for card in char_fallback_cards:
+                                band = card.get("_band")
+                                if band and band[0] - 8 <= cy <= band[1] + 8:
+                                    card["character_name"] = cname
+                                    card["character_id"] = cur_vid
+                                    if char_elem:
+                                        card["element"] = char_elem
+                                    card.setdefault("_identity", {})["character"] = f"{cname}_{cur_vid:02d}"
+
+            # 2. 目标 AR 卡回退匹配（AND 模式下仅对命中目标角色的未识别卡做 AR SIFT 校验）
+            if target_ar_names and ar_fallback_cards:
+                target_char_names = {t["name"] for t in target_chars}
+                for card in ar_fallback_cards:
+                    if match_logic == "AND" and target_char_names and card.get("character_name") not in target_char_names:
+                        continue
+                    band = card.get("_band")
+                    if not band:
+                        continue
+                    used_sift_fallback = True
+                    ar_roi = [595, band[0], 145, max(40, band[1] - band[0])]
+                    matched_names: list[str] = []
+                    for ar_name in sorted(target_ar_names):
+                        ar_res = context.run_recognition(
+                            "TraverseMatch",
+                            current_image,
+                            pipeline_override={
+                                "TraverseMatch": {
+                                    "recognition": {
+                                        "type": "Custom",
+                                        "param": {
+                                            "custom_recognition": "TraverseMatch",
+                                            "custom_recognition_param": {"AR": {"name": ar_name}, "roi": ar_roi},
+                                        },
+                                    }
+                                }
+                            },
+                        )
+                        if ar_res and getattr(ar_res, "box", None):
+                            matched_names.append(ar_name)
+                            break  # 每张卡仅装备一张 AR，命中即可早停
+                    if matched_names:
+                        card["ar_name"] = matched_names[0]
+                        card["AR"] = {"name": matched_names[0], "matched": True, "matched_names": matched_names}
+                    else:
+                        card["AR"] = {"name": "", "matched": False, "matched_names": []}
+
+            matched_cards = sum(1 for c in cards if c.get("character_name") or c.get("ar_name"))
+            is_sift = used_sift_fallback or not v2_ready
+            sp.set(
+                backend="sift_fallback" if is_sift else "v2_avatar",
+                cards_found=matched_cards,
+                fallback=is_sift,
+            )
 
     def _swipe_support_list(self, context: Context, down: bool = True) -> None:
         """滑动助战列表（down=True 向下翻页看后面，down=False 向上回顶）。"""
@@ -1209,23 +1305,32 @@ class SelectSupport(CustomAction):
             and hasattr(avatar_identifier, "load_v2_index")
             and avatar_identifier.load_v2_index() is not None
         )
-        try:
-            ident = avatar_identifier.identify_support_card(
-                None if v2_ready else context,
-                img,
-                band,
-                element_hint=elem_hint,
-                need_character=need_char,
-                need_ar=need_ar,
-            )
-        except Exception as exc:
-            logger.debug(f"最终助战头像识别跳过: {exc}")
-            return
-        if ident.get("character_name"):
-            card["character_name"] = ident["character_name"]
-            card["character_id"] = int(ident.get("character_id") or 0)
-        if ident.get("ar_name"):
-            card["ar_name"] = ident["ar_name"]
+        with _perf_span(
+            "select_support_avatar_ar",
+            backend="v2_avatar" if v2_ready else "sift_fallback",
+            cards_found=0,
+            fallback=not v2_ready,
+            winner_only=True,
+        ) as sp:
+            try:
+                ident = avatar_identifier.identify_support_card(
+                    None if v2_ready else context,
+                    img,
+                    band,
+                    element_hint=elem_hint,
+                    need_character=need_char,
+                    need_ar=need_ar,
+                )
+            except Exception as exc:
+                sp.set(ok=False)
+                logger.debug(f"最终助战头像识别跳过: {exc}")
+                return
+            if ident.get("character_name"):
+                card["character_name"] = ident["character_name"]
+                card["character_id"] = int(ident.get("character_id") or 0)
+            if ident.get("ar_name"):
+                card["ar_name"] = ident["ar_name"]
+            sp.set(cards_found=1 if (ident.get("character_name") or ident.get("ar_name")) else 0)
 
     def _run_v2_rule(self, context: Context, rule: dict, raw_support_data: dict | None) -> bool:
         """执行助战检索规则（数字检索等级 + 信息1/信息2自动切换 + 简单筛选或自定义正则表达式 + 加权公式）。"""
@@ -1370,6 +1475,8 @@ class SelectSupport(CustomAction):
 
         best, reason = support_rules.select_best_by_rule(all_candidates, rule, self.AR_DATA)
         if best is None:
+            if self._active_perf_span is not None:
+                self._active_perf_span.set(backend="v2_rule", cards_found=len(all_candidates), fallback=False)
             logger.error(f"助战选择失败: {reason}")
             return False
 
@@ -1433,6 +1540,12 @@ class SelectSupport(CustomAction):
         y1 = max(0, int(raw_box[1]) + random.randint(pad_y, max(pad_y, int(raw_box[3]) - pad_y)))
         logger.debug(f"点击助战卡片选中位置: ({x1}, {y1}), raw_box={raw_box}")
         self._post_click(context, x1, y1)
+        if self._active_perf_span is not None:
+            self._active_perf_span.set(
+                backend="v2_rule",
+                cards_found=len(all_candidates),
+                fallback=bool(is_fallback),
+            )
         return True
 
     def _relocate_selected_box(self, context: Context, view_mode: int = 2):
@@ -1496,266 +1609,278 @@ class SelectSupport(CustomAction):
             support_data.get("Skill") or support_data.get("S.A.Lv") or support_data.get("_require_ocr")
         )
 
-        # 实验快路径：仅需信息 2 数值且 Tiny DLL 可用时走零-det + 墨迹防截断直读；任一异常/触边立即无缝回退 UtilsOCR
-        if (
-            self._fast_support_enabled()
-            and support_fast_scan is not None
-            and not use_type_b
-            and not ar_name
-            and not needs_ocr_only_fields
-            and _np is not None
-            and isinstance(current_image, _np.ndarray)
-            and current_image.ndim == 3
-            and current_image.shape[:2] == (720, 1280)
-            and support_fast_scan.is_tiny_ocr_available()
-        ):
-            try:
-                fast_res = support_fast_scan.scan_page_numbers_fast(current_image)
-                if not fast_res.get("fallback_required") and fast_res.get("cards"):
-                    fast_cards: list[dict] = []
-                    fast_fps: list[str] = []
-                    for i, fc in enumerate(fast_res["cards"]):
-                        ctop, cbot = fc["band_y"]
-                        fp = str(fc.get("fingerprint") or f"F{i}_{fc['ATK']}")
-                        fast_fps.append(fp)
-                        fast_cards.append({
-                            "Level": int(fc["Level"]),
-                            "Skill": 0,
-                            "S.A.Lv": 0,
-                            "ATK": int(fc["ATK"]),
-                            "HP": int(fc["HP"]),
-                            "AR_Lv": 0,
-                            "SLevel": None,
-                            "SSkill": None,
-                            "SATK": None,
-                            "SHP": None,
-                            "AR": {"name": None, "matched": True, "matched_names": []},
-                            "is_friend": False,
-                            "element": active_element or "",
-                            "box": list(fc["box"]),
-                            "_band": [int(ctop), int(cbot)],
-                            "avatar_roi": list(fc.get("avatar_roi") or [488, int(ctop), 104, int(cbot) - int(ctop)]),
-                            "ar_roi": list(fc.get("ar_roi") or [611, int(ctop), 104, int(cbot) - int(ctop)]),
-                            "pos": page_offset + i,
-                            "_identity": {
-                                "player": fp,
-                                "rank": None,
+        with _perf_span(
+            "select_support_page_scan",
+            backend="utils_ocr",
+            view="info2",
+            cards_found=0,
+            fallback=False,
+        ) as sp:
+            tiny_attempted = False
+            # 实验快路径：仅需信息 2 数值且 Tiny DLL 可用时走零-det + 墨迹防截断直读；任一异常/触边立即无缝回退 UtilsOCR
+            if (
+                self._fast_support_enabled()
+                and support_fast_scan is not None
+                and not use_type_b
+                and not ar_name
+                and not needs_ocr_only_fields
+                and _np is not None
+                and isinstance(current_image, _np.ndarray)
+                and current_image.ndim == 3
+                and current_image.shape[:2] == (720, 1280)
+                and support_fast_scan.is_tiny_ocr_available()
+            ):
+                tiny_attempted = True
+                try:
+                    fast_res = support_fast_scan.scan_page_numbers_fast(current_image)
+                    if not fast_res.get("fallback_required") and fast_res.get("cards"):
+                        fast_cards: list[dict] = []
+                        fast_fps: list[str] = []
+                        for i, fc in enumerate(fast_res["cards"]):
+                            ctop, cbot = fc["band_y"]
+                            fp = str(fc.get("fingerprint") or f"F{i}_{fc['ATK']}")
+                            fast_fps.append(fp)
+                            fast_cards.append({
                                 "Level": int(fc["Level"]),
-                                "HP": int(fc["HP"]),
+                                "Skill": 0,
+                                "S.A.Lv": 0,
                                 "ATK": int(fc["ATK"]),
-                            },
-                        })
-                    logger.debug(
-                        f"助战快路径命中 {len(fast_cards)} 卡 ({fast_res.get('timings_ms', {}).get('total', 0)} ms)"
-                    )
-                    return fast_cards, fast_fps
-                logger.debug(f"助战快路径安全回退 UtilsOCR: {fast_res.get('reason')}")
-            except Exception as exc:
-                logger.debug(f"助战快路径异常已回退 UtilsOCR: {exc}")
-
-        res = context.run_recognition(
-            "UtilsOCR",
-            current_image,
-            pipeline_override={
-                "UtilsOCR": {"recognition": {"param": {"roi": [40, 165, 960, 545], "expected": r"\d+"}}}
-            },
-        )
-        all_items = (getattr(res, "all_results", None) or []) if res else []
-        if not all_items:
-            return [], []
-
-        rank_boxes = []
-        for item in all_items:
-            box = getattr(item, "box", None)
-            txt = str(getattr(item, "text", "") or "").strip()
-            if not box or len(box) < 4:
-                continue
-            if 40 <= box[0] <= 135 and ("rank" in txt.lower() or txt.upper() == "RANK"):
-                rank_boxes.append(box)
-        rank_boxes.sort(key=lambda b: b[1])
-
-        cards: list[dict] = []
-        fingerprints: list[str] = []
-        idx = global_idx_start
-
-        for rbox in rank_boxes:
-            ry = int(rbox[1])
-            card_top = max(165, ry - 62)
-            card_bottom = min(715, ry + 72)
-            if card_bottom - card_top < 85:
-                continue
-
-            band_items = []
-            for item in all_items:
-                b = getattr(item, "box", None)
-                if not b or len(b) < 4:
-                    continue
-                yc = b[1] + b[3] / 2
-                if card_top - 4 <= yc <= card_bottom + 4:
-                    band_items.append(item)
-
-            # 提取玩家名与 RANK，形成页面指纹
-            player_name = ""
-            rank_num = None
-            has_no = False
-            has_member = False
-            is_friend = False
-            label_items = []
-            main_val_items = []
-            seed_val_items = []
-
-            for item in band_items:
-                b = item.box
-                txt = str(getattr(item, "text", "") or "").strip()
-                if not txt:
-                    continue
-                low = txt.lower()
-                yc = b[1] + b[3] / 2
-
-                if any(tok in low for tok in ("战友", "戦友", "friend", "好友", "フレンド")):
-                    is_friend = True
-                if 40 <= b[0] <= 260 and b[1] < ry - 4 and not player_name:
-                    if not txt.isdigit() and low not in ("rank", "最后登录", "last login"):
-                        player_name = txt
-                elif 45 <= b[0] <= 135 and b[1] >= ry + 5 and rank_num is None and txt.isdigit():
-                    rank_num = int(txt)
-
-                if 450 <= b[0] <= 625:
-                    if "no" in low and ("member" in low or txt.upper() == "NO"):
-                        has_no = True
-                    if "member" in low:
-                        has_member = True
-
-                if 710 <= b[0] <= 815 and yc >= card_top:
-                    label_items.append(item)
-                elif 795 <= b[0] <= 898:
-                    if any(ch.isdigit() for ch in txt):
-                        main_val_items.append(item)
-                elif use_type_b and 915 <= b[0] <= 1005:
-                    if any(ch.isdigit() for ch in txt):
-                        seed_val_items.append(item)
-
-            fingerprints.append(player_name or (f"R{rank_num}" if rank_num else f"Y{ry}"))
-
-            # 跳过未配置助战角色的 NO MEMBER 空卡槽
-            if has_no and has_member:
-                logger.debug(f"跳过空助战卡槽 (NO MEMBER): {fingerprints[-1]}")
-                continue
-
-            entry = {
-                "Level": 0,
-                "Skill": 0,
-                "S.A.Lv": 0,
-                "ATK": 0,
-                "HP": 0,
-                "AR_Lv": 0,
-                "SLevel": 0 if use_type_b else None,
-                "SSkill": 0 if use_type_b else None,
-                "SATK": 0 if use_type_b else None,
-                "SHP": 0 if use_type_b else None,
-                "AR": {"name": ar_name, "matched": True if not ar_name else False, "matched_names": []},
-                "is_friend": is_friend,
-                "element": active_element or "",
-                "box": [730, card_top + 22, 220, max(60, min(95, card_bottom - card_top - 30))],
-                "_band": [card_top, card_bottom],
-                "pos": page_offset + (idx - global_idx_start),
-                "_identity": {"player": player_name, "rank": rank_num},
-            }
-
-            recognized_any = False
-            for litem in label_items:
-                lbl = str(getattr(litem, "text", "") or "")
-                ly = litem.box[1] + litem.box[3] / 2
-                # 按同水平线优先匹配右侧紧邻主数值
-                candidates = [
-                    m for m in main_val_items if abs((m.box[1] + m.box[3] / 2) - ly) <= 16
-                ]
-                if not candidates:
-                    continue
-                candidates.sort(key=lambda m: abs((m.box[1] + m.box[3] / 2) - ly))
-                mtxt = str(getattr(candidates[0], "text", "") or "")
-                if self._is_stat_label(lbl, "Level"):
-                    val = self._parse_int(mtxt.split("/")[0])
-                    if val is not None:
-                        entry["Level"] = val
-                        recognized_any = True
-                elif self._is_stat_label(lbl, "Skill"):
-                    parts = mtxt.split("/")
-                    sval = self._parse_int(parts[0])
-                    if sval is not None:
-                        entry["Skill"] = sval
-                        recognized_any = True
-                    if len(parts) >= 2:
-                        sav = self._parse_int(parts[1])
-                        if sav is not None:
-                            entry["S.A.Lv"] = sav
-                elif self._is_stat_label(lbl, "HP"):
-                    val = self._parse_int(mtxt)
-                    if val is not None:
-                        entry["HP"] = val
-                        recognized_any = True
-                elif self._is_stat_label(lbl, "ATK"):
-                    val = self._parse_int(mtxt)
-                    if val is not None:
-                        entry["ATK"] = val
-                        recognized_any = True
-
-            # 若标签被 OCR 漏检，按主数值纵坐标顺序兜底补齐 Level/Skill/HP/ATK
-            if (entry["HP"] == 0 or entry["ATK"] == 0) and len(main_val_items) >= 3:
-                ordered_vals = sorted(main_val_items, key=lambda m: m.box[1])
-                if not entry["Level"]:
-                    entry["Level"] = self._parse_int(str(ordered_vals[0].text).split("/")[0]) or 0
-                if len(ordered_vals) >= 4:
-                    if not entry["Skill"]:
-                        parts = str(ordered_vals[1].text).split("/")
-                        entry["Skill"] = self._parse_int(parts[0]) or 0
-                        if len(parts) >= 2 and not entry["S.A.Lv"]:
-                            entry["S.A.Lv"] = self._parse_int(parts[1]) or 0
-                    if not entry["HP"]:
-                        entry["HP"] = self._parse_int(ordered_vals[2].text) or 0
-                    if not entry["ATK"]:
-                        entry["ATK"] = self._parse_int(ordered_vals[3].text) or 0
-                recognized_any = any(entry[k] for k in ("Level", "HP", "ATK"))
-
-            if not recognized_any:
-                continue
-
-            if use_type_b and seed_val_items:
-                seed_sorted = sorted(seed_val_items, key=lambda s: s.box[1])
-                if len(seed_sorted) >= 4:
-                    entry["SLevel"] = self._parse_int(seed_sorted[0].text) or 0
-                    entry["SSkill"] = self._parse_int(seed_sorted[1].text) or 0
-                    entry["SHP"] = self._parse_int(seed_sorted[2].text) or 0
-                    entry["SATK"] = self._parse_int(seed_sorted[3].text) or 0
-
-            if ar_name:
-                ar_roi = [595, card_top, 145, card_bottom - card_top]
-                ar_result = context.run_recognition(
-                    "TraverseMatch",
-                    current_image,
-                    pipeline_override={
-                        "TraverseMatch": {
-                            "recognition": {
-                                "type": "Custom",
-                                "param": {
-                                    "custom_recognition": "TraverseMatch",
-                                    "custom_recognition_param": {"AR": {"name": ar_name}, "roi": ar_roi},
+                                "HP": int(fc["HP"]),
+                                "AR_Lv": 0,
+                                "SLevel": None,
+                                "SSkill": None,
+                                "SATK": None,
+                                "SHP": None,
+                                "AR": {"name": None, "matched": True, "matched_names": []},
+                                "is_friend": False,
+                                "element": active_element or "",
+                                "box": list(fc["box"]),
+                                "_band": [int(ctop), int(cbot)],
+                                "avatar_roi": list(fc.get("avatar_roi") or [488, int(ctop), 104, int(cbot) - int(ctop)]),
+                                "ar_roi": list(fc.get("ar_roi") or [611, int(ctop), 104, int(cbot) - int(ctop)]),
+                                "pos": page_offset + i,
+                                "_identity": {
+                                    "player": fp,
+                                    "rank": None,
+                                    "Level": int(fc["Level"]),
+                                    "HP": int(fc["HP"]),
+                                    "ATK": int(fc["ATK"]),
                                 },
+                            })
+                        logger.debug(
+                            f"助战快路径命中 {len(fast_cards)} 卡 ({fast_res.get('timings_ms', {}).get('total', 0)} ms)"
+                        )
+                        sp.set(backend="tiny_dll", cards_found=len(fast_cards), fallback=False)
+                        return fast_cards, fast_fps
+                    logger.debug(f"助战快路径安全回退 UtilsOCR: {fast_res.get('reason')}")
+                except Exception as exc:
+                    logger.debug(f"助战快路径异常已回退 UtilsOCR: {exc}")
+
+            sp.set(backend="utils_ocr", fallback=tiny_attempted)
+            res = context.run_recognition(
+                "UtilsOCR",
+                current_image,
+                pipeline_override={
+                    "UtilsOCR": {"recognition": {"param": {"roi": [40, 165, 960, 545], "expected": r"\d+"}}}
+                },
+            )
+            all_items = (getattr(res, "all_results", None) or []) if res else []
+            if not all_items:
+                return [], []
+
+            rank_boxes = []
+            for item in all_items:
+                box = getattr(item, "box", None)
+                txt = str(getattr(item, "text", "") or "").strip()
+                if not box or len(box) < 4:
+                    continue
+                if 40 <= box[0] <= 135 and ("rank" in txt.lower() or txt.upper() == "RANK"):
+                    rank_boxes.append(box)
+            rank_boxes.sort(key=lambda b: b[1])
+
+            cards: list[dict] = []
+            fingerprints: list[str] = []
+            idx = global_idx_start
+
+            for rbox in rank_boxes:
+                ry = int(rbox[1])
+                card_top = max(165, ry - 62)
+                card_bottom = min(715, ry + 72)
+                if card_bottom - card_top < 85:
+                    continue
+
+                band_items = []
+                for item in all_items:
+                    b = getattr(item, "box", None)
+                    if not b or len(b) < 4:
+                        continue
+                    yc = b[1] + b[3] / 2
+                    if card_top - 4 <= yc <= card_bottom + 4:
+                        band_items.append(item)
+
+                # 提取玩家名与 RANK，形成页面指纹
+                player_name = ""
+                rank_num = None
+                has_no = False
+                has_member = False
+                is_friend = False
+                label_items = []
+                main_val_items = []
+                seed_val_items = []
+
+                for item in band_items:
+                    b = item.box
+                    txt = str(getattr(item, "text", "") or "").strip()
+                    if not txt:
+                        continue
+                    low = txt.lower()
+                    yc = b[1] + b[3] / 2
+
+                    if any(tok in low for tok in ("战友", "戦友", "friend", "好友", "フレンド")):
+                        is_friend = True
+                    if 40 <= b[0] <= 260 and b[1] < ry - 4 and not player_name:
+                        if not txt.isdigit() and low not in ("rank", "最后登录", "last login"):
+                            player_name = txt
+                    elif 45 <= b[0] <= 135 and b[1] >= ry + 5 and rank_num is None and txt.isdigit():
+                        rank_num = int(txt)
+
+                    if 450 <= b[0] <= 625:
+                        if "no" in low and ("member" in low or txt.upper() == "NO"):
+                            has_no = True
+                        if "member" in low:
+                            has_member = True
+
+                    if 710 <= b[0] <= 815 and yc >= card_top:
+                        label_items.append(item)
+                    elif 795 <= b[0] <= 898:
+                        if any(ch.isdigit() for ch in txt):
+                            main_val_items.append(item)
+                    elif use_type_b and 915 <= b[0] <= 1005:
+                        if any(ch.isdigit() for ch in txt):
+                            seed_val_items.append(item)
+
+                fingerprints.append(player_name or (f"R{rank_num}" if rank_num else f"Y{ry}"))
+
+                # 跳过未配置助战角色的 NO MEMBER 空卡槽
+                if has_no and has_member:
+                    logger.debug(f"跳过空助战卡槽 (NO MEMBER): {fingerprints[-1]}")
+                    continue
+
+                entry = {
+                    "Level": 0,
+                    "Skill": 0,
+                    "S.A.Lv": 0,
+                    "ATK": 0,
+                    "HP": 0,
+                    "AR_Lv": 0,
+                    "SLevel": 0 if use_type_b else None,
+                    "SSkill": 0 if use_type_b else None,
+                    "SATK": 0 if use_type_b else None,
+                    "SHP": 0 if use_type_b else None,
+                    "AR": {"name": ar_name, "matched": True if not ar_name else False, "matched_names": []},
+                    "is_friend": is_friend,
+                    "element": active_element or "",
+                    "box": [730, card_top + 22, 220, max(60, min(95, card_bottom - card_top - 30))],
+                    "_band": [card_top, card_bottom],
+                    "pos": page_offset + (idx - global_idx_start),
+                    "_identity": {"player": player_name, "rank": rank_num},
+                }
+
+                recognized_any = False
+                for litem in label_items:
+                    lbl = str(getattr(litem, "text", "") or "")
+                    ly = litem.box[1] + litem.box[3] / 2
+                    # 按同水平线优先匹配右侧紧邻主数值
+                    candidates = [
+                        m for m in main_val_items if abs((m.box[1] + m.box[3] / 2) - ly) <= 16
+                    ]
+                    if not candidates:
+                        continue
+                    candidates.sort(key=lambda m: abs((m.box[1] + m.box[3] / 2) - ly))
+                    mtxt = str(getattr(candidates[0], "text", "") or "")
+                    if self._is_stat_label(lbl, "Level"):
+                        val = self._parse_int(mtxt.split("/")[0])
+                        if val is not None:
+                            entry["Level"] = val
+                            recognized_any = True
+                    elif self._is_stat_label(lbl, "Skill"):
+                        parts = mtxt.split("/")
+                        sval = self._parse_int(parts[0])
+                        if sval is not None:
+                            entry["Skill"] = sval
+                            recognized_any = True
+                        if len(parts) >= 2:
+                            sav = self._parse_int(parts[1])
+                            if sav is not None:
+                                entry["S.A.Lv"] = sav
+                    elif self._is_stat_label(lbl, "HP"):
+                        val = self._parse_int(mtxt)
+                        if val is not None:
+                            entry["HP"] = val
+                            recognized_any = True
+                    elif self._is_stat_label(lbl, "ATK"):
+                        val = self._parse_int(mtxt)
+                        if val is not None:
+                            entry["ATK"] = val
+                            recognized_any = True
+
+                # 若标签被 OCR 漏检，按主数值纵坐标顺序兜底补齐 Level/Skill/HP/ATK
+                if (entry["HP"] == 0 or entry["ATK"] == 0) and len(main_val_items) >= 3:
+                    ordered_vals = sorted(main_val_items, key=lambda m: m.box[1])
+                    if not entry["Level"]:
+                        entry["Level"] = self._parse_int(str(ordered_vals[0].text).split("/")[0]) or 0
+                    if len(ordered_vals) >= 4:
+                        if not entry["Skill"]:
+                            parts = str(ordered_vals[1].text).split("/")
+                            entry["Skill"] = self._parse_int(parts[0]) or 0
+                            if len(parts) >= 2 and not entry["S.A.Lv"]:
+                                entry["S.A.Lv"] = self._parse_int(parts[1]) or 0
+                        if not entry["HP"]:
+                            entry["HP"] = self._parse_int(ordered_vals[2].text) or 0
+                        if not entry["ATK"]:
+                            entry["ATK"] = self._parse_int(ordered_vals[3].text) or 0
+                    recognized_any = any(entry[k] for k in ("Level", "HP", "ATK"))
+
+                if not recognized_any:
+                    continue
+
+                if use_type_b and seed_val_items:
+                    seed_sorted = sorted(seed_val_items, key=lambda s: s.box[1])
+                    if len(seed_sorted) >= 4:
+                        entry["SLevel"] = self._parse_int(seed_sorted[0].text) or 0
+                        entry["SSkill"] = self._parse_int(seed_sorted[1].text) or 0
+                        entry["SHP"] = self._parse_int(seed_sorted[2].text) or 0
+                        entry["SATK"] = self._parse_int(seed_sorted[3].text) or 0
+
+                if ar_name:
+                    ar_roi = [595, card_top, 145, card_bottom - card_top]
+                    ar_result = context.run_recognition(
+                        "TraverseMatch",
+                        current_image,
+                        pipeline_override={
+                            "TraverseMatch": {
+                                "recognition": {
+                                    "type": "Custom",
+                                    "param": {
+                                        "custom_recognition": "TraverseMatch",
+                                        "custom_recognition_param": {"AR": {"name": ar_name}, "roi": ar_roi},
+                                    },
+                                }
                             }
-                        }
-                    },
-                )
-                entry["AR"] = {"name": ar_name, "matched": bool(ar_result and getattr(ar_result, "box", None))}
+                        },
+                    )
+                    entry["AR"] = {"name": ar_name, "matched": bool(ar_result and getattr(ar_result, "box", None))}
 
-            entry["_identity"].update({
-                "Level": entry["Level"],
-                "HP": entry["HP"],
-                "ATK": entry["ATK"],
-            })
-            cards.append(entry)
-            idx += 1
+                entry["_identity"].update({
+                    "Level": entry["Level"],
+                    "HP": entry["HP"],
+                    "ATK": entry["ATK"],
+                })
+                cards.append(entry)
+                idx += 1
 
-        return cards, fingerprints
+            sp.set(cards_found=len(cards))
+            return cards, fingerprints
 
     def _scan_generic_cards_on_page(self, context, current_image, fpbox, support_data, active_element: str | None, page_offset: int, global_idx_start: int):
         """当未指定具体角色名/ID时，直接逐张解析屏幕中可见助战卡片属性与 AR。"""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import exp_lean_pack as elp  # noqa: E402
+import haa_build  # noqa: E402
 
 
 def _make_rgb_png(path: Path, size: tuple[int, int] = (100, 100), color=(120, 80, 200)) -> None:
@@ -527,3 +529,239 @@ for mode_name, reencode in (("clean_scene", False), ("jpg_q85_scene", True)):
         if proc.stderr:
             print(proc.stderr)
         assert proc.returncode == 0, f"MaaFw FeatureMatch subprocess failed (rc={proc.returncode})"
+
+
+def _snapshot_tree_hashes(root: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            out[p.relative_to(root).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
+def test_haa_build_stage_assets_lean_jpg_avatars_tempdir():
+    with tempfile.TemporaryDirectory(prefix="haa_stage_lean_jpg_") as td:
+        root = Path(td)
+        assets, _v6 = _build_synthetic_assets(root)
+        img_src = assets / "resource" / "base" / "image"
+        # Add UI subdir template, RGBA AR image, low-star char, icon.png, and full index files
+        _make_rgb_png(img_src / "ui" / "panel.png", size=(64, 64), color=(80, 120, 160))
+        _make_rgba_png(img_src / "ar" / "ar_alpha.png", size=(120, 120))
+        _make_rgb_png(img_src / "character" / "mob" / "fire" / "default" / "icon_mob_fire.png", size=(96, 96))
+        _make_rgba_png(assets / "icon.png", size=(128, 128))
+
+        idx_src = assets / "index"
+        (idx_src / "characters.json").write_text(
+            json.dumps(
+                {
+                    "hero": {"01": {"rarity": 5, "element": "fire", "weapon": "slash", "path": "character/hero/01"}},
+                    "masanori": {
+                        "01": {
+                            "rarity": 5,
+                            "element": "light",
+                            "weapon": "slash",
+                            "path": "character/masanori/01/default/icon_masanori01.png",
+                        }
+                    },
+                    "caitsith": {"01": {"rarity": 4, "element": "dark", "weapon": "magic", "path": "character/caitsith/01"}},
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        (idx_src / "characters_lowstar.json").write_text(
+            json.dumps(
+                {
+                    "goblin": {"rarity": 2, "weapon": "knock", "evil": {"path": "character/goblin/evil"}},
+                    "mob": {"rarity": 2, "weapon": "shoot", "fire": {"path": "character/mob/fire"}},
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        (idx_src / "ar.json").write_text(
+            json.dumps(
+                {
+                    "ar_sample": {"rarity": 4, "path": "ar/ar_sample.png"},
+                    "ar_alpha": {"rarity": 5, "path": "ar/ar_alpha.png"},
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        (idx_src / "ui.json").write_text(
+            json.dumps({"community": {"agents": "fight/community/community_agents.png"}}, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        src_snapshot = _snapshot_tree_hashes(assets)
+        expected_avatar_pngs = sorted(
+            p.relative_to(img_src).as_posix()
+            for sub in ("character", "ar")
+            for p in (img_src / sub).rglob("*.png")
+        )
+        assert len(expected_avatar_pngs) == 10  # 8 character + 2 AR
+
+        out_default = root / "out_default"
+        out1 = root / "out1"
+        out2 = root / "out2"
+
+        haa_build.stage_assets(assets, out_default)
+        haa_build.stage_assets(assets, out1, lean_jpg_avatars=True)
+        haa_build.stage_assets(assets, out2, lean_jpg_avatars=True)
+
+        # Source repo_assets must never be modified
+        assert _snapshot_tree_hashes(assets) == src_snapshot
+
+        # Default behavior (lean_jpg_avatars=False) keeps PNGs untouched for backward compatibility
+        def_img = out_default / "resource" / "base" / "image"
+        assert len(list((def_img / "character").rglob("*.jpg"))) == 0
+        assert len(list((def_img / "ar").rglob("*.jpg"))) == 0
+        assert len(list((def_img / "character").rglob("*.png"))) + len(list((def_img / "ar").rglob("*.png"))) == 10
+        assert '"ar/ar_sample.png"' in (out_default / "index" / "ar.json").read_text(encoding="utf-8")
+
+        # Lean JPG staging checks
+        img1 = out1 / "resource" / "base" / "image"
+        for sub in ("character", "ar"):
+            assert list((img1 / sub).rglob("*.png")) == []
+        actual_jpgs = sorted(
+            p.relative_to(img1).as_posix()
+            for sub in ("character", "ar")
+            for p in (img1 / sub).rglob("*.jpg")
+        )
+        expected_jpgs = [rel[:-4] + ".jpg" for rel in expected_avatar_pngs]
+        assert actual_jpgs == expected_jpgs  # zero skins lost
+
+        for rel in actual_jpgs:
+            jpg_file = img1 / Path(*rel.split("/"))
+            with Image.open(jpg_file) as im:
+                im.verify()
+            with Image.open(jpg_file) as im:
+                im.load()
+                assert im.mode == "RGB"
+
+        # UI templates and assets/icon.png remain lossless PNG byte-for-byte
+        for ui_rel in (
+            "resource/base/image/ui/panel.png",
+            "resource/base/image/fight/community/community_agents.png",
+            "resource/base/image/fight/element/element_fire.png",
+            "resource/base/image/fight/support/support_fire.png",
+            "resource/base/image/homepage/btn.png",
+            "icon.png",
+        ):
+            assert (out1 / Path(*ui_rel.split("/"))).is_file()
+            assert hashlib.sha256((out1 / Path(*ui_rel.split("/"))).read_bytes()).hexdigest() == src_snapshot[ui_rel]
+
+        # Staged index JSONs rewritten to .jpg with LF newlines and zero .jpg.png
+        for idx_name in ("characters.json", "characters_lowstar.json", "ar.json"):
+            raw_bytes = (out1 / "index" / idx_name).read_bytes()
+            text = raw_bytes.decode("utf-8")
+            assert ".png" not in text
+            assert ".jpg.png" not in text
+            assert b"\r\n" not in raw_bytes
+        ar_parsed = json.loads((out1 / "index" / "ar.json").read_text(encoding="utf-8"))
+        assert ar_parsed["ar_sample"]["path"] == "ar/ar_sample.jpg"
+        assert ar_parsed["ar_alpha"]["path"] == "ar/ar_alpha.jpg"
+
+        # Generated catalog_icons.json uses .jpg for characters/ar, keeps .png for UI, sorted & LF
+        cat_bytes = (out1 / "index" / haa_build.CATALOG_ICON_INDEX_FILENAME).read_bytes()
+        assert b"\r\n" not in cat_bytes
+        cat_text = cat_bytes.decode("utf-8")
+        assert ".jpg.png" not in cat_text
+        cat_data = json.loads(cat_text)
+        assert list(cat_data["characters"].keys()) == sorted(cat_data["characters"].keys())
+        assert list(cat_data["ar"].keys()) == sorted(cat_data["ar"].keys())
+        for rel in cat_data["characters"].values():
+            assert rel.endswith(".jpg")
+            assert (img1 / Path(*rel.split("/"))).is_file()
+        for rel in cat_data["ar"].values():
+            assert rel.endswith(".jpg")
+            assert (img1 / Path(*rel.split("/"))).is_file()
+        assert cat_data["communities"]["agents"] == "fight/community/community_agents.png"
+        assert cat_data["support_elements"]["fire"]["element"] == "fight/element/element_fire.png"
+        assert cat_data["support_elements"]["fire"]["support"] == "fight/support/support_fire.png"
+
+        # Repeatability / determinism across repeated runs
+        assert (out1 / "index" / "catalog_icons.json").read_bytes() == (
+            out2 / "index" / "catalog_icons.json"
+        ).read_bytes()
+        assert (out1 / "index" / "ar.json").read_bytes() == (out2 / "index" / "ar.json").read_bytes()
+        assert haa_build.compute_assets_content_hash(out1) == haa_build.compute_assets_content_hash(out2)
+
+    assert not (REPO_ROOT / "dist").exists()
+
+
+def test_haa_build_stage_assets_lean_jpg_avatars_real_repo_tempdir():
+    repo_assets = REPO_ROOT / "assets"
+    char_dir = repo_assets / "resource" / "base" / "image" / "character"
+    ar_dir = repo_assets / "resource" / "base" / "image" / "ar"
+    if not (char_dir.is_dir() and ar_dir.is_dir()):
+        pytest.skip("Real repo character/ar assets not present")
+
+    src_cat_hash = hashlib.sha256((repo_assets / "index" / "catalog_icons.json").read_bytes()).hexdigest()
+    src_ar_hash = hashlib.sha256((repo_assets / "index" / "ar.json").read_bytes()).hexdigest()
+    expected_char_count = sum(1 for p in char_dir.rglob("*.png") if p.is_file())
+    expected_ar_count = sum(1 for p in ar_dir.rglob("*.png") if p.is_file())
+
+    with tempfile.TemporaryDirectory(prefix="haa_real_lean_jpg_") as td:
+        root = Path(td)
+        default_staged = root / "default_assets"
+        lean_staged = root / "lean_assets"
+
+        haa_build.stage_assets(repo_assets, default_staged, lean_jpg_avatars=False)
+        haa_build.stage_assets(repo_assets, lean_staged, lean_jpg_avatars=True)
+
+        lean_img = lean_staged / "resource" / "base" / "image"
+        assert list((lean_img / "character").rglob("*.png")) == []
+        assert list((lean_img / "ar").rglob("*.png")) == []
+        lean_char_jpgs = [p for p in (lean_img / "character").rglob("*.jpg") if p.is_file()]
+        lean_ar_jpgs = [p for p in (lean_img / "ar").rglob("*.jpg") if p.is_file()]
+        assert len(lean_char_jpgs) == expected_char_count
+        assert len(lean_ar_jpgs) == expected_ar_count
+
+        # UI templates and icon.png remain untouched lossless PNG
+        assert hashlib.sha256((lean_staged / "icon.png").read_bytes()).hexdigest() == hashlib.sha256(
+            (repo_assets / "icon.png").read_bytes()
+        ).hexdigest()
+        assert hashlib.sha256((lean_img / "homepage").joinpath("btn_menu.png").read_bytes()).hexdigest() if (
+            lean_img / "homepage" / "btn_menu.png"
+        ).is_file() else True
+        for ui_png in sorted((repo_assets / "resource" / "base" / "image").rglob("*.png")):
+            rel_parts = ui_png.relative_to(repo_assets / "resource" / "base" / "image").parts
+            if rel_parts[0] in ("character", "ar"):
+                continue
+            staged_ui_png = lean_img.joinpath(*rel_parts)
+            assert staged_ui_png.is_file()
+            assert staged_ui_png.read_bytes() == ui_png.read_bytes()
+
+        ar_json_text = (lean_staged / "index" / "ar.json").read_text(encoding="utf-8")
+        assert ".png" not in ar_json_text
+        assert ".jpg.png" not in ar_json_text
+
+        cat_bytes = (lean_staged / "index" / "catalog_icons.json").read_bytes()
+        assert b"\r\n" not in cat_bytes
+        cat_text = cat_bytes.decode("utf-8")
+        assert ".jpg.png" not in cat_text
+        cat_data = json.loads(cat_text)
+        for rel in cat_data["characters"].values():
+            assert rel.endswith(".jpg")
+            assert (lean_img / Path(*rel.split("/"))).is_file()
+        for rel in cat_data["ar"].values():
+            assert rel.endswith(".jpg")
+            assert (lean_img / Path(*rel.split("/"))).is_file()
+
+        default_bytes = sum(p.stat().st_size for p in default_staged.rglob("*") if p.is_file())
+        lean_bytes = sum(p.stat().st_size for p in lean_staged.rglob("*") if p.is_file())
+        assert lean_bytes < default_bytes
+
+    # Repo source files untouched and zero dist/ residue
+    assert hashlib.sha256((repo_assets / "index" / "catalog_icons.json").read_bytes()).hexdigest() == src_cat_hash
+    assert hashlib.sha256((repo_assets / "index" / "ar.json").read_bytes()).hexdigest() == src_ar_hash
+    assert not (REPO_ROOT / "dist").exists()

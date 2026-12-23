@@ -24,6 +24,10 @@ on:
         description: Bundle native AVX2 Tiny OCR (haa_ocr_tiny.dll + rec_v6_tiny.f16.bin + keys_v6_tiny.txt)
         type: boolean
         default: true
+      lean_jpg_avatars:
+        description: Convert staged character/ and ar/ PNG avatars to JPEG Q85 (keeps all skins, preserves lossless UI PNGs)
+        type: boolean
+        default: true
       verify_only:
         description: 'Only build and verify. Do not create a tag, publish or update the baseline.'
         type: boolean
@@ -224,6 +228,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           OCR_PROFILE: ${{ inputs.ocr_profile }}
           INCLUDE_TINY_OCR: ${{ inputs.include_tiny_ocr }}
+          LEAN_JPG_AVATARS: ${{ inputs.lean_jpg_avatars }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -238,6 +243,9 @@ jobs:
           if ($env:INCLUDE_TINY_OCR -eq 'true') {
             $buildArgs += '--include-tiny-ocr'
           }
+          if ($env:LEAN_JPG_AVATARS -eq 'true') {
+            $buildArgs += '--lean-jpg-avatars'
+          }
           & .venv\Scripts\python.exe @buildArgs
 
       - name: Verify ZIPs, checksums, upgrades, isolated startup and exp assets
@@ -246,6 +254,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           OCR_PROFILE: ${{ inputs.ocr_profile }}
           INCLUDE_TINY_OCR: ${{ inputs.include_tiny_ocr }}
+          LEAN_JPG_AVATARS: ${{ inputs.lean_jpg_avatars }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -281,7 +290,24 @@ jobs:
             }
           }
 
-          Write-Host "[PASS] Experimental asset assertions succeeded (profile=$env:OCR_PROFILE, tiny=$env:INCLUDE_TINY_OCR)"
+          if ($env:LEAN_JPG_AVATARS -eq 'true') {
+            foreach ($sub in 'character', 'ar') {
+              $dir = "dist/HAA/assets/resource/base/image/$sub"
+              if (!(Test-Path -LiteralPath $dir)) { throw "Missing avatar image directory: $dir" }
+              $jpgs = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.jpg')
+              $pngs = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Filter '*.png')
+              if ($jpgs.Count -eq 0) { throw "Expected .jpg files in $dir when lean_jpg_avatars=true" }
+              if ($pngs.Count -gt 0) { throw "Residual .png files ($($pngs.Count)) found in $dir when lean_jpg_avatars=true" }
+            }
+            $catPath = 'dist/HAA/assets/index/catalog_icons.json'
+            if (!(Test-Path -LiteralPath $catPath)) { throw "Missing catalog_icons.json: $catPath" }
+            $catText = Get-Content -Raw -Encoding utf8 -LiteralPath $catPath
+            if ($catText -match '\.jpg\.png') {
+              throw "Invalid .jpg.png reference found in $catPath"
+            }
+          }
+
+          Write-Host "[PASS] Experimental asset assertions succeeded (profile=$env:OCR_PROFILE, tiny=$env:INCLUDE_TINY_OCR, lean_jpg=$env:LEAN_JPG_AVATARS)"
           "resource=$resource" >> $env:GITHUB_OUTPUT
 
       - name: Derive baseline and list the three verified assets

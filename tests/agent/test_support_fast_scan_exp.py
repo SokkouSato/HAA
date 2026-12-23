@@ -78,12 +78,19 @@ def _paste_portrait(canvas: Image.Image, rel_path: str, x: int, y: int, size: in
     return True
 
 
+def _has_font(font_name: str) -> bool:
+    return (Path("C:/Windows/Fonts") / font_name).is_file()
+
+
 def _build_support_page(
     cards_spec: list[dict],
     *,
     y_offset: int = 0,
     font_name: str = "arialbd.ttf",
     info_mode: int = 2,
+    atk_label: str = "ATK",
+    ar_label: str = "AR Lv",
+    label_font_name: str | None = None,
 ) -> np.ndarray:
     """Render a high-fidelity 1280x720 Housamo Info-1 or Info-2 support list page (BGR uint8)."""
     img = Image.new("RGB", (1280, 720), (19, 27, 40))
@@ -92,7 +99,7 @@ def _build_support_page(
     draw.rectangle([0, 0, 1280, 162], fill=(28, 39, 58))
     draw.rectangle([0, 162, 1280, 165], fill=(70, 95, 130))
 
-    f_lbl = _load_font(font_name, 20)
+    f_lbl = _load_font(label_font_name or font_name, 19 if label_font_name else 20)
     f_val = _load_font(font_name, 23)
     f_small = _load_font("arialbd.ttf", 18)
     f_rank = _load_font("arialbd.ttf", 28)
@@ -147,7 +154,7 @@ def _build_support_page(
                 (12, "Level", lv_str),
                 (42, "Skill Lv", str(spec.get("skill_text", "100"))),
                 (72, "S.A. Lv", str(spec.get("sa_text", spec.get("S.A.Lv", 100)))),
-                (102, "AR Lv", str(spec.get("ar_lv_text", spec.get("AR_Lv", 100)))),
+                (102, ar_label, str(spec.get("ar_lv_text", spec.get("AR_Lv", 100)))),
             )
         else:
             sk_str = str(spec.get("skill_text", "100/1"))
@@ -157,7 +164,7 @@ def _build_support_page(
                 (12, "Level", lv_str),
                 (42, "Skill/S.A.Lv", sk_str),
                 (72, "HP", hp_str),
-                (102, "ATK", atk_str),
+                (102, atk_label, atk_str),
             )
         for dy, lbl, val in row_defs:
             ly = ctop + dy
@@ -886,3 +893,153 @@ def test_hack3_enrich_cards_uses_v2_avatar_zero_traversematch_and_safe_fallback(
     assert ctx.run_recognition.call_count == 1
     assert ctx.run_recognition.call_args[0][0] == "TraverseMatch"
     print("[Exp-4/Hack-3] v2 avatar+AR enrichment 0 TraverseMatch + safe fallbacks OK")
+
+
+def test_single_mega_batch_recognize_batch_bgr_call_count():
+    """Verify 3-card Info-2 and Info-1 scans invoke engine.recognize_batch_bgr exactly ONCE (mega-batch)."""
+    info2_spec = [
+        {"player": "P1", "Level": 85, "HP": 11240, "ATK": 12568},
+        {"player": "P2", "Level": 65, "HP": 6840, "ATK": 5420},
+        {"player": "P3", "Level": 80, "HP": 12136, "ATK": 10854},
+    ]
+    info1_spec = [
+        {"player": "P1", "Level": 85, "S.A.Lv": 100, "AR_Lv": 100},
+        {"player": "P2", "Level": 70, "S.A.Lv": 100, "AR_Lv": 25},
+        {"player": "P3", "Level": 80, "S.A.Lv": 100, "AR_Lv": 1},
+    ]
+    page2 = _build_support_page(info2_spec, info_mode=2)
+    page1 = _build_support_page(info1_spec, info_mode=1)
+
+    class _MockBatchEngine:
+        def __init__(self, responses):
+            self._responses = responses
+            self.calls = []
+
+        def recognize_batch_bgr(self, crops, width=96, digit_only=True):
+            self.calls.append((len(crops), width, digit_only))
+            return list(self._responses)
+
+    eng2_full = _MockBatchEngine(
+        [("12568", 0.99), ("5420", 0.99), ("10854", 0.99), ("11240", 0.99), ("6840", 0.99), ("12136", 0.99),
+         ("85/85", 0.99), ("65/65", 0.99), ("80/80", 0.99), ("ATK", 0.99)]
+    )
+    r2_full = sfs.scan_page_numbers_fast(page2, engine=eng2_full, read_level=True)
+    assert not r2_full["fallback_required"] and len(r2_full["cards"]) == 3
+    assert eng2_full.calls == [(10, 80, False)]
+
+    eng2_nolv = _MockBatchEngine(
+        [("12568", 0.99), ("5420", 0.99), ("10854", 0.99), ("11240", 0.99), ("6840", 0.99), ("12136", 0.99), ("ATK", 0.99)]
+    )
+    r2_nolv = sfs.scan_page_numbers_fast(page2, engine=eng2_nolv, read_level=False)
+    assert not r2_nolv["fallback_required"] and len(r2_nolv["cards"]) == 3
+    assert eng2_nolv.calls == [(7, 80, False)]
+
+    eng1_full = _MockBatchEngine(
+        [("100", 0.99), ("25", 0.99), ("1", 0.99), ("85/85", 0.99), ("70/70", 0.99), ("80/80", 0.99), ("AR Lv", 0.99)]
+    )
+    r1_full = sfs.scan_page_info1_fast(page1, engine=eng1_full, read_level=True)
+    assert not r1_full["fallback_required"] and len(r1_full["cards"]) == 3
+    assert eng1_full.calls == [(7, 80, False)]
+
+    eng1_nolv = _MockBatchEngine([("100", 0.99), ("25", 0.99), ("1", 0.99), ("AR Lv", 0.99)])
+    r1_nolv = sfs.scan_page_info1_fast(page1, engine=eng1_nolv, read_level=False)
+    assert not r1_nolv["fallback_required"] and len(r1_nolv["cards"]) == 3
+    assert eng1_nolv.calls == [(4, 80, False)]
+
+    if sfs.is_tiny_ocr_available():
+        with tiny.TinyOcrEngine() as eng:
+            orig_batch = eng.recognize_batch_bgr
+            spy_calls = []
+
+            def _spy(crops, width=96, digit_only=True):
+                spy_calls.append((len(crops), width, digit_only))
+                return orig_batch(crops, width=width, digit_only=digit_only)
+
+            eng.recognize_batch_bgr = _spy
+            res2 = sfs.scan_page_numbers_fast(page2, engine=eng)
+            assert not res2["fallback_required"] and [c["ATK"] for c in res2["cards"]] == [12568, 5420, 10854]
+            assert spy_calls == [(10, 80, False)]
+
+            spy_calls.clear()
+            res1 = sfs.scan_page_info1_fast(page1, engine=eng)
+            assert not res1["fallback_required"] and [c["AR_Lv"] for c in res1["cards"]] == [100, 25, 1]
+            assert spy_calls == [(7, 80, False)]
+    print("[Exp-5/MegaBatch] Info-2 (10 crops) & Info-1 (7 crops) single recognize_batch_bgr call OK")
+
+
+def test_multiserver_label_guard_and_info1_info2_mutual_rejection():
+    """Verify CHS/TW/JP/EN label gates: info1 100/100 rejected across servers; AR+Lv accepted for AR_Lv."""
+    info2_spec = [
+        {"player": "P1", "Level": 85, "HP": 11240, "ATK": 12568},
+        {"player": "P2", "Level": 65, "HP": 6840, "ATK": 5420},
+        {"player": "P3", "Level": 80, "HP": 12136, "ATK": 10854},
+    ]
+    info1_spec = [
+        {"player": "MaxedAR", "Level": 85, "S.A.Lv": 100, "AR_Lv": 100},
+        {"player": "MidAR", "Level": 70, "S.A.Lv": 100, "AR_Lv": 25},
+        {"player": "LowAR", "Level": 80, "S.A.Lv": 100, "AR_Lv": 1},
+    ]
+    page2 = _build_support_page(info2_spec, info_mode=2)
+    page1 = _build_support_page(info1_spec, info_mode=1)
+
+    class _LblEngine:
+        def __init__(self, values, lbl_text, lbl_conf=0.95):
+            self._values = values
+            self._lbl = (lbl_text, lbl_conf)
+
+        def recognize_batch_bgr(self, crops, width=96, digit_only=True):
+            assert len(crops) == len(self._values) + 1
+            return list(self._values) + [self._lbl]
+
+    i2_vals = [("12568", 0.99), ("5420", 0.99), ("10854", 0.99), ("11240", 0.99), ("6840", 0.99), ("12136", 0.99),
+               ("85/85", 0.99), ("65/65", 0.99), ("80/80", 0.99)]
+    i1_vals = [("100", 0.99), ("25", 0.99), ("1", 0.99), ("85/85", 0.99), ("70/70", 0.99), ("80/80", 0.99)]
+    i1_100_as_i2 = [("100", 0.99)] * 6 + [("85/85", 0.99), ("70/70", 0.99), ("80/80", 0.99)]
+
+    info2_labels = ("ATK", "atk", "Atk", "攻击", "攻击力", "攻撃", "攻撃力", "攻擊", "攻擊力")
+    info1_labels = ("AR Lv", "AR Lv.", "ARLv", "AR Level", "AR 等级", "AR等级", "AR 等級", "AR等級")
+    non_ar_lv_labels = ("ATK", "攻击", "攻撃", "攻擊", "HP", "Level", "S.A. Lv", "AR", "")
+
+    for lbl in info2_labels:
+        res = sfs.scan_page_numbers_fast(page2, engine=_LblEngine(i2_vals, lbl))
+        assert not res["fallback_required"], f"Info-2 rejected valid label {lbl!r}: {res}"
+        bad = sfs.scan_page_info1_fast(page2, engine=_LblEngine(i1_vals, lbl))
+        assert bad["fallback_required"] and "not_info1_label" in bad["reason"], f"Info-1 accepted {lbl!r}"
+
+    for lbl in info1_labels:
+        res = sfs.scan_page_info1_fast(page1, engine=_LblEngine(i1_vals, lbl))
+        assert not res["fallback_required"] and [c["AR_Lv"] for c in res["cards"]] == [100, 25, 1], f"{lbl!r}: {res}"
+        bad = sfs.scan_page_numbers_fast(page1, engine=_LblEngine(i1_100_as_i2, lbl))
+        assert bad["fallback_required"] and "not_info2_label" in bad["reason"], f"Info-2 accepted {lbl!r}"
+
+    for lbl in non_ar_lv_labels:
+        bad = sfs.scan_page_info1_fast(page1, engine=_LblEngine(i1_vals, lbl))
+        assert bad["fallback_required"] and "not_info1_label" in bad["reason"], f"Info-1 accepted {lbl!r}"
+
+    if sfs.is_tiny_ocr_available():
+        with tiny.TinyOcrEngine() as eng:
+            # Real Tiny OCR checks on rendered multi-server canvases (with graceful CJK font skip for CI)
+            i2_cases = [("arialbd.ttf", "ATK"), ("arialbd.ttf", "atk")]
+            if _has_font("msyhbd.ttc"):
+                i2_cases.append(("msyhbd.ttc", "攻击力"))
+            if _has_font("meiryob.ttc"):
+                i2_cases.append(("meiryob.ttc", "攻撃"))
+            for fn, lbl in i2_cases:
+                p_i2 = _build_support_page(info2_spec, info_mode=2, atk_label=lbl, label_font_name=fn)
+                r2 = sfs.scan_page_numbers_fast(p_i2, engine=eng)
+                assert not r2["fallback_required"], f"Real TinyOCR Info-2 failed on {fn}/{lbl!r}: {r2}"
+                assert [c["ATK"] for c in r2["cards"]] == [12568, 5420, 10854]
+
+            i1_cases = [("arialbd.ttf", "AR Lv")]
+            if _has_font("msyhbd.ttc"):
+                i1_cases.extend([("msyhbd.ttc", "AR 等级"), ("msyhbd.ttc", "AR 等級")])
+            if _has_font("meiryob.ttc"):
+                i1_cases.append(("meiryob.ttc", "AR Lv"))
+            for fn, lbl in i1_cases:
+                p_i1 = _build_support_page(info1_spec, info_mode=1, ar_label=lbl, label_font_name=fn)
+                bad_100 = sfs.scan_page_numbers_fast(p_i1, engine=eng)
+                assert bad_100["fallback_required"] and "not_info2_label" in bad_100["reason"], f"{fn}/{lbl!r}: {bad_100}"
+                r1 = sfs.scan_page_info1_fast(p_i1, engine=eng)
+                assert not r1["fallback_required"], f"Real TinyOCR Info-1 failed on {fn}/{lbl!r}: {r1}"
+                assert [(c["Level"], c["AR_Lv"]) for c in r1["cards"]] == [(85, 100), (70, 25), (80, 1)]
+    print("[Exp-5/MultiServer] 4-server label gates & info1/info2 mutual rejection OK")
