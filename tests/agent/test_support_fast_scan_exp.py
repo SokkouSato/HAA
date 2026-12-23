@@ -925,26 +925,26 @@ def test_single_mega_batch_recognize_batch_bgr_call_count():
     )
     r2_full = sfs.scan_page_numbers_fast(page2, engine=eng2_full, read_level=True)
     assert not r2_full["fallback_required"] and len(r2_full["cards"]) == 3
-    assert eng2_full.calls == [(10, 80, False)]
+    assert eng2_full.calls == [(10, [80] * 9 + [64], [True] * 6 + [False] * 4)]
 
     eng2_nolv = _MockBatchEngine(
         [("12568", 0.99), ("5420", 0.99), ("10854", 0.99), ("11240", 0.99), ("6840", 0.99), ("12136", 0.99), ("ATK", 0.99)]
     )
     r2_nolv = sfs.scan_page_numbers_fast(page2, engine=eng2_nolv, read_level=False)
     assert not r2_nolv["fallback_required"] and len(r2_nolv["cards"]) == 3
-    assert eng2_nolv.calls == [(7, 80, False)]
+    assert eng2_nolv.calls == [(7, [80] * 6 + [64], [True] * 6 + [False])]
 
     eng1_full = _MockBatchEngine(
         [("100", 0.99), ("25", 0.99), ("1", 0.99), ("85/85", 0.99), ("70/70", 0.99), ("80/80", 0.99), ("AR Lv", 0.99)]
     )
     r1_full = sfs.scan_page_info1_fast(page1, engine=eng1_full, read_level=True)
     assert not r1_full["fallback_required"] and len(r1_full["cards"]) == 3
-    assert eng1_full.calls == [(7, 80, False)]
+    assert eng1_full.calls == [(7, [80] * 6 + [64], [False] * 7)]
 
     eng1_nolv = _MockBatchEngine([("100", 0.99), ("25", 0.99), ("1", 0.99), ("AR Lv", 0.99)])
     r1_nolv = sfs.scan_page_info1_fast(page1, engine=eng1_nolv, read_level=False)
     assert not r1_nolv["fallback_required"] and len(r1_nolv["cards"]) == 3
-    assert eng1_nolv.calls == [(4, 80, False)]
+    assert eng1_nolv.calls == [(4, [80] * 3 + [64], [False] * 4)]
 
     if sfs.is_tiny_ocr_available():
         with tiny.TinyOcrEngine() as eng:
@@ -958,13 +958,13 @@ def test_single_mega_batch_recognize_batch_bgr_call_count():
             eng.recognize_batch_bgr = _spy
             res2 = sfs.scan_page_numbers_fast(page2, engine=eng)
             assert not res2["fallback_required"] and [c["ATK"] for c in res2["cards"]] == [12568, 5420, 10854]
-            assert spy_calls == [(10, 80, False)]
+            assert spy_calls == [(10, [80] * 9 + [64], [True] * 6 + [False] * 4)]
 
             spy_calls.clear()
             res1 = sfs.scan_page_info1_fast(page1, engine=eng)
             assert not res1["fallback_required"] and [c["AR_Lv"] for c in res1["cards"]] == [100, 25, 1]
-            assert spy_calls == [(7, 80, False)]
-    print("[Exp-5/MegaBatch] Info-2 (10 crops) & Info-1 (7 crops) single recognize_batch_bgr call OK")
+            assert spy_calls == [(7, [80] * 6 + [64], [False] * 7)]
+    print("[Exp-6/MegaBatchEx] Info-2 (10 crops) & Info-1 (7 crops) single heterogeneous recognize_batch_bgr call OK")
 
 
 def test_multiserver_label_guard_and_info1_info2_mutual_rejection():
@@ -1043,3 +1043,35 @@ def test_multiserver_label_guard_and_info1_info2_mutual_rejection():
                 assert not r1["fallback_required"], f"Real TinyOCR Info-1 failed on {fn}/{lbl!r}: {r1}"
                 assert [(c["Level"], c["AR_Lv"]) for c in r1["cards"]] == [(85, 100), (70, 25), (80, 1)]
     print("[Exp-5/MultiServer] 4-server label gates & info1/info2 mutual rejection OK")
+
+
+def test_72_cross_font_confusable_digits_zero_error():
+    """Hard gate: 24 confusable 4-5 digit numbers x 3 fonts (72 samples) via heterogeneous batch == 0/72 errors."""
+    _require_tiny_ocr()
+    confusable_24 = [
+        "10854", "8750", "10000", "9999", "12001", "7854", "7105", "10500",
+        "8892", "9627", "15841", "6210", "8123", "7023", "11111", "12480",
+        "8704", "10201", "9000", "10486", "7777", "8659", "12893", "8166",
+    ]
+    fonts = ["arialbd.ttf", "msyhbd.ttc", "meiryob.ttc"]
+    crops: list[np.ndarray] = []
+    expected: list[tuple[str, str]] = []
+    for fontname in fonts:
+        for ix, num in enumerate(confusable_24):
+            font = _load_font(fontname, 19 + ix % 6)
+            img = Image.new("RGB", (106, 41), (43, 71, 101))
+            ImageDraw.Draw(img).text((8, 21), num, font=font, anchor="lm", fill="#fffcec")
+            bgr = np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+            chk = sfs.check_crop_not_truncated(bgr)
+            assert chk["ok"] and not chk["truncated"], f"False reject on {num} ({fontname})"
+            crops.append(chk["tight_crop"])
+            expected.append((num, fontname))
+
+    errors: list[tuple[str, str, str, float]] = []
+    with tiny.TinyOcrEngine() as eng:
+        out = eng.recognize_batch_bgr(crops, width=[80] * len(crops), digit_only=[True] * len(crops))
+    for (txt, conf), (num, fontname) in zip(out, expected):
+        if txt != num or conf < 0.70:
+            errors.append((num, fontname, txt, round(conf, 4)))
+    print(f"[Exp-6/CrossFont72] errors={len(errors)}/72")
+    assert len(errors) == 0, f"Cross-font confusable digit errors: {errors}"

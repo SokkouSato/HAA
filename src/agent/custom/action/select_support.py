@@ -59,51 +59,16 @@ except (ImportError, ModuleNotFoundError):
     resource_repo = None
 
 
-def _load_perf_telemetry():
-    try:
-        from utils import perf_telemetry as _pt
-        return _pt
-    except (ImportError, ModuleNotFoundError):
-        pass
-    import sys as _sys
-    for _mod_name in ("utils.perf_telemetry", "perf_telemetry"):
-        _existing = _sys.modules.get(_mod_name)
-        if _existing is not None:
-            return _existing
-    try:
-        import importlib.util as _ilu_pt
-        from pathlib import Path as _Path_pt
-        _pt_path = _Path_pt(__file__).resolve().parents[2] / "utils" / "perf_telemetry.py"
-        if _pt_path.is_file():
-            _pt_spec = _ilu_pt.spec_from_file_location("utils.perf_telemetry", _pt_path)
-            if _pt_spec is not None and _pt_spec.loader is not None:
-                _pt_mod = _ilu_pt.module_from_spec(_pt_spec)
-                _sys.modules["utils.perf_telemetry"] = _pt_mod
-                _pt_spec.loader.exec_module(_pt_mod)
-                return _pt_mod
-    except Exception:
-        pass
-    return None
+try:
+    from utils import perf_telemetry as _pt
+    _perf_span = getattr(_pt, "safe_span", None) or _pt.span
+except Exception:
+    class _NoopSpan:
+        def set(self, **_kw): return self
+        def __enter__(self): return self
+        def __exit__(self, *_a): return False
 
-
-perf_telemetry = _load_perf_telemetry()
-
-
-class _NoopSpan:
-    def set(self, **_kwargs):
-        return self
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        return False
-
-
-def _perf_span(stage: str, *, backend: str = "", **meta):
-    if perf_telemetry is not None:
-        return perf_telemetry.span(stage, backend=backend, **meta)
-    return _NoopSpan()
+    def _perf_span(*_a, **_kw): return _NoopSpan()
 
 
 _METRIC_KEYS = (

@@ -311,11 +311,69 @@ def test_recognize_batch_bgr_parity_mixed_rejection_and_chunking():
             else:
                 assert conf == 0.0
 
-        # Batch > MAX_BATCH (8 boxes) auto-chunks transparently
-        eight_nums = ["10854", "8750", "10000", "9999", "12001", "7854", "7105", "10500"]
-        eight_res = eng.recognize_batch_bgr([_render_bgr(n) for n in eight_nums], width=96, digit_only=True)
-        assert [t for t, _ in eight_res] == eight_nums
-        assert all(c > 0.90 for _, c in eight_res)
+        # Batch > MAX_BATCH (18 boxes) auto-chunks transparently across MAX_BATCH=16 boundary
+        eighteen_nums = [
+            "10854", "8750", "10000", "9999", "12001", "7854", "7105", "10500", "12568",
+            "8892", "9627", "15841", "6210", "8123", "7023", "11111", "12480", "8704",
+        ]
+        eighteen_res = eng.recognize_batch_bgr([_render_bgr(n) for n in eighteen_nums], width=96, digit_only=True)
+        assert [t for t, _ in eighteen_res] == eighteen_nums
+        assert all(c > 0.90 for _, c in eighteen_res)
+
+
+def test_recognize_batch_bgr_ex_heterogeneous_widths_digit_mask_and_bounds():
+    _require_tiny_assets()
+    has_cjk = _find_cjk_font("msyhbd.ttc") is not None
+    wide_txt = "助战选择" if has_cjk else "NO MEMBER"
+    wide_fnt = "msyhbd.ttc" if has_cjk else "arialbd.ttf"
+    specs = [
+        ("12568", "arialbd.ttf", 80, True, "12568"),
+        ("ATK", "arialbd.ttf", 64, True, ""),       # rejected by digit_mask bit 1
+        ("85/85", "arialbd.ttf", 80, False, "85/85"),
+        ("11111", "arialbd.ttf", 80, True, "11111"),
+        ("ATK", "arialbd.ttf", 64, False, "ATK"),   # allowed when digit_mask bit 4 == 0
+        ("NO MEMBER", "arialbd.ttf", 160, False, "NO MEMBER"),
+        (wide_txt, wide_fnt, 256, False, wide_txt),
+        ("Lv.80", "arialbd.ttf", 96, True, ""),     # rejected by digit_mask bit 7
+        ("10000", "arialbd.ttf", 80, True, "10000"),
+        ("72/72", "arialbd.ttf", 80, False, "72/72"),
+    ]
+    crops = [_render_bgr(txt, fnt) for txt, fnt, _, _, _ in specs]
+    widths = [w for _, _, w, _, _ in specs]
+    dflags = [d for _, _, _, d, _ in specs]
+
+    with tiny.TinyOcrEngine(DLL_PATH, FP16_PATH, max_w=96) as eng:
+        assert eng._has_batch_ex is True
+        singles = [eng.recognize_bgr(c, width=w, digit_only=d) for c, w, d in zip(crops, widths, dflags)]
+        batched = eng.recognize_batch_bgr(crops, width=widths, digit_only=dflags)
+        assert len(batched) == len(specs)
+        for (ts, cs), (tb, cb), (_, _, _, _, exp) in zip(singles, batched, specs):
+            assert ts == tb == exp
+            assert abs(cs - cb) < 1e-6
+
+        # Auto per-crop widths (width=None) with mixed digit_only flags
+        auto_res = eng.recognize_batch_bgr(crops[:5], width=None, digit_only=dflags[:5])
+        assert [t for t, _ in auto_res] == [exp for _, _, _, _, exp in specs[:5]]
+
+        # Validation errors on mismatched lengths or bad widths
+        with pytest.raises(ValueError):
+            eng.recognize_batch_bgr(crops[:3], width=[80, 80], digit_only=True)
+        with pytest.raises(ValueError):
+            eng.recognize_batch_bgr(crops[:3], width=[80, 80, 80], digit_only=[True, False])
+        with pytest.raises(ValueError):
+            eng.recognize_batch_bgr(crops[:2], width=[80, 100], digit_only=True)
+
+        # Direct C-API boundary checks for tiny_run_batch_bgr_ex
+        rc_null = eng._lib.tiny_run_batch_bgr_ex(
+            eng._handle, 1, None, eng._batch_hs, eng._batch_ws, eng._batch_strides,
+            eng._batch_out_ws, ct.c_uint32(0), eng._ids.ctypes.data, eng._conf.ctypes.data, eng._batch_rc,
+        )
+        assert rc_null == tiny.RC_INVALID_ARG
+        rc_bad_b = eng._lib.tiny_run_batch_bgr_ex(
+            eng._handle, tiny.MAX_BATCH + 1, eng._batch_ptrs, eng._batch_hs, eng._batch_ws, eng._batch_strides,
+            eng._batch_out_ws, ct.c_uint32(0), eng._ids.ctypes.data, eng._conf.ctypes.data, eng._batch_rc,
+        )
+        assert rc_bad_b == tiny.RC_INVALID_ARG
 
 
 def test_digit_only_rejects_non_digits_without_shrinking_softmax():

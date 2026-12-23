@@ -302,7 +302,7 @@
     "glashtyn:01": "character/glashtyn/01/default/icon_glashtyn01.png",
     "glashtyn:02": "character/glashtyn/02/default/icon_glashtyn02.png",
     "goblin:dark": "character/goblin/dark/default/icon_goblindark01.png",
-    "goblin:evil": "character/goblin/evil/default/icon_goblinevil01.png",
+    "goblin:evil": "character/goblin/evil/skin1/icon_goblinevil01_skin1.png",
     "goblin:fire": "character/goblin/fire/default/icon_goblinfire01.png",
     "goblin:light": "character/goblin/light/default/icon_goblinlight01.png",
     "goblin:water": "character/goblin/water/default/icon_goblinwater01.png",

@@ -17,6 +17,7 @@ from collections import deque
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -233,9 +234,32 @@ class _Span:
         return False
 
 
+class _NoopSpan:
+    """No-op span returned by `safe_span()` if telemetry setup fails."""
+
+    __slots__ = ()
+
+    def set(self, **_kwargs: Any) -> "_NoopSpan":
+        return self
+
+    def __enter__(self) -> "_NoopSpan":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+        return False
+
+
 def span(stage: str, *, backend: str = "", **meta: Any) -> _Span:
     """Context manager measuring elapsed milliseconds for a named stage."""
     return _Span(stage, backend=backend, meta=meta)
+
+
+def safe_span(stage: str, *, backend: str = "", **meta: Any) -> _Span | _NoopSpan:
+    """Never-raising wrapper around `span()` for one-line caller integration."""
+    try:
+        return span(stage, backend=backend, **meta)
+    except Exception:
+        return _NoopSpan()
 
 
 def get_recent_events(
@@ -312,6 +336,71 @@ def summarize() -> dict[str, dict[str, Any]]:
         return summary
     except Exception:
         return {}
+
+
+def _encode_bounded_summary(summary: dict[str, dict[str, Any]], max_bytes: int) -> bytes:
+    """Serialize summary compactly and trim lowest-count entries if exceeding max_bytes."""
+    raw = json.dumps(summary, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+    if len(raw) <= max_bytes:
+        return raw
+
+    ordered = sorted(
+        summary.items(),
+        key=lambda item: (-int(item[1].get("count", 0)), -float(item[1].get("max_ms", 0.0)), item[0]),
+    )
+    bounded: dict[str, dict[str, Any]] = {}
+    for key, val in ordered:
+        candidate = dict(bounded)
+        candidate[key] = val
+        encoded = json.dumps(candidate, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+        if len(encoded) <= max_bytes:
+            bounded = candidate
+        elif bounded:
+            break
+    if not bounded:
+        return b"{}"
+    return json.dumps(bounded, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def write_summary_json(path: str | os.PathLike[str], *, max_bytes: int = 4096) -> bool:
+    """Atomically write compact `summarize()` JSON strictly bounded within `max_bytes`."""
+    tmp_path: str | None = None
+    try:
+        limit = int(max_bytes)
+        if limit < 2:
+            return False
+        target = os.fspath(path)
+        if not target:
+            return False
+        parent = os.path.dirname(os.path.abspath(target))
+        if parent and not os.path.exists(parent):
+            os.makedirs(parent, exist_ok=True)
+
+        payload = _encode_bounded_summary(summarize(), limit)
+        if len(payload) > limit:
+            payload = b"{}"
+
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=parent or ".",
+            prefix=".perf_summary_",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = fh.name
+            fh.write(payload)
+            fh.flush()
+        os.replace(tmp_path, target)
+        tmp_path = None
+        return True
+    except Exception:
+        return False
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
 
 
 def reset() -> None:

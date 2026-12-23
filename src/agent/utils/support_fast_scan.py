@@ -33,7 +33,8 @@ def _edge_ink(crop: np.ndarray):
     """Divider-aware NumPy foreground contrast profile + L4/R4/T1/B1 edge-touch check."""
     sub = crop[::4, ::6].reshape(-1, 3)
     bg = np.partition(sub, sub.shape[0] // 2, axis=0)[sub.shape[0] // 2].astype(np.int16)
-    fg = np.max(np.abs(crop.astype(np.int16) - bg), axis=2)
+    diff = crop.astype(np.int16); diff -= bg; np.abs(diff, out=diff)
+    fg = diff.max(axis=2)
     valid = np.flatnonzero((fg <= 32).sum(axis=1) > (fg.shape[1] // 2))
     if valid.size < 6:
         return True, True, True, True, -1, 42.0, fg.max(axis=0), fg, bg, crop, 0, 0
@@ -144,15 +145,17 @@ def _is_info1_label(label: str) -> bool:
     low = str(label or "").strip().lower()
     return "ar" in low and any(k in low for k in ("lv", "level", "等", "级", "級", "ly", "li"))
 
-def _run_ocr(engine: Any, crops: list[np.ndarray], *, width: int = 96, digit_only: bool = True) -> list[tuple[str, float]]:
+def _run_ocr(engine: Any, crops: list[np.ndarray], *, width: int | list[int] = 96, digit_only: bool | list[bool] = True) -> list[tuple[str, float]]:
     if not crops: return []
     if hasattr(engine, "recognize_batch_bgr"):
         return engine.recognize_batch_bgr(crops, width=width, digit_only=digit_only)
     fn = getattr(engine, "recognize_bgr", None) or getattr(engine, "recognize")
-    return [fn(c, width=width, digit_only=digit_only) for c in crops]
+    ws = [width] * len(crops) if isinstance(width, int) else list(width)
+    ds = [digit_only] * len(crops) if isinstance(digit_only, bool) else list(digit_only)
+    return [fn(c, width=w, digit_only=d) for c, w, d in zip(crops, ws, ds)]
 
 def _scan_mega_batch(
-    bgr: np.ndarray, engine: Any, keys: tuple[str, ...], lbl_key: str, lbl_fn: Any, lbl_err: str, min_conf: float
+    bgr: np.ndarray, engine: Any, keys: tuple[str, ...], digit_keys: tuple[str, ...], lbl_key: str, lbl_fn: Any, lbl_err: str, min_conf: float
 ) -> tuple[list[dict[str, Any]], list[tuple[str, float]], dict[str, float], dict[str, Any] | None]:
     t0, rows = time.perf_counter(), locate_card_rows_fast(bgr)
     t_loc = time.perf_counter(); loc_ms = round((t_loc - t0) * 1e3, 3)
@@ -173,7 +176,13 @@ def _scan_mega_batch(
     if engine is None:
         return [], [], {}, fail("tiny_dll_unavailable", {"locate": loc_ms, "ink": ink_ms, "ocr": 0.0, "total": round((t_ink - t0) * 1e3, 3)})
     _, y4, _, h4 = rows[0][lbl_key]
-    out = _run_ocr(engine, [c for k in keys for c in buckets[k]] + [bgr[y4 : y4 + h4, LBL_X0:LBL_X1]], width=80, digit_only=False)
+    lbl_raw = bgr[y4 : y4 + h4, LBL_X0:LBL_X1]
+    _, _, _, _, lpk, lthr, lcol, _, _, lcc, _, _ = _edge_ink(lbl_raw)
+    lbl_crop = _tighten_x(lcc, lcol, lthr) if lpk >= 40 else lbl_raw
+    crops = [c for k in keys for c in buckets[k]] + [lbl_crop]
+    widths = [80] * (len(crops) - 1) + [64]
+    dflags = [k in digit_keys for k in keys for _ in buckets[k]] + [False]
+    out = _run_ocr(engine, crops, width=widths, digit_only=dflags)
     t_ocr = time.perf_counter(); timings = {"locate": loc_ms, "ink": ink_ms, "ocr": round((t_ocr - t_ink) * 1e3, 3), "total": round((t_ocr - t0) * 1e3, 3)}
     lbl_t, lbl_c = out[-1]
     if not lbl_fn(lbl_t) or lbl_c < min(min_conf, 0.50):
@@ -181,9 +190,9 @@ def _scan_mega_batch(
     return rows, out[:-1], timings, None
 
 def scan_page_numbers_fast(bgr: np.ndarray, engine: Any = None, *, read_level: bool = True, min_conf: float = 0.70) -> dict[str, Any]:
-    """Row locate -> ink truncation check -> single mega-batch Tiny DLL read + info2 label guard."""
+    """Row locate -> ink truncation check -> single heterogeneous Tiny DLL mega-batch + info2 label guard."""
     keys = ("atk_box", "hp_box", "lv_box") if read_level else ("atk_box", "hp_box")
-    rows, out, timings, err = _scan_mega_batch(bgr, engine, keys, "atk_box", _is_info2_label, "not_info2_label", min_conf)
+    rows, out, timings, err = _scan_mega_batch(bgr, engine, keys, ("atk_box", "hp_box"), "atk_box", _is_info2_label, "not_info2_label", min_conf)
     if err is not None: return err
     n, cards = len(rows), []
     for i, row in enumerate(rows):
@@ -204,7 +213,7 @@ def scan_page_numbers_fast(bgr: np.ndarray, engine: Any = None, *, read_level: b
 def scan_page_info1_fast(bgr: np.ndarray, engine: Any = None, *, read_level: bool = True, min_conf: float = 0.70) -> dict[str, Any]:
     """Hack-2: Zero-det Info-1 fast reader for row-4 AR_Lv (+ optional Level) with AR label verification."""
     keys = ("ar_lv_box", "lv_box") if read_level else ("ar_lv_box",)
-    rows, out, timings, err = _scan_mega_batch(bgr, engine, keys, "ar_lv_box", _is_info1_label, "not_info1_label", min_conf)
+    rows, out, timings, err = _scan_mega_batch(bgr, engine, keys, (), "ar_lv_box", _is_info1_label, "not_info1_label", min_conf)
     if err is not None: return err
     n, cards = len(rows), []
     for i, row in enumerate(rows):

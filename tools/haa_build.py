@@ -1045,7 +1045,7 @@ def _convert_png_to_jpeg(src_png: Path, dst_jpg: Path, *, quality: int = LEAN_AV
             rgb = im.copy()
         else:
             rgb = im.convert("RGB")
-        rgb.save(dst_jpg, format="JPEG", quality=quality, optimize=True)
+        rgb.save(dst_jpg, format="JPEG", quality=quality, optimize=True, progressive=False, subsampling=2)
     return before_bytes, dst_jpg.stat().st_size
 
 

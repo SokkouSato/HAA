@@ -183,7 +183,7 @@ def test_real_repo_assets_end_to_end_and_zero_residue():
         measure_python=False,
     )
     base = result["baseline"]
-    assert base["files"] >= 4556  # 4,556 baseline (+ optional avatar_descriptors_v2.npz in worktree)
+    assert base["files"] >= 4547  # 4,547 clean baseline (+ optional avatar_descriptors_v2.npz in worktree)
 
     keep_all = result["strategies"]["keep-all-skins-jpg"]
     npz_idx = result["strategies"]["npz-indexed-skins"]
@@ -196,9 +196,8 @@ def test_real_repo_assets_end_to_end_and_zero_residue():
         assert val["corrupt"] == []
         assert val["too_small"] == []
         assert val["remaining_anomalies"] == []
-        assert len(strat["meta"]["excluded_anomalies"]) == 9  # 1 small (36x25) + 8 numbered evil diffs
-        assert len(strat["meta"]["replacements"]) == 1
-        assert strat["meta"]["replacements"][0]["key"] == "goblin:evil"
+        assert strat["meta"]["excluded_anomalies"] == []
+        assert strat["meta"]["replacements"] == []
         assert strat["meta"]["ocr"]["applied"] is True
         assert strat["meta"]["ocr"]["cleared_servers"] == ["resource_en", "resource_jp", "resource_tw"]
         assert strat["zip_mib"] < base["zip_mib"] * 0.55
@@ -645,7 +644,9 @@ def test_haa_build_stage_assets_lean_jpg_avatars_tempdir():
                 im.verify()
             with Image.open(jpg_file) as im:
                 im.load()
+                assert im.format == "JPEG"
                 assert im.mode == "RGB"
+                assert not im.info.get("progressive"), f"Expected baseline non-progressive JPEG: {rel}"
 
         # UI templates and assets/icon.png remain lossless PNG byte-for-byte
         for ui_rel in (
@@ -725,6 +726,16 @@ def test_haa_build_stage_assets_lean_jpg_avatars_real_repo_tempdir():
         lean_ar_jpgs = [p for p in (lean_img / "ar").rglob("*.jpg") if p.is_file()]
         assert len(lean_char_jpgs) == expected_char_count
         assert len(lean_ar_jpgs) == expected_ar_count
+        assert len(lean_char_jpgs) == 4091
+        assert len(lean_ar_jpgs) == 294
+
+        # Verify every converted .jpg is baseline non-progressive JPEG and >= 64px (zero <64px corrupt icons)
+        for jpg_file in lean_char_jpgs + lean_ar_jpgs:
+            with Image.open(jpg_file) as im:
+                assert im.format == "JPEG"
+                assert im.mode == "RGB"
+                assert not im.info.get("progressive"), f"Expected baseline non-progressive JPEG: {jpg_file}"
+                assert min(im.size) >= 64, f"Unexpected <64px avatar JPEG: {jpg_file} ({im.size})"
 
         # UI templates and icon.png remain untouched lossless PNG
         assert hashlib.sha256((lean_staged / "icon.png").read_bytes()).hexdigest() == hashlib.sha256(
@@ -750,6 +761,7 @@ def test_haa_build_stage_assets_lean_jpg_avatars_real_repo_tempdir():
         cat_text = cat_bytes.decode("utf-8")
         assert ".jpg.png" not in cat_text
         cat_data = json.loads(cat_text)
+        assert cat_data["characters"]["goblin:evil"] == "character/goblin/evil/skin1/icon_goblinevil01_skin1.jpg"
         for rel in cat_data["characters"].values():
             assert rel.endswith(".jpg")
             assert (lean_img / Path(*rel.split("/"))).is_file()

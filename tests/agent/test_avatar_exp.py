@@ -323,16 +323,44 @@ class AvatarExp2Tests(unittest.TestCase):
             )
 
         tpl_set = set(v2["char_templates"])
-        # 1) All 8 post-numeric-id evil eye-diff overlays excluded & rejected when queried
+        # 1) All 8 post-numeric-id evil eye-diff overlays & 36x25 goblin/evil/default are permanently removed from repo
         for rel in EVIL_EYE_OVERLAYS:
             self.assertTrue(builder.is_excluded_evil_overlay(rel), f"Rule missed {rel}")
+            self.assertFalse((IMG_DIR / rel).exists(), f"Deleted evil overlay still exists on disk: {rel}")
             self.assertNotIn(rel, tpl_set, f"Evil overlay leaked into index: {rel}")
-            res = ai.identify_avatar_fast(_load_bgr(rel), index=v2)
-            self.assertFalse(res["matched"], f"Evil overlay falsely matched: {rel} -> {res}")
 
-        # 2) 36x25 goblin/evil/default excluded from index
         self.assertFalse(builder.is_excluded_evil_overlay(SMALL_CORRUPT_ICON))
+        self.assertFalse((IMG_DIR / SMALL_CORRUPT_ICON).exists(), f"Deleted corrupt icon still exists on disk: {SMALL_CORRUPT_ICON}")
         self.assertNotIn(SMALL_CORRUPT_ICON, tpl_set)
+
+        # Scan full repo character/ and ar/ directories: 0 icons < 64px, 0 evil eye-diff overlays, 0 sparse-alpha diffs
+        small_on_disk: list[str] = []
+        evil_on_disk: list[str] = []
+        sparse_alpha_on_disk: list[str] = []
+        for sub in ("character", "ar"):
+            sub_dir = IMG_DIR / sub
+            for p in sorted(sub_dir.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel_p = p.relative_to(IMG_DIR).as_posix()
+                if builder.is_excluded_evil_overlay(rel_p):
+                    evil_on_disk.append(rel_p)
+                with Image.open(p) as im:
+                    if min(im.size) < builder.MIN_ICON_DIM:
+                        small_on_disk.append(f"{rel_p} ({im.size})")
+                    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                        alpha = im.convert("RGBA").getchannel("A")
+                        nz = sum(alpha.histogram()[1:])
+                        total = im.size[0] * im.size[1]
+                        if total > 0 and (nz / total) < 0.5:
+                            sparse_alpha_on_disk.append(f"{rel_p} ({nz}/{total})")
+        self.assertEqual(small_on_disk, [], f"Found <64px icons on disk: {small_on_disk}")
+        self.assertEqual(evil_on_disk, [], f"Found evil eye-diff overlays on disk: {evil_on_disk}")
+        self.assertEqual(sparse_alpha_on_disk, [], f"Found transparent diff images on disk: {sparse_alpha_on_disk}")
+
+        # 2) catalog_icons.json naturally resolves goblin:evil -> goblin/evil/skin1 without runtime fallback
+        cat_data = json.loads((INDEX_DIR / "catalog_icons.json").read_text(encoding="utf-8"))
+        self.assertEqual(cat_data["characters"].get("goblin:evil"), VALID_GOBLIN_EVIL_SKIN1)
 
         # 3) goblin/evil/skin1 preserved & accurately recognized as goblin (evil)
         self.assertFalse(builder.is_excluded_evil_overlay(VALID_GOBLIN_EVIL_SKIN1))
@@ -665,7 +693,13 @@ class AvatarExp2Tests(unittest.TestCase):
                     im.convert("RGB").save(dst, format="JPEG", quality=85)
                 return rel_jpg
 
-            # 1) High-star cards (masakado #02 skins + suzuka #01 default + excluded suzuka #01 evil overlay)
+            def _make_synthetic_jpg(rel_jpg: str, size: tuple[int, int], color: tuple[int, int, int]) -> str:
+                dst = tmp_img / rel_jpg
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", size, color).save(dst, format="JPEG", quality=85)
+                return rel_jpg
+
+            # 1) High-star cards (masakado #02 skins + suzuka #01 default + synthetic excluded suzuka #01 evil overlay)
             char_json = {
                 "masakado": {"02": {"rarity": 5, "element": "infinity", "path": "character/masakado/02"}},
                 "suzuka": {"01": {"rarity": 3, "element": "fire", "path": "character/suzuka/01"}},
@@ -675,9 +709,9 @@ class AvatarExp2Tests(unittest.TestCase):
                 _copy_as_jpg("character/masakado/02/skin1/icon_masakado02_skin1.png"),
                 _copy_as_jpg("character/suzuka/01/default/icon_suzuka01.png"),
             ]
-            evil_jpg = _copy_as_jpg("character/suzuka/01/evil/icon_suzuka01_evil.png")
+            evil_jpg = _make_synthetic_jpg("character/suzuka/01/evil/icon_suzuka01_evil.jpg", (100, 100), (12, 12, 12))
 
-            # 2) Low-star mob with multi-element chroma bank + <64px corrupt jpg + valid goblin/evil/skin1 jpg
+            # 2) Low-star mob with multi-element chroma bank + synthetic <64px corrupt jpg + valid goblin/evil/skin1 jpg
             low_json = {
                 "goblin": {
                     "evil": {"path": "character/goblin/evil"},
@@ -690,7 +724,7 @@ class AvatarExp2Tests(unittest.TestCase):
                 _copy_as_jpg("character/goblin/fire/skin1/icon_goblinfire01_skin1.png"),
                 _copy_as_jpg("character/goblin/water/skin1/icon_goblinwater01_skin1.png"),
             ]
-            small_jpg = _copy_as_jpg(SMALL_CORRUPT_ICON)
+            small_jpg = _make_synthetic_jpg("character/goblin/evil/default/icon_goblinevil01.jpg", (36, 25), (80, 60, 40))
 
             # 3) AR cards: ar.json still references legacy .png paths while disk holds .jpg!
             full_ar = json.loads((INDEX_DIR / "ar.json").read_text(encoding="utf-8"))

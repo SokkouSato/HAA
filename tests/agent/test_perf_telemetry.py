@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -201,6 +202,59 @@ class PerfTelemetryCoreTests(unittest.TestCase):
         self.assertEqual(len(evs), 1)
         self.assertFalse(evs[0]["ok"])
         self.assertEqual(evs[0]["meta"].get("error"), "ValueError")
+
+    def test_safe_span_never_raises_and_degrades_cleanly(self) -> None:
+        with perf_telemetry.safe_span("safe_ok", backend="tiny_dll", fallback=False) as sp:
+            sp.set(cards_found=4)
+        evs = perf_telemetry.get_recent_events(stage="safe_ok")
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0]["meta"]["cards_found"], 4)
+
+        # Even if span() itself fails, safe_span() must yield a working noop handle
+        with patch.object(perf_telemetry, "span", side_effect=RuntimeError("span init fail")):
+            with perf_telemetry.safe_span("safe_broken", backend="tiny_dll") as sp:
+                sp.set(backend="fallback", ok=False)
+                flow_ok = True
+        self.assertTrue(flow_ok)
+
+        # Business exceptions inside safe_span still propagate
+        with self.assertRaisesRegex(RuntimeError, "biz boom"):
+            with perf_telemetry.safe_span("safe_biz_err", backend="tiny_dll"):
+                raise RuntimeError("biz boom")
+
+    def test_write_summary_json_atomic_and_bounded_at_4096_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_path = Path(tmpdir) / "nested" / "perf_summary.json"
+            perf_telemetry.record("stage_a", 2.5, backend="tiny_dll", fallback=False)
+            perf_telemetry.record("stage_a", 12.5, backend="utils_ocr", fallback=True)
+            self.assertTrue(perf_telemetry.write_summary_json(out_path))
+            self.assertTrue(out_path.is_file())
+            raw = out_path.read_bytes()
+            self.assertLessEqual(len(raw), 4096)
+            data = json.loads(raw.decode("utf-8"))
+            self.assertIn("stage_a/tiny_dll", data)
+            self.assertIn("stage_a/utils_ocr", data)
+
+            # Overflow ring buffer with many unique stage names: output must stay <= 4096 B
+            perf_telemetry.reset()
+            for i in range(100):
+                perf_telemetry.record(
+                    f"very_long_telemetry_stage_name_for_budget_check_{i:03d}",
+                    float(i + 1),
+                    backend="tiny_dll",
+                    fallback=False,
+                )
+            self.assertTrue(perf_telemetry.write_summary_json(out_path))
+            bounded_raw = out_path.read_bytes()
+            self.assertLessEqual(len(bounded_raw), 4096)
+            bounded_data = json.loads(bounded_raw.decode("utf-8"))
+            self.assertGreater(len(bounded_data), 0)
+
+            # Custom smaller limit and invalid path safety
+            self.assertTrue(perf_telemetry.write_summary_json(out_path, max_bytes=256))
+            self.assertLessEqual(len(out_path.read_bytes()), 256)
+            self.assertFalse(perf_telemetry.write_summary_json(tmpdir))
+            self.assertFalse(perf_telemetry.write_summary_json(out_path, max_bytes=1))
 
 
 class ActionTelemetryIntegrationTests(unittest.TestCase):
@@ -439,6 +493,130 @@ class ActionTelemetryIntegrationTests(unittest.TestCase):
         self.assertIn("select_support_page_scan/utils_ocr", summary)
         self.assertIn("select_support_avatar_ar/v2_avatar", summary)
         self.assertIn("select_support_avatar_ar/sift_fallback", summary)
+
+    def test_action_degrades_safely_when_perf_telemetry_missing_from_utils(self) -> None:
+        fake_data_io = Mock(
+            read_app_state=Mock(return_value={}),
+            write_app_state=Mock(),
+        )
+        mod = load_agent_module(
+            "agent/custom/action/resource_record.py",
+            data_io=fake_data_io,
+            tiny_ocr_ctypes=None,
+        )
+        action = mod.ResourceRecord()
+        ctx = NS(tasker=NS(controller=NS(cached_image=None)))
+        argv = NS(
+            node_name="ResourceRecord.Stone",
+            custom_action_param=json.dumps({"metric": "Stone"}),
+            reco_detail=NS(filtered_results=[NS(text="555")]),
+        )
+        self.assertTrue(action.run(ctx, argv))
+
+
+class PerfDiagnoseCliTests(unittest.TestCase):
+    TOOL_PATH = ROOT / "tools" / "perf_diagnose.py"
+
+    @staticmethod
+    def _write_jsonl(path: Path, events: list[dict]) -> None:
+        lines = [json.dumps(ev, ensure_ascii=False, separators=(",", ":")) for ev in events]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def _run_tool(self, *args: str) -> tuple[int, dict]:
+        proc = subprocess.run(
+            [sys.executable, str(self.TOOL_PATH), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        payload = json.loads(proc.stdout.strip())
+        return proc.returncode, payload
+
+    def test_single_file_healthy_and_threshold_alerts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            healthy_path = tmp / "healthy.jsonl"
+            healthy_events = [
+                {"ts": 1.0 + i, "stage": "select_support_page_scan", "backend": "tiny_dll", "elapsed_ms": 4.0 + (i % 3), "private_mb": 100.0 + i * 0.1, "ok": True, "meta": {"fallback": False}}
+                for i in range(9)
+            ] + [
+                {"ts": 10.0, "stage": "select_support_page_scan", "backend": "utils_ocr", "elapsed_ms": 45.0, "private_mb": 101.2, "ok": True, "meta": {"fallback": True}}
+            ]
+            self._write_jsonl(healthy_path, healthy_events)
+
+            code, report = self._run_tool(str(healthy_path), "--max-fallback-rate", "0.30", "--max-p50-ms", "20", "--json")
+            self.assertEqual(code, 0)
+            self.assertEqual(report["mode"], "single")
+            self.assertEqual(report["status"], "ok")
+            self.assertEqual(report["alerts"], [])
+            g_tiny = report["groups"]["select_support_page_scan/tiny_dll"]
+            self.assertEqual(g_tiny["count"], 9)
+            self.assertAlmostEqual(g_tiny["fallback_rate"], 0.0, places=4)
+            self.assertIn("p50_ms", g_tiny)
+            self.assertIn("p95_ms", g_tiny)
+            self.assertIn("private_mb_delta", g_tiny)
+
+            # Exceed fallback_rate (>0.30) and p50_ms (>20) -> exit code 2 with explicit alerts
+            bad_path = tmp / "bad.jsonl"
+            bad_events = [
+                {"ts": 1.0 + i, "stage": "combat_drink_parse", "backend": "tiny_dll", "elapsed_ms": 25.0, "private_mb": 110.0, "ok": True, "meta": {"fallback": False}}
+                for i in range(4)
+            ] + [
+                {"ts": 5.0 + i, "stage": "combat_drink_parse", "backend": "utils_ocr", "elapsed_ms": 60.0, "private_mb": 115.0 + i, "ok": True, "meta": {"fallback": True}}
+                for i in range(6)
+            ]
+            self._write_jsonl(bad_path, bad_events)
+
+            code, alert_report = self._run_tool(str(bad_path), "--max-fallback-rate", "0.30", "--max-p50-ms", "20", "--json")
+            self.assertEqual(code, 2)
+            self.assertEqual(alert_report["status"], "alert")
+            alert_metrics = {a["metric"] for a in alert_report["alerts"]}
+            self.assertEqual(alert_metrics, {"fallback_rate", "p50_ms"})
+
+    def test_compare_baseline_pass_and_regression_exit_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            base_path = tmp / "base.jsonl"
+            cand_ok_path = tmp / "cand_ok.jsonl"
+            cand_reg_path = tmp / "cand_reg.jsonl"
+
+            base_events = [
+                {"ts": 1.0 + i, "stage": "resource_record", "backend": "tiny_dll", "elapsed_ms": 10.0, "private_mb": 120.0, "ok": True, "meta": {"fallback": False}}
+                for i in range(10)
+            ]
+            cand_ok_events = [
+                {"ts": 1.0 + i, "stage": "resource_record", "backend": "tiny_dll", "elapsed_ms": 11.0, "private_mb": 121.0, "ok": True, "meta": {"fallback": False}}
+                for i in range(10)
+            ]
+            cand_reg_events = [
+                {"ts": 1.0 + i, "stage": "resource_record", "backend": "tiny_dll", "elapsed_ms": 18.0, "private_mb": 135.0, "ok": True, "meta": {"fallback": False}}
+                for i in range(10)
+            ]
+            self._write_jsonl(base_path, base_events)
+            self._write_jsonl(cand_ok_path, cand_ok_events)
+            self._write_jsonl(cand_reg_path, cand_reg_events)
+
+            code, ok_report = self._run_tool(
+                "--baseline", str(base_path), str(cand_ok_path), "--max-p50-regression-pct", "20", "--json"
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(ok_report["mode"], "compare")
+            self.assertEqual(ok_report["status"], "ok")
+            self.assertEqual(ok_report["alerts"], [])
+            diff_ok = ok_report["stages"]["resource_record"]
+            self.assertAlmostEqual(diff_ok["p50_delta_pct"], 10.0, places=2)
+            self.assertAlmostEqual(diff_ok["private_mb_delta"], 1.0, places=3)
+            self.assertAlmostEqual(diff_ok["fallback_rate_delta"], 0.0, places=4)
+
+            code, reg_report = self._run_tool(
+                "--baseline", str(base_path), str(cand_reg_path), "--max-p50-regression-pct", "20", "--json"
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(reg_report["status"], "regression")
+            self.assertTrue(len(reg_report["alerts"]) >= 1)
+            self.assertEqual(reg_report["alerts"][0]["metric"], "p50_delta_pct")
+            self.assertAlmostEqual(reg_report["stages"]["resource_record"]["p50_delta_pct"], 80.0, places=2)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ import numpy as np
 
 RC_OK, RC_REJECTED, RC_INVALID_ARG, RC_UNSUPPORTED_CPU = 0, 1, -1, -2
 MAX_WIDTH = 4096
-MAX_BATCH = 6
+MAX_BATCH = 16
 
 _DLL_NAME = "haa_ocr_tiny.dll"
 _WEIGHTS_NAME = "rec_v6_tiny.f16.bin"
@@ -227,6 +227,22 @@ class TinyOcrEngine:
             ct.POINTER(ct.c_int),
         ]
         self._lib.tiny_run_batch_bgr.restype = ct.c_int
+        self._has_batch_ex = hasattr(self._lib, "tiny_run_batch_bgr_ex")
+        if self._has_batch_ex:
+            self._lib.tiny_run_batch_bgr_ex.argtypes = [
+                ct.c_void_p,
+                ct.c_int,
+                ct.POINTER(ct.c_void_p),
+                ct.POINTER(ct.c_int),
+                ct.POINTER(ct.c_int),
+                ct.POINTER(ct.c_int),
+                ct.POINTER(ct.c_int),
+                ct.c_uint32,
+                ct.c_void_p,
+                ct.c_void_p,
+                ct.POINTER(ct.c_int),
+            ]
+            self._lib.tiny_run_batch_bgr_ex.restype = ct.c_int
         self._lib.tiny_destroy.argtypes = [ct.c_void_p]
 
         supported = bool(self._lib.tiny_cpu_supported())
@@ -250,6 +266,7 @@ class TinyOcrEngine:
         self._batch_hs = (ct.c_int * MAX_BATCH)()
         self._batch_ws = (ct.c_int * MAX_BATCH)()
         self._batch_strides = (ct.c_int * MAX_BATCH)()
+        self._batch_out_ws = (ct.c_int * MAX_BATCH)()
         self._batch_rc = (ct.c_int * MAX_BATCH)()
 
     def _ensure_out_buffers(self, total_steps: int) -> None:
@@ -324,55 +341,121 @@ class TinyOcrEngine:
     def recognize_batch_bgr(
         self,
         crops: Sequence[np.ndarray],
-        width: int | None = 96,
-        digit_only: bool = True,
+        width: int | Sequence[int] | None = 96,
+        digit_only: bool | Sequence[bool] = True,
     ) -> list[tuple[str, float]]:
         n = len(crops)
         if n == 0:
             return []
         views = [_prepare_bgr_view(c) for c in crops]
         if width is None:
-            out_w = max(_resolve_width(h, w, None) for _, h, w, _ in views)
+            if self._has_batch_ex:
+                out_ws = [_resolve_width(h, w, None) for _, h, w, _ in views]
+            else:
+                uni_w = max(_resolve_width(h, w, None) for _, h, w, _ in views)
+                out_ws = [uni_w] * n
+        elif isinstance(width, Sequence) and not isinstance(width, (str, bytes)):
+            if len(width) != n:
+                raise ValueError(f"Expected {n} widths, got {len(width)}")
+            out_ws = [_resolve_width(h, w, int(ow)) for (_, h, w, _), ow in zip(views, width)]
         else:
-            out_w = _resolve_width(views[0][1], views[0][2], width)
-        t = out_w // 8
-        dflag = 1 if digit_only else 0
-        results: list[tuple[str, float]] = []
+            uni_w = _resolve_width(views[0][1], views[0][2], int(width))
+            out_ws = [uni_w] * n
 
+        if isinstance(digit_only, Sequence) and not isinstance(digit_only, (str, bytes)):
+            if len(digit_only) != n:
+                raise ValueError(f"Expected {n} digit_only flags, got {len(digit_only)}")
+            dflags = [bool(d) for d in digit_only]
+        else:
+            dflags = [bool(digit_only)] * n
+
+        results: list[tuple[str, float]] = []
         with self._lock:
             if self._handle is None:
                 raise RuntimeError("TinyOcrEngine has been closed")
-            for start in range(0, n, MAX_BATCH):
-                chunk = views[start : start + MAX_BATCH]
-                b = len(chunk)
-                self._ensure_out_buffers(b * t)
-                for i, (arr, h, w, stride) in enumerate(chunk):
-                    self._batch_ptrs[i] = arr.ctypes.data
-                    self._batch_hs[i] = h
-                    self._batch_ws[i] = w
-                    self._batch_strides[i] = stride
-                rc = self._lib.tiny_run_batch_bgr(
-                    self._handle,
-                    b,
-                    self._batch_ptrs,
-                    self._batch_hs,
-                    self._batch_ws,
-                    self._batch_strides,
-                    out_w,
-                    dflag,
-                    self._ids.ctypes.data,
-                    self._conf.ctypes.data,
-                    self._batch_rc,
-                )
-                if rc != RC_OK:
-                    if rc == RC_UNSUPPORTED_CPU:
-                        _mark_cpu_unsupported()
-                    raise RuntimeError(f"tiny_run_batch_bgr failed with error code {rc}")
-                for i in range(b):
-                    if self._batch_rc[i] == RC_REJECTED:
-                        results.append(("", 0.0))
-                    else:
-                        results.append(self._decode_ctc(i * t, t))
+            if self._has_batch_ex:
+                for start in range(0, n, MAX_BATCH):
+                    end = min(start + MAX_BATCH, n)
+                    b = end - start
+                    chunk_ws = out_ws[start:end]
+                    total_t = sum(ow // 8 for ow in chunk_ws)
+                    self._ensure_out_buffers(total_t)
+                    mask = 0
+                    for i in range(b):
+                        arr, h, w, stride = views[start + i]
+                        self._batch_ptrs[i] = arr.ctypes.data
+                        self._batch_hs[i] = h
+                        self._batch_ws[i] = w
+                        self._batch_strides[i] = stride
+                        self._batch_out_ws[i] = chunk_ws[i]
+                        if dflags[start + i]:
+                            mask |= 1 << i
+                    rc = self._lib.tiny_run_batch_bgr_ex(
+                        self._handle,
+                        b,
+                        self._batch_ptrs,
+                        self._batch_hs,
+                        self._batch_ws,
+                        self._batch_strides,
+                        self._batch_out_ws,
+                        ct.c_uint32(mask),
+                        self._ids.ctypes.data,
+                        self._conf.ctypes.data,
+                        self._batch_rc,
+                    )
+                    if rc != RC_OK:
+                        if rc == RC_UNSUPPORTED_CPU:
+                            _mark_cpu_unsupported()
+                        raise RuntimeError(f"tiny_run_batch_bgr_ex failed with error code {rc}")
+                    off = 0
+                    for i in range(b):
+                        ti = chunk_ws[i] // 8
+                        if self._batch_rc[i] == RC_REJECTED:
+                            results.append(("", 0.0))
+                        else:
+                            results.append(self._decode_ctc(off, ti))
+                        off += ti
+            else:
+                legacy_batch = 6
+                for start in range(0, n, legacy_batch):
+                    end = min(start + legacy_batch, n)
+                    b = end - start
+                    out_w = max(out_ws[start:end])
+                    t = out_w // 8
+                    all_dig = all(dflags[start:end])
+                    self._ensure_out_buffers(b * t)
+                    for i in range(b):
+                        arr, h, w, stride = views[start + i]
+                        self._batch_ptrs[i] = arr.ctypes.data
+                        self._batch_hs[i] = h
+                        self._batch_ws[i] = w
+                        self._batch_strides[i] = stride
+                    rc = self._lib.tiny_run_batch_bgr(
+                        self._handle,
+                        b,
+                        self._batch_ptrs,
+                        self._batch_hs,
+                        self._batch_ws,
+                        self._batch_strides,
+                        out_w,
+                        1 if all_dig else 0,
+                        self._ids.ctypes.data,
+                        self._conf.ctypes.data,
+                        self._batch_rc,
+                    )
+                    if rc != RC_OK:
+                        if rc == RC_UNSUPPORTED_CPU:
+                            _mark_cpu_unsupported()
+                        raise RuntimeError(f"tiny_run_batch_bgr failed with error code {rc}")
+                    for i in range(b):
+                        if self._batch_rc[i] == RC_REJECTED:
+                            results.append(("", 0.0))
+                        else:
+                            txt, cf = self._decode_ctc(i * t, t)
+                            if dflags[start + i] and not all_dig and (not txt or not txt.isdigit()):
+                                results.append(("", 0.0))
+                            else:
+                                results.append((txt, cf))
         return results
 
     def close(self) -> None:

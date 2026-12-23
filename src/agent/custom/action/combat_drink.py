@@ -19,51 +19,16 @@ except (ImportError, ModuleNotFoundError):
     tiny_ocr_ctypes = None
 
 
-def _load_perf_telemetry():
-    try:
-        from utils import perf_telemetry as _pt
-        return _pt
-    except (ImportError, ModuleNotFoundError):
-        pass
-    import sys as _sys
-    for _mod_name in ("utils.perf_telemetry", "perf_telemetry"):
-        _existing = _sys.modules.get(_mod_name)
-        if _existing is not None:
-            return _existing
-    try:
-        import importlib.util as _ilu
-        from pathlib import Path as _Path
-        _pt_path = _Path(__file__).resolve().parents[2] / "utils" / "perf_telemetry.py"
-        if _pt_path.is_file():
-            _spec = _ilu.spec_from_file_location("utils.perf_telemetry", _pt_path)
-            if _spec is not None and _spec.loader is not None:
-                _mod = _ilu.module_from_spec(_spec)
-                _sys.modules["utils.perf_telemetry"] = _mod
-                _spec.loader.exec_module(_mod)
-                return _mod
-    except Exception:
-        pass
-    return None
+try:
+    from utils import perf_telemetry as _pt
+    _perf_span = getattr(_pt, "safe_span", None) or _pt.span
+except Exception:
+    class _NoopSpan:
+        def set(self, **_kw): return self
+        def __enter__(self): return self
+        def __exit__(self, *_a): return False
 
-
-perf_telemetry = _load_perf_telemetry()
-
-
-class _NoopSpan:
-    def set(self, **_kwargs):
-        return self
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        return False
-
-
-def _perf_span(stage: str, *, backend: str = "", **meta):
-    if perf_telemetry is not None:
-        return perf_telemetry.span(stage, backend=backend, **meta)
-    return _NoopSpan()
+    def _perf_span(*_a, **_kw): return _NoopSpan()
 
 try:
     from utils.resource_repo import CONFIRM_BACK_MARKERS
